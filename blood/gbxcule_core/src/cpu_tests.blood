@@ -1,0 +1,273 @@
+namespace gbxcule_core
+
+test "ALU loop passes boot, branch and frame boundary" {
+    let (_, rom) = micro_rom(2)?
+    let cart = Cartridge.new(move rom)?
+    let e = Env.new(cart, true)
+    emulate(mut e, cart, 0, 1, 1, .Warp)
+    assert e.state.cpu.cycle_count >= CYCLES_PER_FRAME
+    assert e.state.cpu.pc >= 0x154 && e.state.cpu.pc < 0x159
+}
+
+@budget(max_heap_allocs: 0)
+fn measured_step(mut v: VecCpuEnv, schedule: Schedule) needs { std.tasks.Tasks } {
+    v.step(schedule)
+}
+
+test "parallel step reuses memory, including packed and latched output" {
+    provide { std.tasks.PoolTasks } {
+        let (_, rom) = micro_rom(5)?
+        let cart = Cartridge.new(move rom)?
+        let v = VecCpuEnv.new(move cart, 8)
+        let schedule = Schedule { frames: 1, release: 1, render_bg: true, render_packed: true }
+        v.step(schedule)
+        let cache = ResetCache.capture(v.envs[0])
+        measured_step(mut v, schedule)
+        assert v.envs[0].state == v.envs[7].state
+        let mask = [0u8, 1, 0, 0, 0, 0, 0, 1]
+        cache.restore(mut v.envs, mask)
+        assert v.envs[7].state == cache.image.state
+        assert v.envs[1].state != v.envs[0].state
+    }
+}
+
+fn test_cart() -> Cartridge fails { std.Malformed } {
+    let (_, bytes) = micro_rom(2)?
+    Cartridge.new(move bytes)?
+}
+
+test "all 256 base dispatch slots, conditional timings and invalid encodings" {
+    // Cycle counts from isa_sm83, in machine cycles. With flags clear,
+    // NZ and NC are taken. 0xCB dispatches a second byte (RLC B here).
+    let rows: [str; 16] = [
+        "1322112152221121", "1322112132221121",
+        "3322112122221121", "3322333122221121",
+        "1111112111111121", "1111112111111121",
+        "1111112111111121", "2222221211111121",
+        "1111112111111121", "1111112111111121",
+        "1111112111111121", "1111112111111121",
+        "5344642424323624", "5340642424303024",
+        "3320042441400024", "3321042432410024",
+    ]
+    let cart = test_cart()?
+    let e = Env.new(cart, true)
+    for op in 0..256 {
+        let m = Machine {}
+        m.cpu.pc = 0xc100
+        m.cpu.sp = 0xd200
+        m.cpu.h = 0xc0
+        let cycles = execute(mut m, mut e.memory, cart, op)
+        let expected = (rows[op >> 4].byte(op & 15) - 48).to_u64() * 4
+        assert cycles == expected
+        assert (m.cpu.f & 15) == 0
+    }
+}
+
+test "every CB encoding, including BIT carry and register versus indirect timing" {
+    let cart = test_cart()?
+    let e = Env.new(cart, true)
+    for op in 0..256 {
+        let m = Machine {}
+        m.cpu.pc = 0xc100
+        m.cpu.h = 0xc0
+        m.cpu.f = C
+        e.memory.ram[WRAM+256] = op.to_u8()
+        let z = op & 7
+        let group = op >> 6
+        let bit = 1u64 << ((op >> 3) & 7)
+        put(mut m, mut e.memory, cart, z, 0x81)
+        let cycles = execute(mut m, mut e.memory, cart, 0xcb)
+        let v = reg(mut m, e.memory, cart, z)
+        let expected: u64 = if z != 6 { 8 } else if group == 1 { 12 } else { 16 }
+        assert cycles == expected
+        assert m.cpu.pc == 0xc101
+        match group {
+            0 => {
+                let results = [3u64,192,3,192,2,192,24,64]
+                assert v == results[op >> 3]
+                assert m.cpu.f == (if op >> 3 == 6 { 0u64 } else { C })
+            },
+            1 => {
+                assert m.cpu.f == (C | H | zero(0x81 & bit))
+                assert v == 0x81
+            },
+            2 => { assert v == (0x81 & (255 ^ bit)) && m.cpu.f == C },
+            _ => { assert v == (0x81 | bit) && m.cpu.f == C },
+        }
+    }
+}
+
+test "exhaustive ADC, SBC and CP flags" {
+    for a in 0..256 {
+        for b in 0..256 {
+            for carry in 0..2 {
+                let r = Cpu { a, f: carry << 4 }
+                r.alu(1, b)
+                let sum = a + b + carry
+                assert r.a == (sum & 255)
+                assert r.f == (zero(r.a) | flag(sum > 255,C) | flag((a&15)+(b&15)+carry > 15,H))
+                r.a = a
+                r.f = carry << 4
+                r.alu(3, b)
+                let diff = (a + 256 - b - carry) & 255
+                assert r.a == diff
+                assert r.f == (N | zero(diff) | flag(a < b+carry,C) | flag((a&15) < (b&15)+carry,H))
+                if carry == 0 {
+                    let f = r.f
+                    r.a = a
+                    r.alu(7,b)
+                    assert r.a == a && r.f == f
+                }
+            }
+        }
+    }
+}
+
+fn bcd(n: u64) -> u64 { (n / 10) * 16 + (n % 10) }
+
+test "DAA after all two-digit BCD additions and subtractions" {
+    for a in 0..100 {
+        for b in 0..100 {
+            let r = Cpu { a: bcd(a) }
+            r.alu(0, bcd(b))
+            r.daa()
+            assert r.a == bcd((a+b) % 100)
+            assert r.f == (zero(r.a) | flag(a+b >= 100,C))
+            r.a = bcd(a)
+            r.alu(2, bcd(b))
+            r.daa()
+            assert r.a == bcd((100+a-b) % 100)
+            assert r.f == (N | zero(r.a) | flag(a < b,C))
+        }
+    }
+}
+
+test "ADD SP and LD HL,SP+e8 use unsigned low-byte carries" {
+    let cart = test_cart()?
+    let e = Env.new(cart, true)
+    let m = Machine {}
+    m.cpu.sp = 1
+    m.cpu.pc = 0xc000
+    e.memory.ram[WRAM] = 0xff
+    e.memory.ram[WRAM+1] = 0x80
+    assert execute(mut m, mut e.memory, cart, 0xf8) == 12
+    assert m.cpu.sp == 1 && m.cpu.hl() == 0 && m.cpu.f == (C | H)
+    assert execute(mut m, mut e.memory, cart, 0xe8) == 16
+    assert m.cpu.sp == 0xff81 && m.cpu.f == 0
+}
+
+test "EI retires the following instruction in SM83 mode, DI cancels it" {
+    let cart = test_cart()?
+    let e = Env.new(cart, true)
+    e.state.cpu.pc = 0xc000
+    e.state.cpu.sp = 0xd000
+    e.state.cpu.cycle_in_frame = CYCLES_PER_FRAME - 8
+    e.state.if_reg = 5
+    e.state.ie = 5
+    e.memory.ram[WRAM] = 0xfb
+    e.memory.ram[WRAM+1] = 0x04
+    let di = e.clone()
+    di.memory.ram[WRAM+1] = 0xf3
+    emulate(mut e, cart, 0, 1, 0, .Sm83)
+    assert e.state.cpu.b == 1 && e.state.cpu.pc == 0x40
+    assert e.state.cpu.sp == 0xcffe && e.memory.ram[WRAM+4094] == 2
+    assert e.state.if_reg == 4 && e.state.cpu.cycle_count == 28
+    emulate(mut di, cart, 0, 1, 0, .Sm83)
+    assert !di.state.cpu.ime && !di.state.cpu.ime_delay && di.state.cpu.pc == 0xc002
+}
+
+test "HALT wakes on reload, skips one byte with IME off and honors frame end" {
+    let cart = test_cart()?
+    let e = Env.new(cart, false)
+    e.state.cpu.halted = true
+    e.state.cpu.pc = 0xc000
+    e.state.cpu.cycle_in_frame = CYCLES_PER_FRAME - 20
+    e.state.timer = Timer { tac: 5, tima: 255, tma: 17 }
+    e.state.ie = 4
+    emulate(mut e, cart, 0, 1, 0, .Warp)
+    assert !e.state.cpu.halted && e.state.cpu.pc == 0xc001
+    assert e.state.timer.tima == 17 && e.state.timer.div == 20
+    assert e.state.cpu.instr_count == 0
+}
+
+test "invalid opcode is a stable trap in Warp" {
+    let cart = test_cart()?
+    let e = Env.new(cart, false)
+    e.memory.ram[WRAM] = 0xd3
+    e.state.cpu.pc = 0xc000
+    emulate(mut e, cart, 0, 1, 0, .Warp)
+    assert e.state.cpu.trap && e.state.cpu.trap_opcode == 0xd3
+    assert e.state.cpu.pc == 0xc000 && e.state.cpu.cycle_count == 0
+}
+
+test "register-only loop matches scalar retirement and stops at mapper boundaries" {
+    let cart = test_cart()?
+    let e = Env.new(cart,false)
+    // LD C,A, ADD A,B, INC B, DEC C, JR NZ, INC A, JR back to the start.
+    cart.rom.copy_from_slice(0x200, [0x4fu8,0x80,4,13,32,1,60,24,0xf7], 0, 9)
+    for budget in 1..256 {
+        let r = Cpu { pc: 0x200, b: 2, a: 1 }
+        let m = Machine { cpu: r.clone() }
+        let cycles = register_run(mut r,cart.rom,0,budget)
+        let slow: u64 = 0
+        while slow < budget {
+            let opcode = fetch(mut m,e.memory,cart)
+            slow += execute(mut m,mut e.memory,cart,opcode)
+            m.cpu.instr_count += 1
+        }
+        assert slow == cycles && m.cpu == r
+    }
+    let r = Cpu { pc: 0x3ffe }
+    cart.rom[0x3ffe] = 0
+    cart.rom[0x3fff] = 0x18
+    assert register_run(mut r,cart.rom,0,48) == 4 && r.pc == 0x3fff
+    cart.rom[0x3fff] = 2
+    assert register_run(mut r,cart.rom,0,48) == 0
+}
+
+test "halt event stepping matches individual four-cycle ticks for a full frame" {
+    let cart = test_cart()?
+    let a = Env.new(cart,true)
+    a.state.cpu.halted = true
+    a.state.timer = Timer { div: 65535, tima: 252, tma: 199, tac: 5 }
+    a.state.ppu = Ppu { lcdc: 177, lyc: 105, stat: 120, wy: 44 }
+    let b = a.clone()
+    for _ in 0..17556 { b.state.tick(4,mut b.memory) }
+    emulate(mut a,cart,0,1,0,.Warp)
+    assert a.state.timer == b.state.timer
+    assert a.state.ppu == b.state.ppu
+    assert a.state.if_reg == b.state.if_reg
+    for y in 0..144 { assert a.memory.lines[y] == b.memory.lines[y] }
+}
+
+test "mask restores a nonzero environment into env0 without touching unmasked state" {
+    provide { std.tasks.PoolTasks } {
+        let cart = test_cart()?
+        let v = VecCpuEnv.new(move cart,3)
+        v.envs[1].state.cpu.pc = 0xc200
+        v.envs[1].memory.ram[WRAM+23] = 64
+        let snapshot = ResetCache.capture(v.envs[1])
+        v.envs[1].memory.ram[WRAM+23] = 1
+        snapshot.restore(mut v.envs,[1u8,0,1])
+        assert v.envs[0].memory.ram[WRAM+23] == 64
+        assert v.envs[1].memory.ram[WRAM+23] == 1
+        assert v.envs[2].state.cpu.pc == 0xc200
+    }
+}
+
+test "stages always emulate and only update the selected outputs" {
+    let cart = test_cart()?
+    let e = Env.new(cart,false)
+    e.memory.ram[WRAM] = 3
+    e.memory.ram[WRAM+1] = 1
+    let cfg = Schedule { stage: .EmulateOnly, frames: 1, release: 0 }
+    e.step(cart,0,cfg)
+    assert e.state.cpu.instr_count == 11701 && e.reward == 0.0f32 && e.obs[0] == 0.0f32
+    cfg.stage = .RewardOnly
+    e.step(cart,0,cfg)
+    assert e.reward == normal(e.state.cpu.a ^ 6) && e.obs[0] == 0.0f32
+    let before = e.reward
+    cfg.stage = .ObsOnly
+    e.step(cart,0,cfg)
+    assert e.reward == before && e.obs[10] == normal(3) && e.obs[26] == normal(2)
+}

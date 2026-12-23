@@ -1,0 +1,108 @@
+namespace gbxcule_core
+
+pub const ABI_VERSION: u64 = 7
+pub const MEM_SIZE: u64 = 65536
+pub const OBS_DIM_DEFAULT: u64 = 32
+pub const SERIAL_MAX: u64 = 1024
+pub const SCREEN_W: u64 = 160
+pub const SCREEN_H: u64 = 144
+pub const DOWNSAMPLE_SCALE: u64 = 2
+pub const DOWNSAMPLE_W: u64 = 80
+pub const DOWNSAMPLE_H: u64 = 72
+pub const PIX_BPP: u64 = 2
+pub const PACK_PIXELS_PER_BYTE: u64 = 4
+pub const DOWNSAMPLE_W_BYTES: u64 = 20
+pub const PACKED_FRAME_BYTES: u64 = 1440
+pub const CYCLES_PER_SCANLINE: u64 = 456
+pub const LINES_PER_FRAME: u64 = 154
+pub const CYCLES_PER_FRAME: u64 = 70224
+pub const ACTION_CODEC: str = "pokemonred_puffer_v1"
+pub const ACTION_NAMES: [str; 8] = ["NOOP", "A", "B", "START", "UP", "DOWN", "LEFT", "RIGHT"]
+
+pub fn mem_offset(env: u64, addr: u64) -> u64 requires addr < MEM_SIZE {
+    env * MEM_SIZE + addr
+}
+
+pub fn obs_offset(env: u64, index: u64) -> u64 requires index < OBS_DIM_DEFAULT {
+    env * OBS_DIM_DEFAULT + index
+}
+
+// Contiguous VRAM, WRAM, OAM, unusable area, IO + HRAM + IE. Echo RAM
+// aliases WRAM. ROM, boot ROM, and external RAM have separate lifetimes.
+pub const WRAM: u64 = 8192
+pub const OAM: u64 = 16384
+pub const IO: u64 = 16640
+pub const RAM_BYTES: u64 = 16896
+
+@derive(Eq)
+pub struct Cpu {
+    pc: u64 = 0, sp: u64 = 0, a: u64 = 0, f: u64 = 0,
+    b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, h: u64 = 0, l: u64 = 0,
+    ime: bool = false, ime_delay: bool = false, halted: bool = false,
+    instr_count: u64 = 0, cycle_count: u64 = 0, cycle_in_frame: u64 = 0,
+    trap: bool = false, trap_opcode: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub struct Timer {
+    div: u64 = 0, tac: u64 = 0, tima: u64 = 0, tma: u64 = 0,
+    // Zero means no reload is pending.
+    delay: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub struct Ppu {
+    lcdc: u64 = 0, ly: u64 = 0, lyc: u64 = 0, wy: u64 = 0,
+    stat: u64 = 0, stat_prev: u64 = 0,
+    scanline_cycle: u64 = 0, window_line: u64 = 0,
+}
+
+@derive(Copy, Eq)
+pub struct Line {
+    lcdc: u8 = 0, scx: u8 = 0, scy: u8 = 0, bgp: u8 = 0, wx: u8 = 0,
+    wy: u8 = 0, window_line: u8 = 0, obp0: u8 = 0, obp1: u8 = 0,
+}
+
+@derive(Eq)
+pub struct Machine {
+    py: PyClock = PyClock {},
+    cpu: Cpu = Cpu {}, timer: Timer = Timer {}, ppu: Ppu = Ppu {},
+    ie: u64 = 0, if_reg: u64 = 0, joyp_select: u64 = 48, action: u64 = 0,
+    serial_len: u64 = 0, serial_overflow: bool = false,
+    banks: Banks = Banks {},
+}
+
+pub struct Memory {
+    ram: Vec<u8>, cart_ram: Vec<u8>, serial: Vec<u8>, lines: Vec<Line>,
+}
+
+pub struct Env {
+    state: Machine, memory: Memory,
+    obs: [f32; 32], reward: f32 = 0.0,
+    pix: Vec<u8>, pix_packed: Vec<u8>, frame: Vec<u8>,
+}
+
+pub fn Env.new(cart: Cartridge, first: bool) -> Env {
+    let m = Memory {
+        ram: Vec.filled(RAM_BYTES, 0u8), cart_ram: Vec.filled(cart.spec.ram_bytes, 0u8),
+        serial: Vec.filled(SERIAL_MAX, 0u8),
+        lines: Vec.filled(if first { SCREEN_H } else { 0 }, Line {}),
+    }
+    Env {
+        state: Machine {}, memory: move m, obs: [0.0f32; 32],
+        pix: Vec.filled(DOWNSAMPLE_W * DOWNSAMPLE_H, 0u8),
+        pix_packed: Vec.filled(PACKED_FRAME_BYTES, 0u8),
+        frame: Vec.filled(if first { SCREEN_W * SCREEN_H } else { 0 }, 0u8),
+    }
+}
+
+/// The kernel samples buttons on a write to JOYP. Both rows selected and
+/// neither row selected return the reference's idle value.
+pub fn joyp(action: u64, select: u64) -> u64 {
+    let mask: u64 = match select & 48 {
+        16 => match action { 1 => 1, 2 => 2, 3 => 8, _ => 0 },
+        32 => match action { 4 => 4, 5 => 8, 6 => 2, 7 => 1, _ => 0 },
+        _ => 0,
+    }
+    0xcf ^ mask
+}

@@ -1,0 +1,103 @@
+namespace gbxcule_core
+
+const Z: u64 = 128
+const N: u64 = 64
+const H: u64 = 32
+const C: u64 = 16
+
+@inline(always)
+fn flag(cond: bool, bit: u64) -> u64 { if cond { bit } else { 0 } }
+
+@inline(always)
+fn zero(v: u64) -> u64 { flag(v == 0, Z) }
+
+@inline(always)
+@overflow(wrap)
+fn relative(base: u64, offset: u64) -> u64 {
+    (base + (offset ^ 128) - 128) & 65535
+}
+
+@inline(always)
+@overflow(wrap)
+fn Cpu.offset_sp(mut r: Cpu, offset: u64) -> u64 {
+    let v = relative(r.sp, offset)
+    let carries = r.sp ^ offset ^ (r.sp + offset)
+    r.f = ((carries & 16) << 1) | ((carries & 256) >> 4)
+    v
+}
+
+@inline(always)
+@overflow(wrap)
+fn Cpu.inc_dec(mut r: Cpu, v: u64, dec: bool) -> u64 {
+    let result = (if dec { v - 1 } else { v + 1 }) & 255
+    r.f = (r.f & C) | flag(dec, N) | (((v ^ result) & 16) << 1) | zero(result)
+    result
+}
+
+@inline(always)
+@overflow(wrap)
+fn Cpu.alu(mut r: Cpu, op: u64, v: u64) {
+    let a = r.a
+    let carry = if op == 1 || op == 3 { (r.f >> 4) & 1 } else { 0 }
+    let value: u64 = match op {
+        0 | 1 => a + v + carry,
+        2 | 3 | 7 => a - v - carry,
+        4 => a & v,
+        5 => a ^ v,
+        _ => a | v,
+    }
+    let result = value & 255
+    r.f = zero(result)
+    if op < 4 || op == 7 {
+        r.f |= flag(op >= 2, N) | (((a ^ v ^ value) & 16) << 1) | ((value & 256) >> 4)
+    } else if op == 4 { r.f |= H }
+    if op != 7 { r.a = result }
+}
+
+@overflow(wrap)
+fn Cpu.daa(mut r: Cpu) {
+    let sub = (r.f & N) != 0
+    let low = (r.f & H) != 0 || (!sub && (r.a & 15) > 9)
+    let high = (r.f & C) != 0 || (!sub && r.a > 0x99)
+    let adj = flag(low, 6) | flag(high, 0x60)
+    r.a = (if sub { r.a - adj } else { r.a + adj }) & 255
+    r.f = zero(r.a) | (r.f & N) | flag(high, C)
+}
+
+@inline(always)
+@overflow(wrap)
+fn Cpu.rotate(mut r: Cpu, op: u64, v: u64) -> u64 {
+    let old = (r.f >> 4) & 1
+    let low = v & 1
+    let high = v >> 7
+    let result = match op {
+        0 => (v << 1) | high,
+        1 => (v >> 1) | (low << 7),
+        2 => (v << 1) | old,
+        3 => (v >> 1) | (old << 7),
+        4 => v << 1,
+        5 => (v >> 1) | (v & 128),
+        6 => (v >> 4) | (v << 4),
+        _ => v >> 1,
+    } & 255
+    let carry = if op == 6 { 0 } else if (op & 1) == 1 { low } else { high }
+    r.f = zero(result) | (carry << 4)
+    result
+}
+
+fn Cpu.misc(mut r: Cpu, op: u64) {
+    match op {
+        4 => r.daa(),
+        5 => {
+            r.a ^= 255
+            r.f |= N | H
+        },
+        6 => { r.f = (r.f & Z) | C },
+        7 => { r.f = (r.f & Z) | ((r.f ^ C) & C) },
+        _ => {
+            let a = r.a
+            r.a = r.rotate(op, a)
+            r.f &= C
+        },
+    }
+}

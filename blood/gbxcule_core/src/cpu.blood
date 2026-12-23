@@ -1,0 +1,439 @@
+namespace gbxcule_core
+
+@inline(always)
+fn Cpu.hl(r: Cpu) -> u64 { (r.h << 8) | r.l }
+
+@inline(always)
+fn Cpu.pair(r: Cpu, which: u64, af: bool) -> u64 {
+    match which {
+        0 => (r.b << 8) | r.c, 1 => (r.d << 8) | r.e, 2 => r.hl(),
+        _ => if af { (r.a << 8) | r.f } else { r.sp },
+    }
+}
+
+@inline(always)
+fn Cpu.set_pair(mut r: Cpu, which: u64, v: u64, af: bool) {
+    let hi = (v >> 8) & 255
+    let lo = v & 255
+    match which {
+        0 => { r.b = hi
+            r.c = lo },
+        1 => { r.d = hi
+            r.e = lo },
+        2 => { r.h = hi
+            r.l = lo },
+        _ => if af { r.a = hi
+            r.f = lo & 240 } else { r.sp = v & 65535 },
+    }
+}
+
+@inline(always)
+fn Cpu.condition(r: Cpu, cond: u64) -> bool {
+    let mask: u64 = if cond < 2 { Z } else { C }
+    ((r.f & mask) != 0) == ((cond & 1) != 0)
+}
+
+@inline(always)
+fn Cpu.get8(r: Cpu, id: u64) -> u64 {
+    match id {
+        0 => r.b, 1 => r.c, 2 => r.d, 3 => r.e, 4 => r.h, 5 => r.l,
+        _ => r.a,
+    }
+}
+
+@inline(always)
+fn Cpu.set8(mut r: Cpu, id: u64, v: u64) {
+    match id {
+        0 => { r.b = v }, 1 => { r.c = v }, 2 => { r.d = v },
+        3 => { r.e = v }, 4 => { r.h = v }, 5 => { r.l = v },
+        _ => { r.a = v },
+    }
+}
+
+@inline(always)
+fn reg(mut m: Machine, mem: Memory, cart: Cartridge, z: u64) -> u64 {
+    if z != 6 { return m.cpu.get8(z) }
+    let hl = m.cpu.hl()
+    read8(mut m, mem, cart, hl)
+}
+
+@inline(always)
+fn put(mut m: Machine, mut mem: Memory, cart: Cartridge, z: u64, v: u64) {
+    if z != 6 { m.cpu.set8(z, v) }
+    else {
+        let hl = m.cpu.hl()
+        write8(mut m, mut mem, cart, hl, v)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn fetch(mut m: Machine, mem: Memory, cart: Cartridge) -> u64 {
+    let pc = m.cpu.pc
+    m.cpu.pc = (pc + 1) & 65535
+    read8(mut m, mem, cart, pc)
+}
+
+@inline(always)
+fn imm16(mut m: Machine, mem: Memory, cart: Cartridge) -> u64 {
+    let lo = fetch(mut m, mem, cart)
+    lo | (fetch(mut m, mem, cart) << 8)
+}
+
+@overflow(wrap)
+fn push(mut m: Machine, mut mem: Memory, cart: Cartridge, v: u64) {
+    let sp = (m.cpu.sp - 2) & 65535
+    m.cpu.sp = sp
+    write8(mut m, mut mem, cart, sp + 1, v >> 8)
+    write8(mut m, mut mem, cart, sp, v)
+}
+
+@overflow(wrap)
+fn pop(mut m: Machine, mem: Memory, cart: Cartridge) -> u64 {
+    let sp = m.cpu.sp
+    m.cpu.sp = (sp + 2) & 65535
+    let lo = read8(mut m, mem, cart, sp)
+    lo | (read8(mut m, mem, cart, sp + 1) << 8)
+}
+
+@overflow(wrap)
+fn cb(mut m: Machine, mut mem: Memory, cart: Cartridge) -> u64 {
+    let op = fetch(mut m, mem, cart)
+    let z = op & 7
+    let y = (op >> 3) & 7
+    let v = reg(mut m, mem, cart, z)
+    let bit = 1u64 << y
+    let value = match op >> 6 {
+        0 => m.cpu.rotate(y, v),
+        1 => {
+            m.cpu.f = (m.cpu.f & C) | H | zero(v & bit)
+            return if z == 6 { 12 } else { 8 }
+        },
+        2 => v & (255 ^ bit),
+        _ => v | bit,
+    }
+    put(mut m, mut mem, cart, z, value)
+    if z == 6 { 16 } else { 8 }
+}
+
+// SM83 x/y/z decode. Fetch consumes the opcode before dispatch. All signed
+// offsets and stack accesses wrap independently at the 16-bit boundary.
+@inline(always)
+@overflow(wrap)
+pub fn execute(mut m: Machine, mut mem: Memory, cart: Cartridge, op: u64) -> u64 {
+    let y = (op >> 3) & 7
+    let z = op & 7
+    let p = y >> 1
+    let q = (y & 1) != 0
+    match op >> 6 {
+        0 => match z {
+            0 => {
+                if y == 0 { return 4 }
+                if y == 1 {
+                    let addr = imm16(mut m, mem, cart)
+                    let sp = m.cpu.sp
+                    write8(mut m, mut mem, cart, addr, sp)
+                    write8(mut m, mut mem, cart, addr+1, sp >> 8)
+                    return 20
+                }
+                if y == 2 {
+                    m.cpu.pc = (m.cpu.pc + 1) & 65535
+                    m.cpu.halted = true
+                    return 4
+                }
+                let off = fetch(mut m, mem, cart)
+                if y == 3 || m.cpu.condition(y & 3) {
+                    m.cpu.pc = relative(m.cpu.pc, off)
+                    return 12
+                }
+                8
+            },
+            1 => {
+                if !q {
+                    let v = imm16(mut m, mem, cart)
+                    m.cpu.set_pair(p, v, false)
+                    return 12
+                }
+                let hl = m.cpu.hl()
+                let value = m.cpu.pair(p, false)
+                let sum = hl + value
+                m.cpu.f = (m.cpu.f & Z) | flag(sum > 65535, C) | (((hl ^ value ^ sum) & 4096) >> 7)
+                m.cpu.set_pair(2, sum, false)
+                8
+            },
+            2 => {
+                let addr = if p <= 1 { m.cpu.pair(p, false) } else { m.cpu.hl() }
+                if q {
+                    m.cpu.a = read8(mut m, mem, cart, addr)
+                } else {
+                    let a = m.cpu.a
+                    write8(mut m, mut mem, cart, addr, a)
+                }
+                if p >= 2 { m.cpu.set_pair(2, if p == 2 { addr + 1 } else { addr - 1 }, false) }
+                8
+            },
+            3 => {
+                let v = m.cpu.pair(p, false)
+                m.cpu.set_pair(p, if q { v - 1 } else { v + 1 }, false)
+                8
+            },
+            4 | 5 => {
+                let v = reg(mut m, mem, cart, y)
+                let value = m.cpu.inc_dec(v, z == 5)
+                put(mut m, mut mem, cart, y, value)
+                if y == 6 { 12 } else { 4 }
+            },
+            6 => {
+                let v = fetch(mut m, mem, cart)
+                put(mut m, mut mem, cart, y, v)
+                if y == 6 { 12 } else { 8 }
+            },
+            _ => { m.cpu.misc(y)
+                4 },
+        },
+        1 => {
+            if op == 0x76 {
+                m.cpu.halted = true
+                return 4
+            }
+            let v = reg(mut m, mem, cart, z)
+            put(mut m, mut mem, cart, y, v)
+            if y == 6 || z == 6 { 8 } else { 4 }
+        },
+        2 => {
+            let v = reg(mut m, mem, cart, z)
+            m.cpu.alu(y, v)
+            if z == 6 { 8 } else { 4 }
+        },
+        _ => match z {
+            0 => {
+                if y < 4 {
+                    if !m.cpu.condition(y) { return 8 }
+                    m.cpu.pc = pop(mut m, mem, cart)
+                    return 20
+                }
+                let v = fetch(mut m, mem, cart)
+                if q {
+                    let sp = m.cpu.offset_sp(v)
+                    if y == 5 { m.cpu.sp = sp
+                        return 16 }
+                    m.cpu.set_pair(2, sp, false)
+                } else if y == 4 {
+                    let a = m.cpu.a
+                    write8(mut m, mut mem, cart, 0xff00 + v, a)
+                } else { m.cpu.a = read8(mut m, mem, cart, 0xff00 + v) }
+                12
+            },
+            1 => {
+                if !q {
+                    let v = pop(mut m, mem, cart)
+                    m.cpu.set_pair(p, v, true)
+                    return 12
+                }
+                if p < 2 {
+                    m.cpu.pc = pop(mut m, mem, cart)
+                    if p == 1 { m.cpu.ime = true }
+                    return 16
+                }
+                if p == 2 { m.cpu.pc = m.cpu.hl()
+                    return 4 }
+                m.cpu.sp = m.cpu.hl()
+                8
+            },
+            2 => {
+                if y < 4 {
+                    let target = imm16(mut m, mem, cart)
+                    if !m.cpu.condition(y) { return 12 }
+                    m.cpu.pc = target
+                    return 16
+                }
+                let addr = if q { imm16(mut m, mem, cart) } else { 0xff00 + m.cpu.c }
+                if p == 2 {
+                    let a = m.cpu.a
+                    write8(mut m, mut mem, cart, addr, a)
+                } else { m.cpu.a = read8(mut m, mem, cart, addr) }
+                if q { 16 } else { 8 }
+            },
+            3 => match y {
+                0 => { m.cpu.pc = imm16(mut m, mem, cart)
+                    16 },
+                1 => cb(mut m, mut mem, cart),
+                6 => {
+                    m.cpu.ime = false
+                    m.cpu.ime_delay = false
+                    4
+                },
+                7 => { m.cpu.ime_delay = true
+                    4 },
+                _ => 0,
+            },
+            4 => {
+                if y >= 4 { return 0 }
+                let target = imm16(mut m, mem, cart)
+                if !m.cpu.condition(y) { return 12 }
+                let pc = m.cpu.pc
+                push(mut m, mut mem, cart, pc)
+                m.cpu.pc = target
+                24
+            },
+            5 => {
+                if !q {
+                    let v = m.cpu.pair(p, true)
+                    push(mut m, mut mem, cart, v)
+                    return 16
+                }
+                if p != 0 { return 0 }
+                let target = imm16(mut m, mem, cart)
+                let pc = m.cpu.pc
+                push(mut m, mut mem, cart, pc)
+                m.cpu.pc = target
+                24
+            },
+            6 => {
+                let v = fetch(mut m, mem, cart)
+                m.cpu.alu(y, v)
+                8
+            },
+            _ => {
+                let pc = m.cpu.pc
+                push(mut m, mut mem, cart, pc)
+                m.cpu.pc = y << 3
+                16
+            },
+        },
+    }
+}
+
+@overflow(wrap)
+fn interrupt(mut m: Machine, mut mem: Memory, cart: Cartridge, pending: u64) {
+    let bit = pending & (0u64 - pending)
+    let vector: u64 = match bit {
+        1 => 0x40, 2 => 0x48, 4 => 0x50, 8 => 0x58, _ => 0x60,
+    }
+    m.if_reg ^= bit
+    m.cpu.ime = false
+    let pc = m.cpu.pc
+    push(mut m, mut mem, cart, pc)
+    m.cpu.pc = vector
+}
+
+// When no timer or LCD event can fire, run register-only instructions up
+// to the next bus access or frame boundary. Keeping this loop independent
+// of mutable memory lets LLVM scalarize the registers. Never speculate
+// across the boot ROM or a bank boundary.
+@inline(never)
+@overflow(wrap)
+fn register_run(mut cpu: Cpu, rom: [u8], base: u64, limit: u64) -> u64 {
+    let r = cpu.clone()
+    let bank = r.pc & 0xc000
+    let elapsed: u64 = 0
+    while elapsed < limit && (r.pc & 0xc000) == bank && r.pc >= 256 {
+        let index = base + (r.pc & 0x3fff)
+        let op = rom[index].to_u64()
+        let y = (op >> 3) & 7
+        let z = op & 7
+        if op >= 0x80 && op < 0xc0 && z != 6 {
+            let v = r.get8(z)
+            r.alu(y, v)
+        } else if op < 0x40 && (z == 4 || z == 5) && y != 6 {
+            let v = r.get8(y)
+            let result = r.inc_dec(v, z == 5)
+            r.set8(y, result)
+        } else if op == 0x18 || (op >= 0x20 && op < 0x40 && z == 0) {
+            if (r.pc & 0x3fff) == 0x3fff { break }
+            r.pc += 1
+            elapsed += 4
+            if op == 0x18 || r.condition(y & 3) {
+                r.pc = relative(r.pc, rom[index+1].to_u64())
+                elapsed += 4
+            }
+        } else if op >= 0x40 && op < 0x80 && y != 6 && z != 6 {
+            let v = r.get8(z)
+            r.set8(y, v)
+        } else if op != 0 { break }
+        r.pc = (r.pc + 1) & 65535
+        r.instr_count += 1
+        elapsed += 4
+    }
+    cpu = r
+    elapsed
+}
+
+@derive(Copy, Eq)
+pub enum Timing { Warp, Sm83, PyBoy }
+
+@overflow(wrap)
+pub fn emulate(mut env: Env, cart: Cartridge, action: u64, frames: u64, release: u64, timing: Timing) {
+    if timing == .PyBoy {
+        emulate_pyboy(mut env, cart, action, frames, release)
+        return
+    }
+    let m = env.state.clone()
+    let done: u64 = 0
+    m.action = if release > 0 { action } else { 0 }
+    while done < frames && !m.cpu.trap {
+        let was_on = m.ppu.lcdc & 128
+        let was_halted = m.cpu.halted
+        let op: u64 = 0
+        let cycles: u64 = 0
+        if was_halted {
+            cycles = m.sleep_ticks()
+        } else if was_on == 0 && (m.timer.tac & 4) == 0 && m.timer.delay == 0 &&
+                !m.cpu.ime_delay && (m.ie & m.if_reg & 31) == 0 && m.cpu.pc < 0x8000 {
+            let base = if m.cpu.pc < 0x4000 { m.banks.rom0_off } else { m.banks.rom1_off }
+            let budget = CYCLES_PER_FRAME - m.cpu.cycle_in_frame
+            cycles = register_run(mut m.cpu, cart.rom, base, budget)
+        }
+        if cycles == 0 {
+            let delayed = m.cpu.ime_delay
+            op = fetch(mut m, env.memory, cart)
+            if op != 0x10 || timing != .Warp {
+                cycles = execute(mut m, mut env.memory, cart, op)
+            }
+            if cycles == 0 {
+                m.cpu.pc = (m.cpu.pc - 1) & 65535
+                m.cpu.trap = true
+                m.cpu.trap_opcode = op
+                break
+            }
+            // Warp's template_ei sets IME immediately. The SM83 profile
+            // retires one more instruction, with DI cancelling the enable.
+            if m.cpu.ime_delay && (delayed || timing == .Warp) {
+                m.cpu.ime = true
+                m.cpu.ime_delay = false
+            }
+            m.cpu.instr_count += 1
+        }
+        m.tick(cycles, mut env.memory)
+        let pending = m.ie & m.if_reg & 31
+        if pending != 0 {
+            m.cpu.halted = false
+            if m.cpu.ime {
+                interrupt(mut m, mut env.memory, cart, pending)
+                m.tick(20, mut env.memory)
+                cycles += 20
+            } else if was_halted {
+                m.cpu.pc = (m.cpu.pc + 1) & 65535
+            }
+        }
+        m.cpu.cycle_count += cycles
+        m.cpu.cycle_in_frame += cycles
+        let on = m.ppu.lcdc & 128
+        if was_on != on {
+            if on != 0 {
+                m.ppu.enable()
+                m.cpu.cycle_in_frame = 0
+            } else {
+                // LDH (LCDC),A commits four T-cycles into the instruction.
+                m.cpu.cycle_in_frame = if was_halted { 0 } else if op == 0xe0 { cycles - 4 } else { cycles }
+            }
+        } else if m.cpu.cycle_in_frame >= CYCLES_PER_FRAME {
+            m.cpu.cycle_in_frame -= CYCLES_PER_FRAME
+        } else { continue }
+        done += 1
+        if done == release { m.action = 0 }
+    }
+    if cart.spec.has_rtc { m.banks.rtc.advance(m.cpu.cycle_count) }
+    m.sync_io(mut env.memory)
+    env.state = m
+}

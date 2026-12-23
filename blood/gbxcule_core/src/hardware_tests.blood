@@ -1,0 +1,197 @@
+namespace gbxcule_core
+
+test "compact bus mirrors WRAM, performs DMA and bounds serial capture" {
+    let cart = test_cart()?
+    let e = Env.new(cart, false)
+    let m = Machine {}
+    assert e.memory.ram.len() == 8192+8192+160+96+256
+    assert e.memory.cart_ram.len() == 0
+    assert read8(mut m, e.memory, cart, 0) == 195
+    write8(mut m, mut e.memory, cart, 0xff50, 1)
+    assert read8(mut m, e.memory, cart, 0) == 0
+    for i in 0..160 {
+        write8(mut m, mut e.memory, cart, 0xe100+i, i)
+        assert read8(mut m, e.memory, cart, 0xc100+i) == i
+    }
+    write8(mut m, mut e.memory, cart, 0xff46, 0xc1)
+    for i in 0..160 { assert e.memory.ram[OAM+i] == i.to_u8() }
+    write8(mut m, mut e.memory, cart, 0xff01, 65)
+    for _ in 0..1025 { write8(mut m, mut e.memory, cart, 0xff02, 129) }
+    assert m.serial_len == 1024 && m.serial_overflow && e.memory.serial[1023] == 65
+    assert e.memory.ram[IO+2] == 1 && m.if_reg == 8
+}
+
+test "JOYP selects, release and striped schedule" {
+    let masks = [0u64, 1, 2, 8, 4, 8, 2, 1]
+    for a in 0..8 {
+        assert joyp(a, 0) == 207 && joyp(a, 48) == 207
+        let sel: u64 = if a < 4 { 16 } else { 32 }
+        assert joyp(a, sel) == (207 ^ masks[a])
+        assert joyp(a, 48 ^ sel) == 207
+    }
+    let actions = [0u8; 8]
+    generate(mut actions, .Striped, 0, 5)
+    assert actions == [4u8,5,6,7,4,5,6,7]
+    let cart = test_cart()?
+    let e = Env.new(cart, false)
+    e.state.cpu.pc = 0xc000
+    e.state.cpu.a = 32
+    e.memory.ram.copy_from_slice(WRAM,[0xe0u8,0,0x18,0xfc],0,4)
+    emulate(mut e,cart,7,1,1,.Warp)
+    assert e.memory.ram[IO] == 206
+    emulate(mut e,cart,7,2,1,.Warp)
+    assert e.memory.ram[IO] == 207
+}
+
+test "timer frequency, reload delay, DIV and TAC falling edges" {
+    let periods = [1024u64,16,64,256]
+    let irq: u64 = 0
+    for i in 0..4 {
+        let t = Timer { tac: 4+i, tima: 255, tma: 17 }
+        t.tick(periods[i]-1, mut irq)
+        assert t.tima == 255
+        t.tick(1, mut irq)
+        assert t.tima == 0 && t.delay == 4
+        t.tick(3, mut irq)
+        assert t.delay == 1 && irq == 0
+        t.write(6, 55)
+        t.tick(1, mut irq)
+        assert t.delay == 0 && t.tima == 55 && irq == 4
+        irq = 0
+    }
+    let t = Timer { div: 8, tac: 5 }
+    t.write(4, 0)
+    t.tick(8, mut irq)
+    t.write(7, 0)
+    assert t.tima == 2
+    t.tick(65535, mut irq)
+    assert t.div == 7 && t.tima == 2
+}
+
+test "MBC1 fixed and switchable banks, RAM mode and cached offsets" {
+    let cart = test_cart()?
+    cart.rom.resize_u8(64*16384, 0)
+    cart.rom[0x147] = 3
+    cart.rom[0x148] = 5
+    cart.rom[0x149] = 3
+    cart.spec = parse_header(cart.rom)?
+    cart.rom[32*16384] = 42
+    cart.rom[33*16384] = 43
+    let e = Env.new(cart,false)
+    let m = Machine {}
+    m.banks.boot = false
+    m.banks.control(cart.spec,0x2000,0,0)
+    m.banks.control(cart.spec,0x4000,1,0)
+    assert read8(mut m,e.memory,cart,0x4000) == 43
+    assert read8(mut m,e.memory,cart,0) == 0
+    assert read8(mut m,e.memory,cart,0xa000) == 255
+    m.banks.control(cart.spec,0,10,0)
+    write8(mut m,mut e.memory,cart,0xa000,11)
+    m.banks.control(cart.spec,0x6000,1,0)
+    assert read8(mut m,e.memory,cart,0) == 42
+    write8(mut m,mut e.memory,cart,0xa000,12)
+    assert e.memory.cart_ram[8192] == 12 && e.memory.cart_ram[0] == 11
+}
+
+test "MBC3 RTC rollover, halt and latched reads" {
+    let cart = test_cart()?
+    cart.rom[0x147] = 16
+    cart.rom[0x149] = 3
+    cart.spec = parse_header(cart.rom)?
+    let e = Env.new(cart,false)
+    let m = Machine {}
+    m.banks.control(cart.spec,0,10,0)
+    m.banks.control(cart.spec,0x4000,8,0)
+    m.banks.rtc.live = [59u8,59,23,255,1]
+    m.banks.control(cart.spec,0x6000,1,0)
+    m.cpu.cycle_count = 4194304
+    assert read8(mut m,e.memory,cart,0xa000) == 59
+    m.banks.control(cart.spec,0x6000,0,4194304)
+    assert read8(mut m,e.memory,cart,0xa000) == 0
+    assert m.banks.rtc.live == [0u8,0,0,0,128]
+    m.banks.control(cart.spec,0x4000,12,4194304)
+    write8(mut m, mut e.memory, cart, 0xa000,64)
+    m.banks.rtc.advance(2*4194304)
+    assert m.banks.rtc.live[0] == 0
+}
+
+test "scanline modes, rising STAT edge, VBlank and window counter" {
+    let cart = test_cart()?
+    let e = Env.new(cart,true)
+    let m = Machine { ppu: Ppu { lcdc: 161, ly: 142, lyc: 143, stat: 64, wy: 142 } }
+    m.tick(76,mut e.memory)
+    assert (m.ppu.stat & 3) == 2
+    m.tick(4,mut e.memory)
+    assert (m.ppu.stat & 3) == 3
+    m.tick(172,mut e.memory)
+    assert (m.ppu.stat & 3) == 0
+    m.tick(204,mut e.memory)
+    assert m.ppu.ly == 143 && m.if_reg == 2 && m.ppu.window_line == 1
+    assert e.memory.lines[143].window_line == 1
+    m.if_reg = 0
+    m.tick(4,mut e.memory)
+    assert m.if_reg == 0
+    m.tick(452,mut e.memory)
+    assert m.ppu.ly == 144 && m.if_reg == 1 && (m.ppu.stat & 3) == 1
+    for _ in 0..10 { m.tick(456,mut e.memory) }
+    assert m.ppu.ly == 0 && m.ppu.window_line == 0
+}
+
+test "LCD enable and LDH disable reset tail" {
+    let cart = test_cart()?
+    let e = Env.new(cart,true)
+    e.state.cpu.pc = 0xc000
+    e.memory.ram.copy_from_slice(WRAM,[0x3eu8,145,224,64,175,224,64],0,7)
+    emulate(mut e,cart,0,1,1,.Warp)
+    assert e.state.ppu.lcdc == 145 && e.state.cpu.cycle_in_frame == 0
+    assert e.state.ppu.scanline_cycle == 0 && e.state.ppu.stat_prev == 12
+    emulate(mut e,cart,0,1,1,.Warp)
+    assert e.state.ppu.lcdc == 0 && e.state.cpu.cycle_in_frame == 8
+    assert e.state.ppu.stat_prev == 0 && e.state.cpu.cycle_count == 36
+}
+
+test "sprite selection respects ten-per-line, X priority, flips and BG priority" {
+    let cart = test_cart()?
+    let e = Env.new(cart,true)
+    e.state.ppu.lcdc = 147
+    e.memory.ram[IO+71] = 228
+    e.memory.ram[IO+72] = 228
+    e.memory.ram[0] = 255
+    e.memory.ram[16+1] = 255
+    e.memory.ram[32] = 1
+    e.memory.ram[33] = 1
+    for i in 0..11 {
+        let at = OAM+i*4
+        e.memory.ram.copy_from_slice(at,[16u8,9,1,0],0,4)
+    }
+    e.memory.ram.copy_from_slice(OAM+40,[16u8,8,2,32],0,4)
+    e.render_snapshot()
+    assert e.pix[0] == 1 && e.pix[1] == 2
+    e.memory.ram[OAM] = 0
+    e.render_snapshot()
+    assert e.pix[0] == 3 && e.pix[1] == 2
+    e.memory.ram[OAM+43] = 160
+    e.render_snapshot()
+    assert e.pix[0] == 1
+    for j in 0..5760 { assert (e.pix_packed[j/4] >> ((j%4)*2).to_u8() & 3) == e.pix[j] }
+}
+
+test "all cartridge types and malformed or incomplete headers" {
+    let rom = Vec.filled(32768,0u8)
+    let codes = [ROM_ONLY,MBC1,MBC1_RAM,MBC1_RAM_BATTERY,MBC3_TIMER_BATTERY,
+        MBC3_TIMER_RAM_BATTERY,MBC3,MBC3_RAM,MBC3_RAM_BATTERY]
+    for code in codes {
+        rom[0x147] = code
+        let spec = parse_header(rom)?
+        assert spec.code == code && spec.rom_bytes() == 32768
+        assert spec.has_rtc == (code == 15 || code == 16)
+        assert spec.has_ram == (code is 2 | 3 | 16 | 18 | 19)
+        assert spec.has_battery == (code is 3 | 15 | 16 | 19)
+    }
+    rom[0x147] = 0x77
+    assert (try parse_header(rom)) is .Err(_)
+    assert (try parse_header(rom[0..256])) is .Err(_)
+    rom[0x147] = 0
+    rom[0x148] = 1
+    assert (try Cartridge.new(move rom)) is .Err(_)
+}

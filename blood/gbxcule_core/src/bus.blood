@@ -1,0 +1,123 @@
+namespace gbxcule_core
+
+// Keep the common instruction-fetch path independent of the mapper.
+@inline(always)
+@overflow(wrap)
+pub fn read8(mut m: Machine, mem: Memory, cart: Cartridge, addr: u64) -> u64 {
+    let a = addr & 65535
+    if a < 0x4000 {
+        if a < 256 && m.banks.boot { return cart.bootrom[a].to_u64() }
+        return cart.rom[m.banks.rom0_off + a].to_u64()
+    }
+    if a < 0x8000 { return cart.rom[m.banks.rom1_off + (a & 16383)].to_u64() }
+    if a >= 0xc000 && a < 0xfe00 { return mem.ram[WRAM + (a & 8191)].to_u64() }
+    read_other(mut m, mem, cart, a)
+}
+
+@overflow(wrap)
+fn read_other(mut m: Machine, mem: Memory, cart: Cartridge, a: u64) -> u64 {
+    if a < 0xa000 { return mem.ram[a & 8191].to_u64() }
+    if a < 0xc000 {
+        if !m.banks.enabled || mem.cart_ram.len() == 0 { return 255 }
+        let sel = m.banks.rtc.select
+        if sel >= 8 && sel <= 12 {
+            if m.banks.rtc.latched { return m.banks.rtc.snapshot[sel-8].to_u64() }
+            if cart.spec.has_rtc { m.banks.rtc.advance(m.cpu.cycle_count) }
+            return m.banks.rtc.live[sel-8].to_u64()
+        }
+        return mem.cart_ram[m.banks.ram_off + (a & 8191)].to_u64()
+    }
+    match a {
+        0xff04 => m.timer.div >> 8, 0xff05 => m.timer.tima,
+        0xff06 => m.timer.tma, 0xff07 => m.timer.tac,
+        0xff0f => m.if_reg, 0xffff => m.ie,
+        0xff40 => m.ppu.lcdc, 0xff41 => m.ppu.stat, 0xff44 => m.ppu.ly,
+        0xff45 => m.ppu.lyc, 0xff4a => m.ppu.wy,
+        _ => mem.ram[OAM + (a & 511)].to_u64(),
+    }
+}
+
+pub fn Machine.sync_io(m: Machine, mut mem: Memory) {
+    mem.ram[IO+4] = (m.timer.div >> 8).to_u8()
+    mem.ram[IO+5] = m.timer.tima.to_u8()
+    mem.ram[IO+6] = m.timer.tma.to_u8()
+    mem.ram[IO+7] = m.timer.tac.to_u8()
+    mem.ram[IO+15] = m.if_reg.to_u8()
+    mem.ram[IO+255] = m.ie.to_u8()
+    mem.ram[IO+64] = m.ppu.lcdc.to_u8()
+    mem.ram[IO+65] = m.ppu.stat.to_u8()
+    mem.ram[IO+68] = m.ppu.ly.to_u8()
+    mem.ram[IO+69] = m.ppu.lyc.to_u8()
+    mem.ram[IO+74] = m.ppu.wy.to_u8()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn write8(mut m: Machine, mut mem: Memory, cart: Cartridge, addr: u64, value: u64) {
+    let a = addr & 65535
+    if a >= 0xc000 && a < 0xfe00 {
+        mem.ram[WRAM + (a & 8191)] = value.to_u8()
+    } else { write_other(mut m, mut mem, cart, a, value & 255) }
+}
+
+@overflow(wrap)
+fn write_other(mut m: Machine, mut mem: Memory, cart: Cartridge, a: u64, v: u64) {
+    if m.py.active && a >= 0xff00 && py_io(mut m, mut mem, a, v) { return }
+    if a < 0x8000 {
+        m.banks.control(cart.spec, a, v, m.cpu.cycle_count)
+        return
+    }
+    if a < 0xa000 {
+        mem.ram[a & 8191] = v.to_u8()
+        return
+    }
+    if a < 0xc000 {
+        if !m.banks.enabled || mem.cart_ram.len() == 0 { return }
+        let sel = m.banks.rtc.select
+        if sel >= 8 && sel <= 12 {
+            if cart.spec.has_rtc { m.banks.rtc.advance(m.cpu.cycle_count) }
+            m.banks.rtc.live[sel-8] = v.to_u8()
+        } else { mem.cart_ram[m.banks.ram_off + (a & 8191)] = v.to_u8() }
+        return
+    }
+    match a {
+        0xff00 => {
+            m.joyp_select = v & 48
+            mem.ram[IO] = joyp(m.action, v).to_u8()
+        },
+        0xff02 => {
+            mem.ram[IO+2] = v.to_u8()
+            if (v & 129) == 129 {
+                if m.serial_len < SERIAL_MAX {
+                    mem.serial[m.serial_len] = mem.ram[IO+1]
+                    m.serial_len += 1
+                } else { m.serial_overflow = true }
+                mem.ram[IO+2] &= 127
+                m.if_reg |= 8
+            }
+        },
+        0xff04 | 0xff05 | 0xff06 | 0xff07 => m.timer.write(a & 255, v),
+        0xff0f => { m.if_reg = v & 31 },
+        0xffff => { m.ie = v & 31 },
+        0xff40 => { m.ppu.lcdc = v },
+        0xff41 => { m.ppu.stat = v },
+        0xff45 => { m.ppu.lyc = v },
+        0xff4a => { m.ppu.wy = v },
+        0xff46 => {
+            mem.ram[IO+70] = v.to_u8()
+            // The reference DMA copies from the unbanked flat RAM buffer.
+            if v == 255 { m.sync_io(mut mem) }
+            let src = v << 8
+            for i in 0..160 {
+                let x: u8 = if v == 0 { cart.bootrom[i] }
+                    else if v >= 128 && v < 160 { mem.ram[src - 0x8000 + i] }
+                    else if v >= 192 && v < 224 { mem.ram[WRAM + src - 0xc000 + i] }
+                    else if v >= 254 { mem.ram[OAM + src - 0xfe00 + i] }
+                    else { 0 }
+                mem.ram[OAM+i] = x
+            }
+        },
+        0xff50 => { if v != 0 { m.banks.boot = false } },
+        _ => { mem.ram[OAM + (a & 511)] = v.to_u8() },
+    }
+}

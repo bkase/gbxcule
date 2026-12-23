@@ -1,0 +1,230 @@
+namespace gbxcule_core
+
+// PyBoy and the ABI 7 kernel have independently observable clock semantics.
+// Keep the optional verification scheduler out of the Warp execution loop.
+@derive(Copy, Eq)
+pub struct PyClock {
+    active: bool = false, blank: bool = false, first: bool = false,
+    reset: bool = false, overrun: bool = false, reset_at: u64 = 0,
+    timer_phase: u64 = 0, serial_left: u64 = 0,
+}
+
+@overflow(wrap)
+fn py_timer(mut m: Machine, mut mem: Memory, dt: u64) {
+    m.timer.div = (m.timer.div + dt) & 65535
+    if (m.timer.tac & 4) != 0 {
+        m.py.timer_phase += dt
+        let period = m.timer.period()
+        while m.py.timer_phase >= period {
+            m.py.timer_phase -= period
+            m.timer.tima += 1
+            if m.timer.tima == 256 {
+                m.timer.tima = m.timer.tma
+                m.if_reg |= 4
+            }
+        }
+    }
+    if m.py.serial_left != 0 {
+        if m.py.serial_left <= dt {
+            m.py.serial_left = 0
+            mem.ram[IO+2] &= 128
+            m.if_reg |= 8
+        } else { m.py.serial_left -= dt }
+    }
+}
+
+fn py_enable(mut m: Machine) {
+    m.py.reset = false
+    m.py.first = true
+    m.py.blank = true
+    m.cpu.cycle_in_frame = 0
+    m.ppu.enable()
+    if (m.ppu.stat & 32) != 0 || (m.ppu.lyc == 0 && (m.ppu.stat & 64) != 0) {
+        m.if_reg |= 2
+    }
+}
+
+@overflow(wrap)
+fn py_tick(mut m: Machine, mut mem: Memory, dt: u64) -> bool {
+    if dt == 0 { return false }
+    m.cpu.cycle_count += dt
+    m.cpu.cycle_in_frame += dt
+    py_timer(mut m, mut mem, dt)
+    if (m.ppu.lcdc & 128) == 0 {
+        if m.cpu.cycle_in_frame < CYCLES_PER_FRAME { return false }
+        m.cpu.cycle_in_frame -= CYCLES_PER_FRAME
+        m.py.blank = true
+        return true
+    }
+    if m.py.reset {
+        // Older states can contain an LCD clock beyond the frame budget.
+        // In that case PyBoy next polls the LCD at an IO access or CPU bail.
+        if (!m.py.overrun || m.cpu.halted || m.cpu.cycle_count >= m.py.reset_at + CYCLES_PER_FRAME) && m.cpu.cycle_count >= m.py.reset_at {
+            py_enable(mut m)
+            return true
+        }
+        return false
+    }
+    let x = m.ppu.scanline_cycle
+    let stop = x + dt
+    if m.ppu.ly < 144 && x < 250 && stop >= 250 {
+        if (m.ppu.stat & 8) != 0 { m.if_reg |= 2 }
+        if m.ppu.ly < mem.lines.len() {
+            let latch = m.ppu.line(mem)
+            mem.lines[m.ppu.ly] = latch
+        }
+    }
+    m.ppu.scanline_cycle = stop
+    let boundary = stop >= 456
+    if boundary {
+        if m.ppu.ly < 144 && (m.ppu.lcdc & 32) != 0 && m.ppu.ly >= m.ppu.wy {
+            m.ppu.window_line += 1
+        }
+        m.ppu.scanline_cycle -= 456
+        m.ppu.ly += 1
+        if m.ppu.ly == 154 {
+            m.ppu.ly = 0
+            m.ppu.window_line = 0
+        }
+        if m.ppu.ly == 144 {
+            m.if_reg |= 1
+            if (m.ppu.stat & 16) != 0 { m.if_reg |= 2 }
+            m.py.blank = m.py.first
+            m.py.first = false
+        }
+        if (m.ppu.ly < 144 && (m.ppu.stat & 32) != 0) ||
+            (m.ppu.ly == m.ppu.lyc && (m.ppu.stat & 64) != 0) { m.if_reg |= 2 }
+    }
+    let mode: u64 = if m.ppu.ly >= 144 { 1 } else if m.ppu.scanline_cycle < 80 { 2 }
+        else if m.ppu.scanline_cycle < 250 { 3 } else { 0 }
+    m.ppu.status(mode)
+    if boundary && m.ppu.ly == 0 {
+        m.cpu.cycle_in_frame = m.ppu.scanline_cycle
+        return true
+    }
+    false
+}
+
+@overflow(wrap)
+fn py_wait(m: Machine) -> u64 {
+    let dt = CYCLES_PER_FRAME - m.cpu.cycle_in_frame
+    if (m.ppu.lcdc & 128) != 0 {
+        let x = m.ppu.scanline_cycle
+        let limit: u64 = if m.ppu.ly >= 144 { 456 } else if x < 80 { 80 } else if x < 250 { 250 } else { 456 }
+        dt = std.num.min(dt, limit - x)
+    }
+    if m.py.serial_left != 0 { dt = std.num.min(dt, m.py.serial_left) }
+    if (m.timer.tac & 4) != 0 {
+        let next = (256 - m.timer.tima) * m.timer.period() - m.py.timer_phase
+        dt = std.num.min(dt, next)
+    }
+    std.num.max(4u64, dt)
+}
+
+@overflow(wrap)
+@inline(never)
+fn emulate_pyboy(mut env: Env, cart: Cartridge, action: u64, frames: u64, release: u64) {
+    let m = env.state.clone()
+    if !m.py.active {
+        m.py.active = true
+        m.ppu.stat = 128
+        env.memory.ram[IO+1] = 255
+        env.memory.ram[IO+71] = 252
+        env.memory.ram[IO+72] = 255
+        env.memory.ram[IO+73] = 255
+    }
+    m.action = if release == 0 { 0 } else { action }
+    if m.action != 0 { m.if_reg |= 16 }
+    let done: u64 = 0
+    while done < frames && !m.cpu.trap {
+        let pending = m.ie & m.if_reg & 31
+        if pending != 0 && m.cpu.halted {
+            m.cpu.halted = false
+            m.cpu.pc = (m.cpu.pc + 1) & 65535
+        }
+        let end = false
+        if pending != 0 && m.cpu.ime {
+            interrupt(mut m, mut env.memory, cart, pending)
+            end = py_tick(mut m, mut env.memory, 20)
+            if m.py.reset && m.cpu.cycle_count >= m.py.reset_at {
+                py_enable(mut m)
+                end = true
+            }
+        } else if m.cpu.halted {
+            let dt = py_wait(m)
+            end = py_tick(mut m, mut env.memory, dt)
+        } else {
+            let op = fetch(mut m, env.memory, cart)
+            let head: u64 = match op { 0xe0 | 0xf0 => 4, 0xea | 0xfa => 8, _ => 0 }
+            let was_on = m.ppu.lcdc & 128
+            end = py_tick(mut m, mut env.memory, head)
+            let resetting = m.py.reset
+            let cycles = execute(mut m, mut env.memory, cart, op)
+            if cycles == 0 {
+                m.cpu.trap = true
+                m.cpu.trap_opcode = op
+                m.cpu.pc = (m.cpu.pc - 1) & 65535
+                break
+            }
+            if m.cpu.ime_delay {
+                m.cpu.ime = true
+                m.cpu.ime_delay = false
+            }
+            if m.cpu.halted { m.cpu.pc = (m.cpu.pc - 1) & 65535 }
+            m.cpu.instr_count += 1
+            let on = m.ppu.lcdc & 128
+            if was_on != on {
+                m.cpu.cycle_count += cycles - head
+                py_timer(mut m, mut env.memory, cycles - head)
+                if on == 0 {
+                    m.ppu.ly = 0
+                    m.ppu.scanline_cycle = 0
+                    m.ppu.window_line = 0
+                    m.ppu.stat &= 252
+                    m.cpu.cycle_in_frame = cycles - head
+                    m.py.blank = true
+                } else { py_enable(mut m) }
+                end = true
+            } else {
+                if resetting && !m.py.reset { end = true }
+                if py_tick(mut m, mut env.memory, cycles - head) { end = true }
+            }
+        }
+        if end {
+            done += 1
+            if done == release { m.action = 0 }
+        }
+    }
+    if cart.spec.has_rtc { m.banks.rtc.advance(m.cpu.cycle_count) }
+    m.sync_io(mut env.memory)
+    env.state = m
+}
+
+fn py_io(mut m: Machine, mut mem: Memory, a: u64, v: u64) -> bool {
+    if a >= 0xff40 && a <= 0xff4b && m.py.reset && m.cpu.cycle_count >= m.py.reset_at {
+        py_enable(mut m)
+    }
+    match a {
+        0xff01 => {
+            if m.serial_len < SERIAL_MAX {
+                mem.serial[m.serial_len] = v.to_u8()
+                m.serial_len += 1
+            } else { m.serial_overflow = true }
+        },
+        0xff02 => {
+            mem.ram[IO+2] = v.to_u8()
+            m.py.serial_left = if (v & 129) == 129 { 1024 } else { 0 }
+        },
+        0xff04 => {
+            m.timer.div = 0
+            m.py.timer_phase = 0
+        },
+        0xff07 => { m.timer.tac = v & 7 },
+        0xff0f => { m.if_reg = v },
+        0xff41 => { m.ppu.stat = (m.ppu.stat & 135) | (v & 120) },
+        0xff44 => {},
+        0xffff => { m.ie = v },
+        _ => return false,
+    }
+    true
+}

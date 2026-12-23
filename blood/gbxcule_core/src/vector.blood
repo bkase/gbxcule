@@ -1,0 +1,105 @@
+namespace gbxcule_core
+
+@derive(Copy, Eq)
+pub enum Stage { FullStep, EmulateOnly, ObsOnly, RewardOnly }
+
+@derive(Copy)
+pub struct Schedule {
+    frames: u64 = 24, release: u64 = 8, stage: Stage = .FullStep,
+    render_bg: bool = false, render_packed: bool = false, timing: Timing = .Warp,
+}
+
+pub struct VecCpuEnv { cart: Cartridge, envs: Vec<Env>, actions: Vec<u8> }
+
+pub fn VecCpuEnv.new(move cart: Cartridge, count: u64) -> VecCpuEnv {
+    let envs = Vec.from_fn(count) { i => Env.new(cart, i == 0) }
+    VecCpuEnv { cart: move cart, envs: move envs, actions: Vec.filled(count, 0u8) }
+}
+
+@inline(always)
+fn normal(v: u64) -> f32 { (v & 255).to_f32() / 255.0f32 }
+
+@overflow(wrap)
+pub fn Env.observe(mut e: Env) {
+    let r: view Cpu = e.state.cpu
+    e.obs[0] = r.pc.to_f32() / 65535.0f32
+    e.obs[1] = r.sp.to_f32() / 65535.0f32
+    let regs = [r.a, r.f & 240, r.b, r.c, r.d, r.e, r.h, r.l]
+    for j in 0..8 { e.obs[j+2] = normal(regs[j]) }
+    let w: [u8] = e.memory.ram[WRAM..WRAM+16]
+    for j in 0..16 { e.obs[j+10] = normal(w[j].to_u64()) }
+    e.obs[26] = normal((w[0] ^ w[1]).to_u64())
+    e.obs[27] = normal((w[2] + w[3] * 5).to_u64())
+    e.obs[28] = normal(w[4].to_u64() ^ r.a)
+    e.obs[29] = normal(w[5].to_u64() + r.b)
+    e.obs[30] = normal(w[6].to_u64() ^ r.c)
+    e.obs[31] = normal(w[7].to_u64() + r.d)
+}
+
+pub fn Env.step(mut e: Env, cart: Cartridge, action: u8, schedule: Schedule) {
+    emulate(mut e, cart, action.to_u64(), schedule.frames, schedule.release, schedule.timing)
+    if schedule.stage is .FullStep | .ObsOnly { e.observe() }
+    if schedule.stage is .FullStep | .RewardOnly {
+        let mix = e.memory.ram[WRAM].to_u64() + e.memory.ram[WRAM+1].to_u64() * 3
+        e.reward = normal(mix ^ e.state.cpu.a)
+    }
+    if schedule.render_packed { e.render_snapshot() }
+    if schedule.render_bg { e.render_bg() }
+}
+
+fn run_batch(mut envs: [Env], cart: Cartridge, actions: [u8], schedule: Schedule) needs { std.tasks.Tasks } {
+    if envs.len() == 1 {
+        envs[0].step(cart, actions[0], schedule)
+        return
+    }
+    std.tasks.par_for_chunks_mut(mut envs, 1) { i, mut chunk =>
+        chunk[0].step(cart, actions[i], schedule)
+    }
+}
+
+pub fn VecCpuEnv.step(mut v: VecCpuEnv, schedule: Schedule) needs { std.tasks.Tasks } {
+    run_batch(mut v.envs, v.cart, v.actions, schedule)
+}
+
+pub struct ResetCache { image: Env }
+
+pub fn ResetCache.capture(source: Env) -> ResetCache {
+    let image = source.clone()
+    // A snapshot from a secondary env has no historical scanline latches.
+    // Construct a consistent snapshot for possible restoration into env 0.
+    if image.memory.lines.len() == 0 {
+        let line = image.state.ppu.line(image.memory)
+        image.memory.lines = Vec.filled(SCREEN_H, line)
+        for y in 0..SCREEN_H {
+            image.memory.lines[y].window_line = y.saturating_sub(line.wy.to_u64()).to_u8()
+        }
+        image.frame = Vec.filled(SCREEN_W * SCREEN_H, 0u8)
+        image.render_bg()
+    }
+    ResetCache { image: move image }
+}
+
+fn copy_bytes(mut dst: Vec<u8>, src: Vec<u8>) {
+    if dst.len() == 0 { return }
+    dst.copy_from_slice(0, src, 0, dst.len())
+}
+
+pub fn ResetCache.restore(cache: ResetCache, mut envs: [Env], mask: [u8]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut envs, 1) { i, mut chunk =>
+        if mask[i] != 0 {
+            let src: view Env = cache.image
+            chunk[0].state = src.state.clone()
+            copy_bytes(mut chunk[0].memory.ram, src.memory.ram)
+            copy_bytes(mut chunk[0].memory.cart_ram, src.memory.cart_ram)
+            copy_bytes(mut chunk[0].memory.serial, src.memory.serial)
+            for y in 0..chunk[0].memory.lines.len() {
+                chunk[0].memory.lines[y] = src.memory.lines[y]
+            }
+            chunk[0].obs = src.obs
+            chunk[0].reward = src.reward
+            copy_bytes(mut chunk[0].frame, src.frame)
+            copy_bytes(mut chunk[0].pix, src.pix)
+            copy_bytes(mut chunk[0].pix_packed, src.pix_packed)
+        }
+    }
+}

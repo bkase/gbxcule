@@ -1,0 +1,211 @@
+namespace gbxcule_core
+
+// DMG state layouts. PyBoy stores a one-byte ROM bank and sometimes an
+// unused 8 KiB bank for ROM-only games. The project's v9 writer instead
+// writes a u16 bank, 138 bytes of sound padding and a five-byte renderer.
+const STATE_RAM: u64 = 8543
+const FRAME_RGBA: u64 = 92160
+const FRAME_ATTR: u64 = 115200
+
+fn from_byte(d: [u8], at: u64) -> u64 { d[at].to_u64() }
+fn word(d: [u8], at: u64) -> u64 { std.bytes.load_u16_le(d, at).to_u64() }
+fn yes(value: bool) -> u8 { if value { 1 } else { 0 } }
+
+@derive(Copy)
+struct Layout { ram: u64, timer: u64, banks: u64, width: u64, tail: u64, clock: u64, scan: u64 }
+
+fn layout(d: [u8], spec: Spec, v: u64, lcd: u64, warp: bool) -> Layout fails { std.Malformed } {
+    let timer_size: u64 = if v >= 13 { 24 } else if v == 12 { 16 } else { 8 }
+    let tail = d.len() - (if v == 15 { 38u64 } else { 2u64 })
+    let clock = lcd + 13
+    let scan = clock + 17
+    let sound = scan + 720
+    if v >= 11 {
+        scan = lcd + 11
+        clock += 720
+        if v >= 12 { clock += 8 }
+        if v >= 13 { clock += 3 }
+        sound = clock + 17
+    }
+    let extra: u64 = if spec.kind == .Mbc1 { 2 } else if spec.has_rtc {
+        if v >= 13 { 10 } else { 6 }
+    } else { 0 }
+    let start = sound + FRAME_ATTR
+    if v == 9 { start = sound + FRAME_RGBA }
+    if v == 13 { start += 278 }
+    if v >= 14 {
+        let samples = std.bytes.load_u64_le(d, sound + 8)
+        if samples > 1000000 { fail std.Malformed { at: sound + 8 } }
+        start += 355 + 2 * samples
+    }
+    let width: u64 = 4
+    let ram_bytes = spec.ram_bytes
+    let base = STATE_RAM + timer_size
+    if tail == start + base + 4 + 8192 + extra && ram_bytes == 0 { ram_bytes = 8192 }
+    if tail != start + base + 4 + ram_bytes + extra {
+        // The v9-12 compatibility format supports both renderer widths.
+        let legacy = lcd + 13 + 17 + 720
+        if v <= 12 && (tail == legacy + FRAME_ATTR + 138 + base + 5 + ram_bytes ||
+                        tail == legacy + FRAME_RGBA + base + 5 + ram_bytes) {
+            start = tail - base - 5 - ram_bytes
+            clock = lcd + 13
+            scan = clock + 17
+            width = 5
+        } else if v == 13 && tail == legacy + 8 + 278 + FRAME_ATTR + base + 5 + ram_bytes {
+            start = tail - base - 5 - ram_bytes
+            clock = lcd + 21
+            scan = clock + 17
+            width = 5
+        } else { fail std.Malformed { at: tail } }
+    }
+    if warp {
+        // Reproduce state_io.py's register offsets, including its 16-bit
+        // bank read from PyBoy files and its pre-v11 scanline order.
+        width = 5
+        clock = lcd + 13 + (if v >= 13 { 8u64 } else { 0u64 })
+        scan = clock + 17
+    }
+    let timer = start + STATE_RAM
+    let banks = timer + timer_size
+    if banks + width > tail { width = 4 }
+    Layout { ram: start, timer, banks, width, tail, clock, scan }
+}
+
+pub fn load_state(d: [u8], cart: Cartridge, timing: Timing) -> Env fails { std.Malformed } {
+    if d.len() < 100000 { fail std.Malformed { at: d.len() } }
+    let v = from_byte(d, 0)
+    if v < 9 || v > 15 { fail std.Malformed { at: 0 } }
+    if d[4] != 0 { fail std.Malformed { at: 4 } }
+    let video: u64 = if v >= 12 { 31 } else { 23 }
+    let lcd = video + 8352
+    let warp = timing == .Warp
+    let loc = layout(d, cart.spec, v, lcd, warp)?
+    let clock = std.bytes.load_u64_le(d, loc.clock)
+    let cycles: u64 = if v >= 12 { std.bytes.load_u64_le(d, 23) } else { 0 }
+    if warp && cycles == 0 { cycles = clock }
+    let e = Env.new(cart, true)
+    let m = Machine {}
+    if timing == .PyBoy {
+        m.py.active = true
+        m.py.timer_phase = word(d, loc.timer+4)
+        m.py.reset = v < 13 && (d[lcd] & 128) != 0
+        if v >= 13 {
+            m.py.first = d[loc.clock-10] != 0
+            m.py.reset = d[loc.clock-9] != 0
+        }
+        if m.py.reset {
+            let target = std.bytes.load_u64_le(d, loc.clock + 8)
+            let wait = std.num.max(target, clock) - clock
+            if wait > CYCLES_PER_FRAME { fail std.Malformed { at: loc.clock } }
+            m.py.overrun = clock >= CYCLES_PER_FRAME
+            m.py.reset_at = std.num.min(cycles, 0x7fffffffffffffff) + wait
+        }
+    }
+    m.cpu = Cpu {
+        a: from_byte(d,5), f: from_byte(d,6) & 240, b: from_byte(d,7), c: from_byte(d,8),
+        d: from_byte(d,9), e: from_byte(d,10), h: from_byte(d,12), l: from_byte(d,11),
+        sp: word(d,13), pc: word(d,15), ime: d[17] != 0, halted: d[18] != 0,
+        cycle_count: std.num.min(cycles, 0x7fffffffffffffff),
+        cycle_in_frame: if warp { 0 } else { clock % CYCLES_PER_FRAME },
+    }
+    m.ie = from_byte(d,20)
+    m.if_reg = from_byte(d,22)
+    m.ppu = Ppu {
+        lcdc: from_byte(d,lcd), stat: from_byte(d,lcd+4), ly: from_byte(d,lcd+5),
+        lyc: from_byte(d,lcd+6), wy: from_byte(d,lcd+9), scanline_cycle: clock % 456,
+    }
+    if m.ppu.ly >= 154 { fail std.Malformed { at: lcd+5 } }
+    if m.ppu.ly >= m.ppu.wy { m.ppu.window_line = m.ppu.ly - m.ppu.wy }
+    m.ppu.stat_prev = m.ppu.conditions(m.ppu.stat & 3)
+    let t = loc.timer
+    m.timer = Timer {
+        div: (from_byte(d,t) << 8) | from_byte(d,t+2), tima: from_byte(d,t+1),
+        tma: from_byte(d,t+6), tac: from_byte(d,t+7),
+    }
+    let b = loc.banks
+    let data = b + loc.width
+    m.banks = Banks {
+        boot: d[1] != 0, lo: from_byte(d,b), hi: if loc.width == 5 { from_byte(d,b+1) } else { 0 },
+        ram: from_byte(d,data-3), enabled: (d[data-2] & 1) != 0, mode: from_byte(d,data-1) & 1,
+    }
+    if !warp && loc.width == 4 {
+        if cart.spec.kind == .Mbc1 {
+            m.banks.lo = from_byte(d, loc.tail-2) & 31
+            m.banks.hi = from_byte(d, loc.tail-1) & 3
+        }
+        if cart.spec.has_rtc {
+            // Preserve the flags. Wall-clock seconds are deliberately
+            // excluded from deterministic emulated-cycle time.
+            m.banks.rtc.live[4] = ((d[loc.tail-2] & 1) << 6) | ((d[loc.tail-1] & 1) << 7)
+        }
+    }
+    m.banks.rtc.last = m.cpu.cycle_count
+    m.banks.refresh(cart.spec)
+    e.memory.cart_ram.copy_from_slice(0, d, data, std.num.min(cart.spec.ram_bytes, loc.tail-data))
+    e.memory.ram.copy_from_slice(0, d, video, 8192)
+    e.memory.ram.copy_from_slice(OAM, d, video+8192, 160)
+    e.memory.ram.copy_from_slice(WRAM, d, loc.ram, 8192)
+    e.memory.ram.copy_from_slice(OAM+160, d, loc.ram+8192, 96+76)
+    e.memory.ram.copy_from_slice(IO+128, d, loc.ram+8364, 127)
+    e.memory.ram.copy_from_slice(IO+76, d, loc.ram+8491, 52)
+    e.memory.ram[IO] = 0xcf
+    if v == 15 { e.memory.ram.copy_from_slice(IO+1, d, loc.tail+2, 2) }
+    e.memory.ram.copy_from_slice(IO+71, d, lcd+1, 3)
+    e.memory.ram.copy_from_slice(IO+66, d, lcd+7, 2)
+    e.memory.ram[IO+75] = d[lcd+10]
+    m.sync_io(mut e.memory)
+    let line = m.ppu.line(e.memory)
+    for y in 0..144 {
+        let j = loc.scan + y*5
+        line.scx = d[j]
+        line.scy = d[j+1]
+        line.wx = d[j+2]
+        line.wy = d[j+3]
+        line.window_line = if y >= line.wy.to_u64() { y.to_u8() - line.wy } else { 0 }
+        e.memory.lines[y] = line
+    }
+    e.state = m
+    e.observe()
+    e
+}
+
+fn append(mut dst: Vec<u8>, src: [u8]) {
+    let at = dst.len()
+    dst.resize_u8(at + src.len(), 0)
+    dst.copy_from_slice(at, src, 0, src.len())
+}
+
+pub fn save_v9(e: Env) -> Vec<u8> {
+    let m = e.state.clone()
+    let r: view Cpu = m.cpu
+    let ram: [u8] = e.memory.ram
+    let d = Vec.with_capacity<u8>(134000 + e.memory.cart_ram.len())
+    append(mut d, [9u8, yes(m.banks.boot), 0, 0, 0, r.a.to_u8(), r.f.to_u8(),
+        r.b.to_u8(), r.c.to_u8(), r.d.to_u8(), r.e.to_u8(), r.l.to_u8(), r.h.to_u8()])
+    d.push_u16_le(r.sp.to_u16())
+    d.push_u16_le(r.pc.to_u16())
+    append(mut d, [yes(r.ime), yes(r.halted), 0, m.ie.to_u8(), 0, m.if_reg.to_u8()])
+    append(mut d, ram[0..8192])
+    append(mut d, ram[OAM..OAM+160])
+    let line = m.ppu.line(e.memory)
+    append(mut d, [line.lcdc, line.bgp, line.obp0, line.obp1, m.ppu.stat.to_u8(),
+        m.ppu.ly.to_u8(), m.ppu.lyc.to_u8(), line.scy, line.scx, line.wy, line.wx, 0, 0])
+    let clock = m.ppu.ly * 456 + m.ppu.scanline_cycle
+    d.push_u64_le(clock)
+    d.push_u64_le(clock + 456)
+    d.push(if m.ppu.ly >= 144 { 1 } else if m.ppu.scanline_cycle < 80 { 2 }
+        else if m.ppu.scanline_cycle < 252 { 3 } else { 0 })
+    for _ in 0..144 { append(mut d, [line.scx, line.scy, line.wx, line.wy, 0]) }
+    d.resize_u8(d.len() + 138 + FRAME_ATTR, 0)
+    append(mut d, ram[WRAM..OAM])
+    append(mut d, ram[OAM+160..IO+76])
+    append(mut d, ram[IO+128..IO+255])
+    append(mut d, ram[IO+76..IO+128])
+    append(mut d, [(m.timer.div >> 8).to_u8(), m.timer.tima.to_u8(), m.timer.div.to_u8(),
+        0, 0, 0, m.timer.tma.to_u8(), m.timer.tac.to_u8()])
+    d.push_u16_le(((m.banks.hi << 5) | m.banks.lo).to_u16())
+    append(mut d, [m.banks.ram.to_u8(), yes(m.banks.enabled), m.banks.mode.to_u8()])
+    append(mut d, e.memory.cart_ram)
+    append(mut d, [15u8, 15])
+    d
+}

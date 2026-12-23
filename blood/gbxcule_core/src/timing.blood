@@ -1,0 +1,150 @@
+namespace gbxcule_core
+
+@inline(always)
+fn Timer.period(t: Timer) -> u64 {
+    match t.tac & 3 { 0 => 1024, 1 => 16, 2 => 64, _ => 256 }
+}
+
+@inline(always)
+fn Timer.input(t: Timer) -> bool {
+    (t.tac & 4) != 0 && (t.div & (t.period() >> 1)) != 0
+}
+
+@inline(always)
+@overflow(wrap)
+fn Timer.inc(mut t: Timer) {
+    t.tima = (t.tima + 1) & 255
+    if t.tima == 0 { t.delay = 4 }
+}
+
+@inline(always)
+fn Timer.until_edge(t: Timer) -> u64 {
+    if (t.tac & 4) == 0 { return 0x10000 }
+    let p = t.period()
+    p - (t.div & (p - 1))
+}
+
+@overflow(wrap)
+fn Timer.events(mut t: Timer, cycles: u64, mut irq: u64) {
+    let left = cycles
+    while left != 0 {
+        let edge = t.until_edge()
+        let dt = std.num.min(left, edge)
+        let pending = t.delay != 0
+        if pending {
+            dt = std.num.min(dt, t.delay)
+            t.delay -= dt
+        }
+        t.div = (t.div + dt) & 65535
+        left -= dt
+        if dt == edge { t.inc() }
+        if pending && t.delay == 0 {
+            t.tima = t.tma
+            irq |= 4
+        }
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Timer.tick(mut t: Timer, cycles: u64, mut irq: u64) {
+    if t.delay == 0 && ((t.tac & 4) == 0 || cycles < t.until_edge()) {
+        t.div = (t.div + cycles) & 65535
+    } else { t.events(cycles, mut irq) }
+}
+
+pub fn Timer.write(mut t: Timer, port: u64, v: u64) {
+    let old = t.input()
+    match port {
+        4 => { t.div = 0 },
+        5 => { t.tima = v },
+        6 => { t.tma = v },
+        _ => { t.tac = v & 7 },
+    }
+    if old && !t.input() { t.inc() }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Ppu.conditions(p: Ppu, mode: u64) -> u64 {
+    ((1u64 << mode) & 7) | (if p.ly == p.lyc { 8u64 } else { 0u64 })
+}
+
+@inline(always)
+fn Ppu.status(mut p: Ppu, mode: u64) {
+    p.stat_prev = p.conditions(mode)
+    p.stat = (p.stat & 248) | ((p.stat_prev & 8) >> 1) | mode
+}
+
+pub fn Ppu.line(p: Ppu, mem: Memory) -> Line {
+    Line {
+        lcdc: p.lcdc.to_u8(), scx: mem.ram[IO+67], scy: mem.ram[IO+66],
+        bgp: mem.ram[IO+71], wx: mem.ram[IO+75], wy: p.wy.to_u8(),
+        window_line: p.window_line.to_u8(), obp0: mem.ram[IO+72], obp1: mem.ram[IO+73],
+    }
+}
+
+@overflow(wrap)
+fn Ppu.next_line(mut p: Ppu, mut mem: Memory, mut irq: u64) {
+    p.scanline_cycle -= CYCLES_PER_SCANLINE
+    if p.ly < 144 && (p.lcdc & 32) != 0 && p.ly >= p.wy { p.window_line += 1 }
+    p.ly += 1
+    if p.ly >= 154 {
+        p.ly = 0
+        p.window_line = 0
+    }
+    // ABI 7 samples enabled edges at the line boundary, before publishing
+    // the new mode for the final dot of the instruction.
+    let curr = p.conditions(if p.ly >= 144 { 1 } else { 0 })
+    if (curr & (p.stat_prev ^ 15) & (p.stat >> 3)) != 0 { irq |= 2 }
+    if p.ly == 144 { irq |= 1 }
+    if p.ly < mem.lines.len() {
+        let latch = p.line(mem)
+        mem.lines[p.ly] = latch
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+fn Ppu.tick(mut p: Ppu, cycles: u64, mut mem: Memory, mut irq: u64) {
+    if (p.lcdc & 128) == 0 {
+        p.scanline_cycle = 0
+        p.ly = 0
+        p.window_line = 0
+        p.status(0)
+        p.stat_prev = 0
+        return
+    }
+    p.scanline_cycle += cycles
+    if p.scanline_cycle >= CYCLES_PER_SCANLINE { p.next_line(mut mem, mut irq) }
+    let mode: u64 = if p.ly >= 144 { 1 } else if p.scanline_cycle < 80 { 2 }
+        else if p.scanline_cycle < 250 { 3 } else { 0 }
+    p.status(mode)
+}
+
+@inline(always)
+pub fn Machine.tick(mut m: Machine, cycles: u64, mut mem: Memory) {
+    m.timer.tick(cycles, mut m.if_reg)
+    m.ppu.tick(cycles, mut mem, mut m.if_reg)
+}
+
+@overflow(wrap)
+pub fn Machine.sleep_ticks(m: Machine) -> u64 {
+    if (m.ie & m.if_reg & 31) != 0 { return 4 }
+    let dt = std.num.min(CYCLES_PER_FRAME - m.cpu.cycle_in_frame, m.timer.until_edge())
+    if m.timer.delay > 0 { dt = std.num.min(dt, m.timer.delay) }
+    if (m.ppu.lcdc & 128) != 0 {
+        // Preserve the previous mode used for edge detection across a line.
+        let x = m.ppu.scanline_cycle
+        let boundary: u64 = if x < 80 { 80 } else if x < 250 { 250 } else { 456 }
+        dt = std.num.min(dt, boundary - x)
+    }
+    (dt + 3) & 0x1fffc
+}
+
+pub fn Ppu.enable(mut p: Ppu) {
+    p.scanline_cycle = 0
+    p.ly = 0
+    p.window_line = 0
+    p.status(2)
+}

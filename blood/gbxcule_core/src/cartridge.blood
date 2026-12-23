@@ -1,0 +1,159 @@
+namespace gbxcule_core
+
+pub const ROM_ONLY: u8 = 0
+pub const MBC1: u8 = 1
+pub const MBC1_RAM: u8 = 2
+pub const MBC1_RAM_BATTERY: u8 = 3
+pub const MBC3_TIMER_BATTERY: u8 = 15
+pub const MBC3_TIMER_RAM_BATTERY: u8 = 16
+pub const MBC3: u8 = 17
+pub const MBC3_RAM: u8 = 18
+pub const MBC3_RAM_BATTERY: u8 = 19
+pub const CART_ROM_BANK_SIZE: u64 = 16384
+pub const CART_RAM_BANK_SIZE: u64 = 8192
+pub const BOOTROM_SIZE: u64 = 256
+
+@derive(Copy, Eq)
+pub enum Mapper { RomOnly, Mbc1, Mbc3 }
+
+@derive(Copy, Eq)
+pub struct Spec {
+    kind: Mapper, code: u8, rom_size_code: u8, ram_size_code: u8,
+    rom_banks: u64, ram_bytes: u64,
+    has_ram: bool, has_battery: bool, has_rtc: bool,
+}
+
+pub fn Spec.rom_bytes(s: Spec) -> u64 { s.rom_banks * CART_ROM_BANK_SIZE }
+pub fn Spec.ram_banks(s: Spec) -> u64 { s.ram_bytes / CART_RAM_BANK_SIZE }
+
+pub struct Cartridge { rom: Vec<u8>, bootrom: Vec<u8>, spec: Spec }
+
+pub fn parse_header(rom: [u8]) -> Spec fails { std.Malformed } {
+    if rom.len() < 0x150 { fail std.Malformed { at: rom.len() } }
+    let code = rom[0x147]
+    let kind = match code {
+        0 => Mapper.RomOnly,
+        1 | 2 | 3 => Mapper.Mbc1,
+        15 | 16 | 17 | 18 | 19 => Mapper.Mbc3,
+        _ => fail std.Malformed { at: 0x147 },
+    }
+    let size = rom[0x148].to_u64()
+    let banks: u64 = if size <= 8 { 2u64 << size } else if size == 0x54 { 96 } else {
+        fail std.Malformed { at: 0x148 }
+    }
+    let ram: u64 = match rom[0x149] {
+        0 => 0, 2 => 8192, 3 => 32768, 4 => 131072, 5 => 65536,
+        _ => fail std.Malformed { at: 0x149 },
+    }
+    Spec {
+        kind, code, rom_size_code: rom[0x148], ram_size_code: rom[0x149],
+        rom_banks: banks, ram_bytes: ram,
+        has_ram: code is 2 | 3 | 16 | 18 | 19,
+        has_battery: code is 3 | 15 | 16 | 19, has_rtc: code is 15 | 16,
+    }
+}
+
+pub fn Cartridge.new(move rom: Vec<u8>) -> Cartridge fails { std.Malformed } {
+    let spec = parse_header(rom)?
+    if rom.len() < spec.rom_bytes() { fail std.Malformed { at: 0x148 } }
+    rom.truncate(spec.rom_bytes())
+    // bench/roms/bootrom_fast_dmg.bin is JP $0100 followed by zeros.
+    let bootrom = Vec.filled(BOOTROM_SIZE, 0u8)
+    bootrom[0] = 0xc3
+    bootrom[2] = 1
+    Cartridge { rom: move rom, bootrom: move bootrom, spec }
+}
+
+@derive(Copy, Eq)
+pub struct Rtc {
+    live: [u8; 5] = [0u8; 5], snapshot: [u8; 5] = [0u8; 5],
+    latched: bool = false, select: u64 = 0, sub: u64 = 0, last: u64 = 0,
+}
+
+@derive(Eq)
+pub struct Banks {
+    boot: bool = true, enabled: bool = false, lo: u64 = 1, hi: u64 = 0,
+    ram: u64 = 0, mode: u64 = 0, rtc: Rtc = Rtc {},
+    rom0_off: u64 = 0, rom1_off: u64 = 16384, ram_off: u64 = 0,
+}
+
+pub fn Banks.refresh(mut b: Banks, spec: Spec) {
+    let high = (b.hi & 3) << 5
+    let alt = spec.kind == .Mbc1 && b.mode != 0
+    let fixed = if alt { high } else { 0 }
+    let bank: u64 = match spec.kind {
+        .RomOnly => 1,
+        .Mbc1 => high | (b.lo & 31),
+        .Mbc3 => b.lo & 127,
+    }
+    b.rom0_off = (fixed % spec.rom_banks) << 14
+    b.rom1_off = (std.num.max(bank, 1) % spec.rom_banks) << 14
+    b.ram_off = if spec.ram_bytes > 0 && (alt || spec.kind == .Mbc3) {
+        ((b.ram & 3) << 13) % spec.ram_bytes
+    } else { 0 }
+}
+
+// Time is measured in CPU cycles. Materialize the clock before an RTC access
+// and once at the end of a step, including cycles spent halted.
+@overflow(wrap)
+pub fn Rtc.advance(mut rtc: Rtc, now: u64) {
+    let elapsed = now - rtc.last
+    rtc.last = now
+    if (rtc.live[4] & 64) != 0 { return }
+    rtc.sub += elapsed
+    rtc.live[1] &= 63
+    rtc.live[2] &= 31
+    rtc.live[4] &= 193
+    while rtc.sub >= 4194304 {
+        rtc.sub -= 4194304
+        if rtc.live[0] < 59 {
+            rtc.live[0] += 1
+            continue
+        }
+        rtc.live[0] = 0
+        if rtc.live[1] < 59 {
+            rtc.live[1] += 1
+            continue
+        }
+        rtc.live[1] = 0
+        if rtc.live[2] < 23 {
+            rtc.live[2] += 1
+            continue
+        }
+        rtc.live[2] = 0
+        rtc.live[3] += 1
+        if rtc.live[3] == 0 {
+            if (rtc.live[4] & 1) != 0 { rtc.live[4] |= 128 }
+            rtc.live[4] ^= 1
+        }
+    }
+}
+
+pub fn Banks.control(mut b: Banks, spec: Spec, addr: u64, v: u64, now: u64) {
+    if spec.kind == .RomOnly { return }
+    if addr < 0x2000 {
+        b.enabled = (v & 15) == 10
+        return
+    }
+    if addr < 0x4000 {
+        let mask: u64 = if spec.kind == .Mbc1 { 31 } else { 127 }
+        b.lo = std.num.max(v & mask, 1)
+    } else if spec.kind == .Mbc1 {
+        if addr < 0x6000 {
+            b.hi = v & 3
+            b.ram = b.hi
+        } else { b.mode = v & 1 }
+    } else if addr < 0x6000 {
+        b.rtc.select = v & 15
+        if b.rtc.select < 4 { b.ram = b.rtc.select }
+    } else {
+        if v == 0 { b.rtc.latched = false }
+        if v == 1 && !b.rtc.latched {
+            if spec.has_rtc { b.rtc.advance(now) }
+            b.rtc.snapshot = b.rtc.live
+            b.rtc.latched = true
+        }
+        return
+    }
+    b.refresh(spec)
+}

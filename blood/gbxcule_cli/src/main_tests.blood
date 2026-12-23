@@ -1,0 +1,18 @@
+namespace gbxcule_cli
+
+test "harness region syntax, release default and timing profile" {
+    let args = Vec.new<str>()
+    args.push("verify-trace")
+    args.push("--rom")
+    args.push("game.gb")
+    args.push("--frames-per-step")
+    args.push("1")
+    args.push("--mem-region")
+    args.push("C000:0xe000")
+    let o = parse(args)?
+    assert o.schedule.timing == .PyBoy && o.schedule.release == 1
+    assert o.lo == 49152 && o.hi == 57344 && address("8000")? == 32768
+    args.push("--release-after-frames")
+    args.push("2")
+    assert (try parse(args)) is .Err(_)
+}

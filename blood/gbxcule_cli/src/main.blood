@@ -1,0 +1,229 @@
+namespace gbxcule_cli
+
+const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
+
+struct Options {
+    rom: str = "", state: str = "", out: str = "bench/roms/out",
+    counts: str = "1,8,64,256,1024", count: u64 = 1, steps: u64 = 100,
+    warmup: u64 = 10, seed: u64 = 1234, generator: gbxcule_core.Generator = .Noop,
+    lo: u64 = 49152, hi: u64 = 57344, json: bool = false,
+    schedule: gbxcule_core.Schedule = gbxcule_core.Schedule {},
+}
+
+struct Invalid { arg: str }
+
+fn number(s: str) -> u64 fails { Invalid } {
+    let v = if std.text.starts_with(s, "0x") || std.text.starts_with(s, "0X") {
+        let hex = std.text.from_utf8_slice(s[2..s.len()]) ?? ""
+        std.num.parse_u64_radix(hex, 16) ?? fail Invalid { arg: s.clone() }
+    } else { std.num.parse_u64(s) ?? fail Invalid { arg: s.clone() } }
+    v
+}
+
+fn address(s: str) -> u64 fails { Invalid } {
+    if std.text.starts_with(s, "0x") || std.text.starts_with(s, "0X") { return number(s)? }
+    std.num.parse_u64_radix(s, 16) ?? fail Invalid { arg: s.clone() }
+}
+
+fn parse(args: Vec<str>) -> Options fails { Invalid } {
+    let o = Options {}
+    if args[0] == "verify-trace" { o.schedule.timing = .PyBoy }
+    let i: u64 = 1
+    let explicit_release = false
+    while i < args.len() {
+        let k = args[i].clone()
+        i += 1
+        if k == "--json" {
+            o.json = true
+            continue
+        }
+        if k == "--render-bg" {
+            o.schedule.render_bg = true
+            continue
+        }
+        if k == "--render-packed" {
+            o.schedule.render_packed = true
+            continue
+        }
+        if i == args.len() { fail Invalid { arg: k } }
+        let v = args[i].clone()
+        i += 1
+        match k {
+            "--rom" => { o.rom = v },
+            "--state" => { o.state = v },
+            "--out" => { o.out = v },
+            "--env-counts" => { o.counts = v },
+            "--num-envs" => { o.count = number(v)? },
+            "--steps" => { o.steps = number(v)? },
+            "--warmup" => { o.warmup = number(v)? },
+            "--frames-per-step" => { o.schedule.frames = number(v)? },
+            "--release-after-frames" => {
+                o.schedule.release = number(v)?
+                explicit_release = true
+            },
+            "--seed" => { o.seed = number(v)? },
+            "--stage" => {
+                o.schedule.stage = match v {
+                    "full_step" => .FullStep, "obs_only" => .ObsOnly,
+                    "reward_only" => .RewardOnly, "emulate_only" => .EmulateOnly,
+                    _ => fail Invalid { arg: v },
+                }
+            },
+            "--timing" => {
+                o.schedule.timing = match v {
+                    "warp" => .Warp, "pyboy" => .PyBoy, "sm83" => .Sm83,
+                    _ => fail Invalid { arg: v },
+                }
+            },
+            "--action-gen" => {
+                o.generator = match v {
+                    "noop" => .Noop, "striped" => .Striped, "seeded_random" => .SeededRandom,
+                    _ => fail Invalid { arg: v },
+                }
+            },
+            "--mem-region" => {
+                let parts = std.text.split(v, ":")
+                if parts.len() != 2 { fail Invalid { arg: v } }
+                o.lo = address(parts[0])?
+                o.hi = address(parts[1])?
+                if o.lo >= o.hi || o.hi > 65536 { fail Invalid { arg: v } }
+            },
+            _ => fail Invalid { arg: k },
+        }
+    }
+    if !explicit_release { o.schedule.release = std.num.min(o.schedule.release, o.schedule.frames) }
+    if o.schedule.release > o.schedule.frames { fail Invalid { arg: "--release-after-frames" } }
+    if args[0] != "roms" && o.rom == "" { fail Invalid { arg: "--rom" } }
+    o
+}
+
+fn roms(out: str) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(out)?
+    for i in 0..gbxcule_core.MICRO_COUNT {
+        let (name, data) = gbxcule_core.micro_rom(i)?
+        let path = "$out/$name.gb"
+        std.sys.Fs.write_atomic(path, data)?
+        std.sys.Stdio.write_out("${std.enc.hex_32(std.crypto.sha256(data))}  $path\n")?
+    }
+}
+
+fn init(o: Options, n: u64) -> gbxcule_core.VecCpuEnv
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError, Invalid } {
+    if n == 0 { fail Invalid { arg: "zero environments" } }
+    let rom = std.sys.Fs.read(o.rom)?
+    let cart = gbxcule_core.Cartridge.new(move rom)?
+    let v = gbxcule_core.VecCpuEnv.new(move cart, n)
+    if o.state != "" {
+        let data = std.sys.Fs.read(o.state)?
+        let initial = gbxcule_core.load_state(data, v.cart, o.schedule.timing)?
+        let cache = gbxcule_core.ResetCache { image: move initial }
+        let all_envs = Vec.filled(n, 1u8)
+        cache.restore(mut v.envs, all_envs)
+    }
+    v
+}
+
+fn record(e: gbxcule_core.Env, cart: gbxcule_core.Cartridge, o: Options, id: u64, action: u8) -> str {
+    let cpu = e.state.cpu.canonical(true)
+    let hash = gbxcule_core.hash_cpu(e.state.cpu, false)
+    let mem = e.memory_hash(cart, o.lo, o.hi)
+    let oam = gbxcule_core.hash_memory(e.memory.ram[16384..16544])
+    let serial = std.enc.hex_str(e.memory.serial[0..e.state.serial_len])
+    let s = "{\"env\":$id,\"action\":$action,\"cpu\":$cpu,\"cpu_hash\":\"$hash\",\"mem_hash\":\"$mem\",\"oam_hash\":\"$oam\",\"serial_hex\":\"$serial\""
+    s.push(",\"trap\":${e.state.cpu.trap},\"serial_overflow\":${e.state.serial_overflow}")
+    if id == 0 && o.schedule.render_bg {
+        s.push(",\"frame_hash\":\"${gbxcule_core.hash_memory(e.frame)}\"")
+    }
+    if o.schedule.render_packed {
+        s.push(",\"packed_hash\":\"${gbxcule_core.hash_memory(e.pix_packed)}\"")
+    }
+    s.push(",\"reward\":${e.reward},\"obs\":[")
+    for i in 0..32 {
+        if i != 0 { s.push(",") }
+        s.push("${e.obs[i]}")
+    }
+    s.push("]}")
+    s
+}
+
+fn records(v: gbxcule_core.VecCpuEnv, o: Options) -> str {
+    let row = "["
+    for i in 0..v.envs.len() {
+        if i > 0 { row.push(",") }
+        row.push(record(v.envs[i], v.cart, o, i, v.actions[i]))
+    }
+    row.push("]")
+    row
+}
+
+fn trace(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.Malformed, std.sys.IoError, Invalid } {
+    let v = init(o, o.count)?
+    let timing = match o.schedule.timing { .Warp => "warp", .PyBoy => "pyboy", .Sm83 => "sm83" }
+    std.sys.Stdio.write_out("{\"abi\":7,\"timing\":\"$timing\",\"steps\":[")?
+    for i in 0..o.steps {
+        gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
+        v.step(o.schedule)
+        if i > 0 { std.sys.Stdio.write_out(",")? }
+        std.sys.Stdio.write_out(records(v, o))?
+    }
+    std.sys.Stdio.write_out("],\"final\":${records(v, o)}}\n")?
+}
+
+fn bench(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.Malformed, std.sys.IoError, Invalid } {
+    let counts = std.text.split(o.counts, ",")
+    if o.json { std.sys.Stdio.write_out("[")? }
+    for j in 0..counts.len() {
+        let n = number(counts[j])?
+        let v = init(o, n)?
+        for i in 0..o.warmup {
+            gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
+            v.step(o.schedule)
+        }
+        let start = std.perf.now_ns()
+        for i in 0..o.steps {
+            gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
+            v.step(o.schedule)
+        }
+        let ns = std.num.max(1u64, std.perf.now_ns() - start)
+        for e in v.envs {
+            if e.state.cpu.trap { fail Invalid { arg: "trapped opcode at ${e.state.cpu.pc}" } }
+        }
+        let frames = n * o.steps * o.schedule.frames
+        let fps = frames.to_f64() * 1000000000.0 / ns.to_f64()
+        if o.json {
+            if j > 0 { std.sys.Stdio.write_out(",")? }
+            std.sys.Stdio.write_out("{\"num_envs\":$n,\"steps\":${o.steps},\"frames\":$frames,\"ns\":$ns,\"fps\":$fps,\"packed\":${o.schedule.render_packed},\"ram_bytes_per_env\":${gbxcule_core.RAM_BYTES + v.cart.spec.ram_bytes}}")?
+        } else { std.sys.Stdio.write_out("$n envs  $frames frames  $fps FPS\n")? }
+    }
+    if o.json { std.sys.Stdio.write_out("]\n")? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() == 0 || args[0] == "--help" {
+            std.sys.Stdio.write_out("$USAGE\n") ?? return 1
+            return 0
+        }
+        try {
+            let o = parse(args)?
+            match args[0] {
+                "roms" => roms(o.out)?,
+                "verify-trace" => trace(o)?,
+                "bench" => bench(o)?,
+                _ => fail Invalid { arg: args[0].clone() },
+            }
+            0
+        } catch {
+            Invalid { arg } => { std.sys.Stdio.eprintln("Invalid argument $arg\n$USAGE")
+                2 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("Invalid ROM or state at offset $at")
+                1 },
+            _ => { std.sys.Stdio.eprintln("Unable to read or write file")
+                1 },
+        }
+    }
+}
