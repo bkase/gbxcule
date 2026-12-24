@@ -26,7 +26,20 @@ No cheating: the GPU executes divergent instruction streams across warp lanes vi
 
 For the separate Blood CPU and CUDA backends, the [GB10 benchmarks](blood/README.md#cuda) report emulated frames per second on Tetris and Pokémon Red with preloaded actions, including packed rendering.
 
-The [Oak's Parcel PPO guide](blood/PPO.md) covers live policy training on Blood CUDA, including reward and reset handling, model options, verification and end-to-end throughput.
+## Oak's Parcel from reinforcement learning
+
+A Blood CUDA policy trained from the post-starter save delivered Oak's Parcel in **256/256 sampled episodes** and **256/256 greedy repeats** of the same deterministic start. Median delivery took 509 sampled decisions or 518 greedy decisions. The network uses packed pixels, RAM, stage-specific PPO heads and an auxiliary MLP trained from its own observed transitions. There are no demonstrations, route inputs or action overrides.
+
+The [training and verification guide](blood/PPO.md) gives the training recipe, full results and RAM checks. With the local ROM, CUDA uv environment and exported `target/oaks_parcel_solved.pt`, run from the repository root.
+
+```sh
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
+blood/build_rl.sh
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/render_blood_parcel_video.py --argmax --stride 6
+```
+
+The recorder writes `target/oaks_parcel_rl_delivery.mp4`, a JSON log and eight milestone images. It verifies item 0x46 and D74E bit 1 at pickup, both legs through Route 1, and D74E bit 0 in the lab. In the recorded episode, the bag emptied at step 411 and the delivery flag appeared at step 518. The checkpoint and video are local artifacts.
 
 ## How It Works
 

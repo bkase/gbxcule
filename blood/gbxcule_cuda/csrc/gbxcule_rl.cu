@@ -13,13 +13,23 @@ constexpr U blocks(U n) { return (n + THREADS - 1) / THREADS; }
 
 struct Config {
     U count, limit, slots, curiosity;
-    float snow, pickup, delivery, item, dialogue, step;
+    float snow, pickup, delivery, item, dialogue, step, discovery;
+    U stagger, end_on_faint;
 };
 struct Episode {
-    U step, epoch, picked, max_bag, talked, delivered;
+    U step, epoch, picked, max_bag, talked, delivered, location, maps[8];
+    float score;
+    U battle, hp, level, limit;
+};
+static_assert(sizeof(Episode) == 20 * sizeof(U));
+
+// Last transition, retained across automatic reset for evaluation and telemetry.
+struct Result {
+    U location, parcel, flags, step;
+    float score;
 };
 struct Signals {
-    U map, x, y, battle, joy, text, hp, max_hp, level, bag, parcel, flags;
+    U map, x, y, battle, joy, text, hp, max_hp, level, bag, parcel, flags, facing, box, menu, cursor, script;
 
     __device__ explicit Signals(const B *ram) {
         auto read = [=](U addr) { return U(ram[WRAM + (addr - 0xc000)]); };
@@ -36,9 +46,17 @@ struct Signals {
         parcel = 0;
         for (U j = 0; j < min(bag, 20u); ++j) parcel |= read(0xd31e + 2 * j) == 0x46;
         flags = read(0xd74e);
+        facing = (read(0xc109) >> 2) & 3;
+        // wTextBoxID can outlive the text. Also check the current screen's
+        // bottom-left border tiles and the font-loaded flag.
+        box = read(0xc490) == 0x79 && read(0xc4f4) == 0x7d;
+        menu = (read(0xd358) & 2) != 0;
+        cursor = read(0xcc26);
+        script = read(0xd730);
     }
-    __device__ bool dialogue() const { return joy || text; }
-    __device__ void write(float *dst, float time, int prev, float reward) const {
+    __device__ U location() const { return map << 16 | x << 8 | y; }
+    __device__ bool dialogue() const { return joy || text || box || menu; }
+    __device__ void write(float *dst, float time, int prev, float reward, bool moved, U picked) const {
         dst[0] = map / 255.f;
         dst[1] = x / 255.f;
         dst[2] = y / 255.f;
@@ -60,6 +78,16 @@ struct Signals {
             dst[16 + j] = j == prev;
             dst[24 + j] = (flags >> j) & 1;
         }
+        dst[32] = facing;
+        for (U j = 0; j < 4; ++j) dst[33 + j] = j == facing;
+        dst[37] = moved;
+        dst[38] = box;
+        dst[39] = picked;
+        dst[40] = menu;
+        dst[41] = (script & 64) != 0;
+        dst[42] = cursor / 16.f;
+        dst[43] = script / 255.f;
+        for (U j = 0; j < 4; ++j) dst[44 + j] = j == cursor;
     }
 };
 
@@ -71,45 +99,76 @@ __device__ U advance(U epoch, uint16_t *snow, U slots) {
 }
 
 __global__ void post(Config c, const B *ram, const B *start, Episode *episodes, uint16_t *table,
-                     const B *actions, float *senses, float *rewards, B *done, U *stats, double *total) {
+                     const B *actions, float *senses, float *rewards, B *done, U *stats, double *total, Result *last) {
     U i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= c.count) return;
     Episode &e = episodes[i];
-    float *dst = senses + i * 32;
+    float *dst = senses + i * 48;
     uint16_t *snow = table + size_t(i) * c.slots;
     if (actions) {
         Signals s(ram + size_t(i) * RAM);
         bool got = s.parcel && !e.picked;
         bool delivered = (s.flags & 1) && !e.delivered;
-        if (got && c.curiosity) e.epoch = advance(e.epoch, snow, c.slots);
-        U key = (s.map * 73856093u ^ s.x * 19349663u ^ s.y * 83492791u ^ s.parcel * 536870909u)
-                & (c.slots - 1);
+        if (got && c.curiosity) {
+            e.epoch = advance(e.epoch, snow, c.slots);
+            for (U &word : e.maps) word = 0;
+        }
+        U bit = 1u << (s.map & 31);
+        U &seen = e.maps[s.map >> 5];
+        bool discovered = !(seen & bit);
+        seen |= bit;
+        // Use the latched stage even if the bag changes during handoff.
+        e.picked |= got;
+        U key = (s.map * 73856093u ^ s.x * 19349663u ^ s.y * 83492791u ^
+                 (c.curiosity ? e.picked * 536870909u : 0u)) & (c.slots - 1);
         bool fresh = snow[key] != e.epoch;
         snow[key] = e.epoch;
-        // High-water marks prevent repeated open/close or discard/pickup rewards.
         float r = c.step + fresh * c.snow + got * c.pickup + delivered * c.delivery
-                  + (s.dialogue() && !e.talked) * c.dialogue + (max(e.max_bag, s.bag) - e.max_bag) * c.item;
+                  + (s.dialogue() && !e.talked) * c.dialogue + (max(e.max_bag, s.bag) - e.max_bag) * c.item
+                  + discovered * c.discovery;
+        e.score += r;
         e.talked |= s.dialogue();
         e.max_bag = max(e.max_bag, s.bag);
-        e.picked |= got;
-        bool end = (s.flags & 1) || e.step + 1 >= c.limit;
+        bool moved = e.location != s.location();
+        e.location = s.location();
         ++e.step;
+        bool end = (s.flags & 1) || e.step >= e.limit || (c.end_on_faint && !s.hp && e.hp);
+        last[i] = {e.location, s.parcel, s.flags, e.step, e.score};
         rewards[i] = r;
         done[i] = end;
         if (got) atomicAdd(stats, 1u);
         if (delivered) atomicAdd(stats + 1, 1u);
-        if (end) atomicAdd(stats + 2, 1u);
+        if (end) {
+            atomicAdd(stats + 2, 1u);
+            atomicAdd(stats + 19, e.picked);
+            atomicAdd(total + 1, double(e.score));
+            // Monotone float encoding for atomic max, including negative returns.
+            U bits = __float_as_uint(e.score);
+            atomicMax(stats + 20, bits & 0x80000000 ? ~bits : bits ^ 0x80000000);
+        }
+        if (s.battle && !e.battle) atomicAdd(stats + 21, 1u);
+        if (!s.battle && e.battle) atomicAdd(stats + 22, 1u);
+        if (!s.hp && e.hp) atomicAdd(stats + 23, 1u);
+        if (s.level > e.level) atomicAdd(stats + 24, 1u);
+        e.hp = s.hp;
+        e.level = s.level;
+        e.battle = s.battle;
         if (r) atomicAdd(total, double(r));
-        atomicOr(stats + 3 + (s.map >> 5), 1u << (s.map & 31));
+        atomicOr(stats + 3 + e.picked * 8 + (s.map >> 5), bit);
         if (!end) {
-            s.write(dst, float(e.step) / c.limit, actions[i], r);
+            s.write(dst, float(e.step) / c.limit, actions[i], r, moved, e.picked);
             return;
         }
     }
     Signals initial(start);
     U epoch = actions ? advance(e.epoch, snow, c.slots) : 1;
-    e = {0, epoch, initial.parcel, initial.bag, initial.dialogue(), initial.flags & 1};
-    initial.write(dst, 0.f, -1, 0.f);
+    U limit = c.limit;
+    if (!actions && c.stagger) limit -= U((uint64_t(i) * c.limit) / c.count);
+    e = {0, epoch, initial.parcel, initial.bag, initial.dialogue(), initial.flags & 1,
+         initial.location(), {}, 0.f, initial.battle, initial.hp, initial.level, limit};
+    e.maps[initial.map >> 5] |= 1u << (initial.map & 31);
+    if (!actions) last[i] = {e.location, initial.parcel, initial.flags, 0, 0.f};
+    initial.write(dst, 0.f, -1, 0.f, false, e.picked);
 }
 
 // Group work, never RAM. Emulators at similar program, map, menu and
@@ -249,7 +308,7 @@ __global__ void normalize(U n, float *adv, const double *stats) {
 __global__ void ppo(U n, const float *head, const B *actions, const float *old, const float *adv,
                     const float *ret, float clip, float vf, float ent, float *grad, float *stats) {
     U i = blockIdx.x * blockDim.x + threadIdx.x;
-    float metrics[4]{};
+    float metrics[5]{};
     if (i < n) {
         const float *row = head + i * 9;
         float *g = grad + i * 9;
@@ -270,9 +329,10 @@ __global__ void ppo(U n, const float *head, const B *actions, const float *old, 
         metrics[1] = vf * err * err;
         metrics[2] = entropy;
         metrics[3] = fabsf(ratio - 1) > clip;
+        metrics[4] = ratio - 1 - (row[a] - peak - log_z - old[i]);
     }
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < 5; ++j) {
         float sum = warp_sum(metrics[j]);
         if (!(threadIdx.x & 31)) atomicAdd(stats + j, sum / n);
     }
@@ -282,8 +342,8 @@ using namespace gb_rl;
 
 extern "C" int rl_post(cudaStream_t stream, const Config *c, const B *ram, const B *start, Episode *e,
                        uint16_t *snow, const B *actions, float *senses, float *r, B *done, U *stats,
-                       double *total) {
-    post<<<blocks(c->count), THREADS, 0, stream>>>(*c, ram, start, e, snow, actions, senses, r, done, stats, total);
+                       double *total, Result *last) {
+    post<<<blocks(c->count), THREADS, 0, stream>>>(*c, ram, start, e, snow, actions, senses, r, done, stats, total, last);
     return cudaGetLastError();
 }
 extern "C" int rl_keys(cudaStream_t stream, U n, const U *planes, const B *ram, const B *actions, U *out) {

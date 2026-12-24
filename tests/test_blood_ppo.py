@@ -22,7 +22,7 @@ from gbxcule.rl.blood_parcel_env import (
     BloodPokeredParcelEnv,
     Rewards,
 )
-from gbxcule.rl.blood_ppo import PPO, BloodPPO
+from gbxcule.rl.blood_ppo import PPO, BloodPPO, FastDualLobeActorCritic
 from gbxcule.rl.packed_pixels import unpack_2bpp_u8
 from gbxcule.rl.pokered_parcel_detectors import (
     delivered_parcel,
@@ -291,23 +291,37 @@ def test_recurrent_minibatch_reproduces_rollout_across_resets():
         assert h is not None
         lp = logprob_from_logits(head[:, :8], train.actions[chunk].flatten().int())
         # The 128-row and 512-row BF16 linear projections use different
-        # GEMMs. Allow rounding in the head and check the GRU state exactly.
+        # GEMMs. BF16 rounding reaches the GRU input as well as the head.
         torch.testing.assert_close(lp, train.logp[chunk].flatten(), atol=2e-3, rtol=0)
         torch.testing.assert_close(
             head[:, 8], train.values[chunk].flatten(), atol=2e-3, rtol=0
         )
-        assert torch.equal(h, train.hidden[start + 4])
+        torch.testing.assert_close(h, train.hidden[start + 4], atol=2e-3, rtol=0)
+        # At matching batch size the recurrent state and reset mask must be exact.
+        prev = train.hidden[start]
+        for t in range(start, start + 4):
+            _, state = train.model(
+                train.pixels[t], train.senses[t], prev, train.dones[t : t + 1]
+            )
+            assert state is not None and torch.equal(state, train.hidden[t + 1])
+            prev = state
 
 
-@pytest.mark.parametrize("cnn,sequence", [(False, 1), (True, 1), (False, 4)])
-def test_training_eager_and_graph_no_sync(cnn, sequence):
+@pytest.mark.parametrize(
+    "cnn,sequence,dyna",
+    [(False, 1, False), (True, 1, False), (False, 4, False), (False, 1, True)],
+)
+def test_training_eager_and_graph_no_sync(cnn, sequence, dyna):
     torch.manual_seed(7)
     with torch.cuda.stream(torch.cuda.Stream()):
         env = BloodPokeredParcelEnv(
             "red.gb", START, 64, frames=1, release=1, max_steps=3
         )
         trainer = BloodPPO(
-            env, PPO(steps=8, minibatch=256, epochs=2, cnn=cnn, sequence=sequence)
+            env,
+            PPO(
+                steps=8, minibatch=256, epochs=2, cnn=cnn, sequence=sequence, dyna=dyna
+            ),
         )
         before = trainer.model.head.weight.clone()
         trainer.capture()
@@ -321,6 +335,11 @@ def test_training_eager_and_graph_no_sync(cnn, sequence):
             torch.cuda.set_sync_debug_mode(old_mode)
         assert torch.isfinite(m).all() and torch.isfinite(m2).all()
         assert m[7] == 128 and m2[7] == 192
+        if dyna:
+            assert trainer.fit is not None
+            # No transitions through the time limit enter the learned dynamics.
+            assert trainer.fit.keys[:, 1].sum().item() == 64 * 16 - 128 - 192
+            assert trainer.fit.stats.tolist() == [0, 0]
         assert not torch.equal(before, trainer.model.head.weight)
         assert env.live.trapped.item() == 0
         assert trainer.optimizer.state[trainer.model.head.weight]["step"].item() == 8
@@ -331,3 +350,95 @@ def test_training_eager_and_graph_no_sync(cnn, sequence):
         finally:
             torch.cuda.set_sync_debug_mode(old_mode)
         assert torch.isfinite(m).all()
+
+
+def test_stage_novelty_and_terminal_observation():
+    env = BloodPokeredParcelEnv(
+        "red.gb",
+        START,
+        1,
+        frames=0,
+        release=0,
+        rewards=Rewards(snow=0, discovery=1, pickup=15, delivery=75, item=0),
+    )
+    p, s, r, done = buffers(1)
+    env.reset(p, s)
+    action = torch.zeros(1, device="cuda", dtype=torch.uint8)
+
+    def visit(map_id):
+        env.wram[0, 0x135E] = map_id
+        env.step(action, p, s, r, done)
+        return r.item()
+
+    assert visit(40) == 0
+    assert visit(255) == 1
+    assert s[0, 37].item() == 1
+    assert visit(255) == 0
+    assert s[0, 37].item() == 0
+    assert visit(40) == 0
+    env.wram[0, 0x131D:0x131F] = torch.tensor([1, 0x46], device="cuda")
+    env.wram[0, 0x174E] = 2
+    assert visit(255) == 16
+    assert s[0, 39].item() == 1
+    assert visit(40) == 1
+    env.wram[0, 0x131D] = 0
+    assert visit(255) == 0
+    assert s[0, 39].item() == 1 and s[0, 8].item() == 0
+    env.wram[0, 0x174E] = 3
+    assert visit(40) == 75
+    assert done.item() and env.last[0, 1:4].tolist() == [0, 3, 8]
+    assert env.wram[0, 0x174E].item() == 0
+    assert env.total_reward.tolist() == [93, 93]
+    assert visit(255) == 1
+
+
+@torch.no_grad()
+def test_recording_matches_live_emulator():
+    torch.manual_seed(15)
+    a, b = [BloodPokeredParcelEnv("red.gb", START, 1) for _ in range(2)]
+    live, recorded = buffers(1), buffers(1)
+    a.reset(*live[:2])
+    b.reset(*recorded[:2])
+    assert b.start_recording().shape == (144, 160)
+    video = torch.empty((6, 144, 160), device="cuda", dtype=torch.uint8)
+    model = FastDualLobeActorCritic().cuda()
+    for _ in range(4):
+        head, _ = model(*live[:2])
+        action = head[:, :8].argmax(1).byte()
+        a.step(action, *live)
+        b.step(action, *recorded, record=video)
+        for x, y in zip(live, recorded, strict=True):
+            assert torch.equal(x, y)
+        assert torch.equal(a.ram, b.ram)
+        assert torch.equal(a.live.planes, b.live.planes)
+        assert video.max().item() == 3
+
+
+def test_end_on_faint_excludes_blackouts():
+    env = BloodPokeredParcelEnv(
+        "red.gb", START, 1, frames=0, release=0, end_on_faint=True
+    )
+    p, s, r, done = buffers(1)
+    env.reset(p, s)
+    env.wram[0, 0x116C:0x116E] = 0
+    env.step(torch.zeros(1, dtype=torch.uint8, device="cuda"), p, s, r, done)
+    assert done.item() and not env.last[0, 2].item()
+    assert env.stats[23].item() == 1 and s[0, 5].item() == 1
+
+
+def test_empirical_backup_skips_timeouts_and_cuts_pickup():
+    from gbxcule.rl.blood_dyna import FitPolicy, PolicyFit
+
+    fit = PolicyFit(FitPolicy().cuda(), Rewards(), 0.9, 30)
+    s = torch.zeros(5, 1, SENSES, device="cuda")
+    s[:, 0, 1] = torch.arange(5, device="cuda") / 255
+    s[2:, 0, 39] = 1
+    actions = torch.arange(4, device="cuda", dtype=torch.uint8)[:, None]
+    done = torch.tensor([[False], [False], [True], [True]], device="cuda")
+    delivered = torch.tensor([[False], [False], [True], [False]], device="cuda")
+    fit.update(s, actions, done, delivered)
+    keys = fit.keys[:, 0] - 1
+    # The first move discounts pickup. The next stage has its own value.
+    for key, expected in [(0, 4.5), (1 << 8, 5), ((1 << 24) + (2 << 8), 10)]:
+        assert fit.values[0, keys == key, 0].item() == pytest.approx(expected)
+    assert fit.keys[:, 1].sum().item() == 3

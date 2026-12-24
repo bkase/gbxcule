@@ -1465,6 +1465,23 @@ extern "C" int rl_render(cudaStream_t stream, const RlMachine *m, B *pixels) {
     render<true><<<18 * m->count, 128, 0, stream>>>(m->view(pixels));
     return cudaGetLastError();
 }
+// Optional single-machine scanline capture. The same live emulator executes
+// each subinterval. No second simulation or substitution of policy inputs.
+extern "C" int rl_frame(cudaStream_t stream, const RlMachine *m, const B *actions,
+                        B *lines, B *frame, U frames, U release) {
+    if (m->count != 1 || release > frames) return cudaErrorInvalidValue;
+    Device v = m->view();
+    v.lines = reinterpret_cast<Line *>(lines);
+    v.frame = frame;
+    if (!frames)
+        reconstruct<<<1, 160, 0, stream>>>(v);
+    else {
+        GbSchedule plan{frames, release, 0, 0, 0, 1};
+        emulate<true><<<1, 32, 0, stream>>>(v, actions, plan, nullptr, 1);
+    }
+    render<false><<<36, 128, 0, stream>>>(v);
+    return cudaGetLastError();
+}
 extern "C" int rl_restore(cudaStream_t stream, const RlMachine *m, const RlMachine *initial,
                           B *pixels, B *start, const B *mask) {
     reset<<<m->count, 128, 0, stream>>>(m->view(pixels), initial->view(start), 0, mask);

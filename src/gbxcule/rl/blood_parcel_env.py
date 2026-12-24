@@ -33,6 +33,16 @@ FEATURES = (
     "text_box",
     *(f"action_{i}" for i in range(8)),
     *(f"d74e_{i}" for i in range(8)),
+    "facing",
+    *(f"facing_{i}" for i in range(4)),
+    "moved",
+    "box",
+    "stage",
+    "menu",
+    "scripted_text",
+    "cursor",
+    "script_flags",
+    *(f"cursor_{i}" for i in range(4)),
 )
 SENSES = len(FEATURES)
 
@@ -45,6 +55,7 @@ class Rewards:
     item: float = 0.05
     dialogue: float = 0.0  # At most once per episode, even if enabled.
     step: float = 0.0
+    discovery: float = 0.0
     curiosity: bool = True
 
 
@@ -56,8 +67,18 @@ class _Config(ct.Structure):
         *((k, ct.c_uint32) for k in ("n", "limit", "slots", "curiosity")),
         *(
             (k, ct.c_float)
-            for k in ("snow", "pickup", "delivery", "item", "dialogue", "step")
+            for k in (
+                "snow",
+                "pickup",
+                "delivery",
+                "item",
+                "dialogue",
+                "step",
+                "discovery",
+            )
         ),
+        ("stagger", ct.c_uint32),
+        ("end_on_faint", ct.c_uint32),
     ]
 
 
@@ -227,6 +248,9 @@ class BloodPokeredParcelEnv:
     The done tensor is the reset mask. Reward/done describe the transition,
     pixels/senses always describe the next policy input (post-reset if done).
     WRAM and all 320 event bytes remain accessible as zero-copy tensor views.
+    last holds the pre-reset location (map << 16 | x << 8 | y), parcel, D74E,
+    step and float32 return bits. Recording leaves physical RAM at termination
+    for independent verification. Stop at done before starting another recording.
     """
 
     num_actions = 8
@@ -238,11 +262,13 @@ class BloodPokeredParcelEnv:
         num_envs: int,
         *,
         max_steps: int = 2048,
-        snow_size: int = 2048,
+        snow_size: int = 8192,
         rewards: Rewards = DEFAULT_REWARDS,
         frames: int = 24,
         release: int = 8,
         group: bool = True,
+        stagger: bool = False,
+        end_on_faint: bool = False,
     ):
         if not (0 < num_envs <= 1 << 20 and 0 < max_steps < 2**31):
             raise ValueError("Invalid environment count or episode length")
@@ -265,6 +291,7 @@ class BloodPokeredParcelEnv:
         self.ram = self.live.ram
         self.wram = self.ram[:, 8192:16384]
         self.events = self.wram[:, 0x1747:0x1887]
+        self.weights = rewards
         self.frames, self.release, self.group = frames, release, group
         self.cfg = ct.byref(
             _Config(
@@ -278,16 +305,20 @@ class BloodPokeredParcelEnv:
                 rewards.item,
                 rewards.dialogue,
                 rewards.step,
+                rewards.discovery,
+                stagger,
+                end_on_faint,
             )
         )
         self.initial_pixels = torch.empty(
             (1, *PIXELS), dtype=torch.uint8, device="cuda"
         )
         launch("render", self.start.handle, self.initial_pixels)
-        self.episodes = torch.empty((n, 6), dtype=torch.int32, device="cuda")
+        self.last = torch.empty((n, 5), dtype=torch.int32, device="cuda")
+        self.episodes = torch.empty((n, 20), dtype=torch.int32, device="cuda")
         self.snow = torch.empty((n, snow_size), dtype=torch.int16, device="cuda")
-        self.stats = torch.zeros(11, device="cuda", dtype=torch.int32)
-        self.total_reward = torch.zeros(1, device="cuda", dtype=torch.float64)
+        self.stats = torch.zeros(25, device="cuda", dtype=torch.int32)
+        self.total_reward = torch.zeros(2, device="cuda", dtype=torch.float64)
         self.keys = torch.empty(n, device="cuda", dtype=torch.int32)
         self._ready = False
 
@@ -323,6 +354,7 @@ class BloodPokeredParcelEnv:
             None,
             self.stats,
             self.total_reward,
+            self.last,
         )
         self._ready = True
 
@@ -335,6 +367,27 @@ class BloodPokeredParcelEnv:
             order = torch.argsort(self.keys, stable=True).int()
         launch("emulate", self.live.handle, actions, order, self.frames, self.release)
 
+    def start_recording(self) -> Tensor:
+        """Initialize the native PPU latches after reset and return the first frame."""
+        if self.num_envs != 1 or not self._ready:
+            raise ValueError("Recording requires one reset machine")
+        self._lines = torch.empty((144, 9), device="cuda", dtype=torch.uint8)
+        frame = torch.empty((144, 160), device="cuda", dtype=torch.uint8)
+        launch("frame", self.live.handle, None, self._lines, frame, 0, 0)
+        return frame
+
+    def _record(self, actions: Tensor, frames: Tensor) -> None:
+        if not hasattr(self, "_lines"):
+            raise RuntimeError("Call start_recording first")
+        count = frames.shape[0]
+        check(frames, torch.uint8, (count, 144, 160))
+        if self.frames % count or not self.frames:
+            raise ValueError("Samples per step must divide the frame interval")
+        stride = self.frames // count
+        for i, frame in enumerate(frames):
+            held = min(stride, max(0, self.release - i * stride))
+            launch("frame", self.live.handle, actions, self._lines, frame, stride, held)
+
     def step(
         self,
         actions: Tensor,
@@ -343,6 +396,8 @@ class BloodPokeredParcelEnv:
         rewards: Tensor,
         dones: Tensor,
         mark=None,
+        *,
+        record: Tensor | None = None,
     ) -> None:
         if not self._ready:
             raise RuntimeError("Call reset before step")
@@ -354,7 +409,10 @@ class BloodPokeredParcelEnv:
         check(dones, torch.bool, (n,))
         if pixels.data_ptr() % 16:
             raise ValueError("Reset requires 16-byte aligned pixels")
-        self._emulate(actions)
+        if record is None:
+            self._emulate(actions)
+        else:
+            self._record(actions, record)
         if mark:
             mark("emulate")
         launch("render", self.live.handle, pixels)
@@ -373,14 +431,17 @@ class BloodPokeredParcelEnv:
             dones,
             self.stats,
             self.total_reward,
+            self.last,
         )
-        launch(
-            "restore",
-            self.live.handle,
-            self.start.handle,
-            pixels,
-            self.initial_pixels,
-            dones,
-        )
+        # Preserve the physical terminal RAM for the recording verifier.
+        if record is None:
+            launch(
+                "restore",
+                self.live.handle,
+                self.start.handle,
+                pixels,
+                self.initial_pixels,
+                dones,
+            )
         if mark:
             mark("post")

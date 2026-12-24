@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import struct
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -37,10 +38,20 @@ def parse_args():
         default=1,
         help="1 for feed-forward, >1 for GRU with this BPTT length",
     )
+    p.add_argument(
+        "--dyna",
+        action="store_true",
+        help="Fit an auxiliary policy from transition counts",
+    )
     p.add_argument("--cnn", action="store_true", help="Use full-resolution CNN")
     p.add_argument("--max-steps", type=int, default=2048)
-    p.add_argument("--snow-size", type=int, default=2048)
+    p.add_argument("--snow-size", type=int, default=8192)
+    p.add_argument("--stagger", action="store_true")
+    p.add_argument("--end-on-faint", action="store_true")
+    p.add_argument("--reward-scale", type=float, default=0.1)
     for key in (
+        "fit_discount",
+        "fit_sharpness",
         "lr",
         "gamma",
         "gae_lambda",
@@ -52,9 +63,10 @@ def parse_args():
         p.add_argument(
             "--" + key.replace("_", "-"), type=float, default=getattr(PPO, key)
         )
-    for key in ("snow", "pickup", "delivery", "item", "dialogue", "step"):
+    defaults = Rewards(snow=0.03, pickup=15, delivery=75, discovery=0.5, item=0)
+    for key in ("snow", "pickup", "delivery", "item", "dialogue", "step", "discovery"):
         p.add_argument(
-            "--" + key + "-reward", type=float, default=getattr(Rewards, key)
+            "--" + key + "-reward", type=float, default=getattr(defaults, key)
         )
     p.add_argument(
         "--no-curiosity-reset",
@@ -94,6 +106,10 @@ def run(args) -> None:
         grad_clip=args.grad_clip,
         sequence=args.sequence,
         cnn=args.cnn,
+        reward_scale=args.reward_scale,
+        dyna=args.dyna,
+        fit_discount=args.fit_discount,
+        fit_sharpness=args.fit_sharpness,
     )
     cfg.validate(args.num_envs)
     weights = Rewards(
@@ -103,6 +119,7 @@ def run(args) -> None:
         item=args.item_reward,
         dialogue=args.dialogue_reward,
         step=args.step_reward,
+        discovery=args.discovery_reward,
         curiosity=not args.no_curiosity_reset,
     )
     env = BloodPokeredParcelEnv(
@@ -113,6 +130,8 @@ def run(args) -> None:
         snow_size=args.snow_size,
         rewards=weights,
         group=not args.no_group,
+        stagger=args.stagger,
+        end_on_faint=args.end_on_faint,
     )
     train = BloodPPO(env, cfg)
     steps = 0
@@ -122,6 +141,8 @@ def run(args) -> None:
         train.optimizer.load_state_dict(ckpt["optimizer"])
         for group in train.optimizer.param_groups:
             group["lr"] = cfg.lr
+        if train.fit:
+            train.fit.load_state_dict(ckpt["fit"])
         steps = ckpt["env_steps"]
     profile = Timings() if args.profile else None
     if not args.no_graphs:
@@ -138,6 +159,8 @@ def run(args) -> None:
         "snow_size": args.snow_size,
         "graphs": not args.no_graphs,
         "group": not args.no_group,
+        "stagger": args.stagger,
+        "end_on_faint": args.end_on_faint,
     }
     print(json.dumps(settings), flush=True)
     batch = env.num_envs * cfg.steps
@@ -158,14 +181,47 @@ def run(args) -> None:
         if profile:
             profile.end.record()
         # Single blocking copy per iteration, after all PPO epochs.
-        policy, value, entropy, clipfrac, reward, got, delivered, done, *bits, traps = (
-            metrics.cpu().tolist()
-        )
+        (
+            policy,
+            value,
+            entropy,
+            clipfrac,
+            reward,
+            got,
+            delivered,
+            done,
+            *bits,
+            finished_picked,
+            peak,
+            battles,
+            escaped,
+            faints,
+            levels,
+            total,
+            kl,
+            explained,
+            overflow,
+            dropped,
+            traps,
+        ) = metrics.cpu().tolist()
         elapsed = time.perf_counter() - start
+        if overflow:
+            raise RuntimeError("Dyna location table full")
         if traps:
             raise RuntimeError(f"{traps} emulator traps")
         steps += batch
-        maps = [i for i in range(256) if int(bits[i // 32]) & (1 << (i % 32))]
+        maps = [
+            [i for i in range(256) if int(bits[k + i // 32]) & (1 << (i % 32))]
+            for k in (0, 8)
+        ]
+        raw = int(peak) & 0xFFFFFFFF
+        maximum = (
+            struct.unpack(
+                "f", struct.pack("I", raw ^ (0x80000000 if raw >> 31 else 0xFFFFFFFF))
+            )[0]
+            if done
+            else None
+        )
         result = {
             "iteration": it,
             "env_steps": steps,
@@ -180,7 +236,20 @@ def run(args) -> None:
             "picked": int(got),
             "delivered": int(delivered),
             "episodes": int(done),
-            "maps": maps,
+            "maps": sorted(set(maps[0] + maps[1])),
+            "stage0_maps": maps[0],
+            "stage1_maps": maps[1],
+            "pickup_rate": finished_picked / done if done else None,
+            "delivery_rate": delivered / done if done else None,
+            "mean_return": total / done if done else None,
+            "max_return": maximum,
+            "approx_kl": kl,
+            "explained_var": explained,
+            "battles": int(battles),
+            "battle_ends": int(escaped),
+            "faints": int(faints),
+            "level_ups": int(levels),
+            "dropped_outcomes": int(dropped),
         }
         if profile:
             result["ms_by_stage"] = profile.result()
@@ -195,6 +264,7 @@ def run(args) -> None:
                 dict(
                     model=train.model.state_dict(),
                     optimizer=train.optimizer.state_dict(),
+                    fit=train.fit.state_dict() if train.fit else None,
                     settings=settings,
                     env_steps=steps,
                 ),

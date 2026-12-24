@@ -14,6 +14,7 @@ from gbxcule.rl.blood_cuda import (
     ppo_gradient,
     sample_logprob,
 )
+from gbxcule.rl.blood_dyna import FitPolicy, PolicyFit
 from gbxcule.rl.blood_parcel_env import PIXELS, SENSES, BloodPokeredParcelEnv
 
 
@@ -30,10 +31,16 @@ class PPO:
     entropy_coef: float = 0.01
     grad_clip: float = 0.5
     cnn: bool = False
+    reward_scale: float = 1.0
+    dyna: bool = False
+    fit_discount: float = 0.992
+    fit_sharpness: float = 400.0
     # 1 is feed-forward. Larger values use truncated BPTT of this length.
     sequence: int = 1
 
     def validate(self, n: int) -> None:
+        if not 0 < self.fit_discount < 1 or self.fit_sharpness <= 0:
+            raise ValueError("Invalid policy fit parameters")
         if min(self.steps, self.epochs, self.minibatch, self.sequence) < 1:
             raise ValueError("Training dimensions must be positive")
         if self.steps * n % self.minibatch:
@@ -42,14 +49,21 @@ class PPO:
             raise ValueError("sequence must divide steps and minibatch")
         if not 0 < self.gamma <= 1 or not 0 <= self.gae_lambda <= 1:
             raise ValueError("Invalid discount or lambda")
-        if not 0 < self.clip < 1 or self.lr <= 0 or self.grad_clip < 0:
+        if (
+            not 0 < self.clip < 1
+            or self.lr <= 0
+            or self.grad_clip < 0
+            or self.reward_scale <= 0
+        ):
             raise ValueError("Invalid PPO hyperparameters")
 
 
 class FastDualLobeActorCritic(nn.Module):
     """BF16 visual and RAM encoders with FP32 parameters and policy outputs."""
 
-    def __init__(self, *, cnn: bool = False, recurrent: bool = False):
+    def __init__(
+        self, *, cnn: bool = False, recurrent: bool = False, dyna: bool = False
+    ):
         super().__init__()
         self.cnn = cnn
         if cnn:
@@ -60,10 +74,14 @@ class FastDualLobeActorCritic(nn.Module):
             ).to(memory_format=torch.channels_last)  # pyright: ignore[reportCallIssue]
         self.visual = nn.Sequential(nn.Linear(512 if cnn else 360, 96), nn.ReLU())
         self.maps = nn.Embedding(256, 16)
-        self.senses = nn.Sequential(nn.Linear(SENSES + 16, 64), nn.ReLU())
-        self.fusion = nn.Sequential(nn.Linear(160, 128), nn.ReLU())
+        self.stages = nn.Embedding(2, 16)
+        self.x = nn.Embedding(256, 8)
+        self.y = nn.Embedding(256, 8)
+        self.senses = nn.Sequential(nn.Linear(SENSES + 48, 96), nn.ReLU())
+        self.fusion = nn.Sequential(nn.Linear(192, 128), nn.ReLU())
         self.gru = nn.GRUCell(128, 128) if recurrent else None
-        self.head = nn.Linear(128, 9)
+        self.head = nn.Linear(128, 18)
+        self.aux = FitPolicy() if dyna else None
 
     def forward(
         self,
@@ -78,8 +96,13 @@ class FastDualLobeActorCritic(nn.Module):
                 x = self.patches(x).permute(0, 3, 1, 2)
                 x = self.conv(x).permute(0, 2, 3, 1)
             vision = self.visual(x.flatten(1))
-            maps = self.maps((senses[:, 0] * 255).round().int())
-            ram = self.senses(torch.cat((senses, maps), dim=1))
+            m, x, y = (senses[:, :3] * 255).round().int().unbind(1)
+            stage = senses[:, 39]
+            features = torch.cat(
+                (senses, self.maps(m), self.x(x), self.y(y), self.stages(stage.int())),
+                dim=1,
+            )
+            ram = self.senses(features)
             x = self.fusion(torch.cat((vision, ram), dim=1))
             if self.gru is not None:
                 assert hidden is not None
@@ -92,7 +115,16 @@ class FastDualLobeActorCritic(nn.Module):
                         seq.append(h)
                         hidden = h.masked_fill(end[:, None], 0)
                     x = torch.cat(seq)
-            return self.head(x).float(), hidden
+            outbound, inbound = self.head(x).chunk(2, dim=1)
+            head = torch.where(stage[:, None].bool(), inbound, outbound)
+        head = head.float()
+        if self.aux is not None:
+            # PPO optimizes a bounded residual. Freeze the fitted head for
+            # both rollout and all minibatches using this behavior policy.
+            with torch.no_grad():
+                logits = self.aux(senses)
+            head = torch.cat((logits + 2 * torch.tanh(head[:, :8] / 2), head[:, 8:]), 1)
+        return head, hidden
 
 
 class BloodPPO:
@@ -107,10 +139,22 @@ class BloodPPO:
         config.validate(n)
         self.env, self.cfg = env, config
         self.model = FastDualLobeActorCritic(
-            cnn=config.cnn, recurrent=config.sequence > 1
+            cnn=config.cnn, recurrent=config.sequence > 1, dyna=config.dyna
         ).cuda()
+        self.actor_params = [
+            p
+            for name, p in self.model.named_parameters()
+            if not name.startswith("aux.")
+        ]
+        self.fit = (
+            PolicyFit(
+                self.model.aux, env.weights, config.fit_discount, config.fit_sharpness
+            )
+            if self.model.aux is not None
+            else None
+        )
         self.optimizer = torch.optim.AdamW(
-            self.model.parameters(),
+            self.actor_params,
             lr=config.lr,
             weight_decay=0.0,
             fused=True,
@@ -126,12 +170,13 @@ class BloodPPO:
         )
         self.actions = torch.empty((t, n), device="cuda", dtype=torch.uint8)
         self.dones = torch.empty((t, n), device="cuda", dtype=torch.bool)
+        self.delivered = torch.empty_like(self.dones)
         self.logp = torch.empty((t, n), device="cuda")
         self.values = torch.empty_like(self.logp)
         self.rewards = torch.empty_like(self.logp)
         self.adv = torch.empty_like(self.logp)
         self.returns = torch.empty_like(self.logp)
-        self.losses = torch.zeros(4, device="cuda")
+        self.losses = torch.zeros(5, device="cuda")
         self.rng = torch.randint(1, 2**31, (n,), device="cuda", dtype=torch.int32)
         self.batch = torch.empty(
             config.minibatch // config.sequence, device="cuda", dtype=torch.long
@@ -156,6 +201,8 @@ class BloodPPO:
             self.dones[t],
             mark,
         )
+        if self.fit:
+            self.delivered[t].copy_(self.env.last[:, 2] & 1)
         if self.hidden is not None:
             assert h is not None
             self.hidden[t + 1].copy_(h.masked_fill_(self.dones[t, :, None], 0))
@@ -169,7 +216,7 @@ class BloodPPO:
         if mark:
             mark("policy")
         fused_gae(
-            self.rewards,
+            self.rewards * self.cfg.reward_scale,
             self.values,
             self.dones,
             head[:, 8].contiguous(),
@@ -211,9 +258,7 @@ class BloodPPO:
         self.optimizer.zero_grad(set_to_none=True)
         head.backward(grad)
         if cfg.grad_clip:
-            nn.utils.clip_grad_norm_(
-                self.model.parameters(), cfg.grad_clip, foreach=True
-            )
+            nn.utils.clip_grad_norm_(self.actor_params, cfg.grad_clip, foreach=True)
 
     def _update(self) -> None:
         self._backward()
@@ -237,7 +282,7 @@ class BloodPPO:
         self._backward()
         self.optimizer.zero_grad(set_to_none=True)
         if not self.optimizer.state:
-            for p in self.model.parameters():
+            for p in self.actor_params:
                 p.grad = torch.zeros_like(p)
             self.optimizer.step()
             for state in self.optimizer.state.values():
@@ -249,6 +294,8 @@ class BloodPPO:
             self._rollout(mark)
         with torch.cuda.graph(self.update_graph):
             self._update()
+        if self.fit:
+            self.fit.capture(self.senses, self.actions, self.dones, self.delivered)
 
     def iteration(self, mark: Callable | None = None) -> Tensor:
         """One complete training iteration. No host read or sync in this method."""
@@ -267,16 +314,25 @@ class BloodPPO:
                     self._update()
                 else:
                     self.update_graph.replay()
+        if self.fit:
+            self.fit.update(self.senses, self.actions, self.dones, self.delivered)
         self.pixels[0].copy_(self.pixels[-1])
         self.senses[0].copy_(self.senses[-1])
         if self.hidden is not None:
             self.hidden[0].copy_(self.hidden[-1])
         updates = cfg.epochs * (self.n * cfg.steps // cfg.minibatch)
+        explained = 1 - (self.returns - self.values).var(
+            unbiased=False
+        ) / self.returns.var(unbiased=False).clamp_min(1e-8)
         metrics = torch.cat(
             (
-                self.losses / updates,
-                self.env.total_reward,
+                self.losses[:4] / updates,
+                self.env.total_reward[:1],
                 self.env.stats,
+                self.env.total_reward[1:],
+                self.losses[4:] / updates,
+                explained.view(1),
+                self.fit.stats if self.fit else self.env.stats.new_zeros(2),
                 self.env.live.trapped,
             )
         )

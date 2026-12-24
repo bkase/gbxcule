@@ -23,13 +23,15 @@ def _lib() -> ct.CDLL:
     for name, signature in {
         "emulate": "pppuu",
         "render": "pp",
+        "frame": "ppppuu",
         "restore": "ppppp",
-        "post": "ppppppppppp",
+        "post": "pppppppppppp",
         "keys": "upppp",
         "unpack": "uppu",
         "sample": "uppppp",
         "gae": "uuppppffpppu",
         "ppo": "upppppfffpp",
+        "fit": "uupppppppppffff",
     }.items():
         func = getattr(lib, "rl_" + name)
         func.argtypes = [ct.c_void_p, *(types[t] for t in signature)]
@@ -144,7 +146,10 @@ def ppo_gradient(
     check(actions, torch.uint8, (n,))
     for x in old, adv, returns:
         check(x, torch.float32, (n,))
-    check(stats, torch.float32, (4,))
+    # Keep the original four-metric interface for existing callers.
+    expanded = stats.numel() == 4
+    check(stats, torch.float32, (4 if expanded else 5,))
+    metrics = stats.new_zeros(5) if expanded else stats
     grad = torch.empty_like(head)
     launch(
         "ppo",
@@ -158,6 +163,8 @@ def ppo_gradient(
         value_coef,
         entropy_coef,
         grad,
-        stats,
+        metrics,
     )
+    if expanded:
+        stats.add_(metrics[:4])
     return grad
