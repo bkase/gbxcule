@@ -37,6 +37,11 @@ def _lib() -> ct.CDLL:
         "kanto_fit": "uupppppppppffff",
         "kanto": "uuupppppppp",
         "kanto_memory": "uppp",
+        "haunted_post": "uuuppppppppp",
+        "haunted_q": "upppp",
+        "haunted_obs": "upppp",
+        "haunted_forward": "upppppp",
+        "haunted_inject": "uppppppppp",
     }.items():
         func = getattr(lib, "rl_" + name)
         func.argtypes = [ct.c_void_p, *(types[t] for t in signature)]
