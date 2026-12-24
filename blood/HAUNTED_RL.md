@@ -51,7 +51,7 @@ run_haunted_gpu tools/train_haunted_cart.py --student --seed 7813 \
 
 The parcel students have width 64, 128 hidden units, four contiguous MT4 decay bands and eight experts in one layer. A shared scalar Int8 embedding table keeps every spatial position. A sparse encoder row learns a slow-band write from the distribution of the teacher's gate activations. The row's five inputs and embedding indices are selected from the training screens. In the hardened model the slowest MT4 decay retains small writes because rounding 8 × 240 / 256 gives 8. These cells use exactly the same matrix operations as every other state cell.
 
-The first 40% of optimizer updates use float projections. The remaining 60% switch both ternary weights and Int8 activations on together. Row thresholds and scales are calibrated once at the switch. A density budget can further restrict nonzero weights. The gbtrain STE primitives use ties-to-even quantization. The hard forward also enforces the cartridge's signed division, integer square root, saturation, residual and LUT conventions. The QAT gradient passes through the smooth norm and tanh GELU. The on-device actor uses the independent integer kernel after hardening.
+The first 40% of optimizer updates use float projections. The remaining 60% switch both ternary weights and Int8 activations on together. Row thresholds and scales are calibrated once at the switch. A density budget can further restrict nonzero weights. Counting the encoder, recurrent projections, router, head and one active expert, S1 averages 21,508 nonzero coefficients out of 34,432. S2 averages 9,421 (27.36%). The averages give equal weight to each expert. The gbtrain STE primitives use ties-to-even quantization. The hard forward also enforces the cartridge's signed division, integer square root, saturation, residual and LUT conventions. The QAT gradient passes through the smooth norm and tanh GELU. The on-device actor uses the independent integer kernel after hardening.
 
 For a separate timing experiment, the next run uses a sample from frame six of the previous command. The teacher sees the fresh screen at commitment. Half of the machines collect on-policy teacher examples and half follow the student. All trajectories remain subject to motor noise and human takeovers. At test time every lane runs only the hardened student.
 
@@ -112,7 +112,7 @@ The optional archive argument here is the earlier [Kanto RL](KANTO.md) rollout d
 
 All rates below use the English Red ROM in the Blood CUDA emulator, with the binary integer network running on the GPU. They measure continuous play from the specified Oak's Lab state at a fixed 24 frames per command. Running the compiled SM83 code introduces a variable delay, so its results need to be measured separately.
 
-The files are local under `target/haunted_checkpoints/` in the training worktree. Each model below has a `manifest.json` and a directory of tensors in the compiler's `haunted_ckpt.v1` format. Keep each manifest with its sibling binaries. All the data, weights and ROM inputs stay outside git.
+The files are local under `target/haunted_checkpoints/` in the training worktree. See `index.json` there for the recommended configurations. Run `sha256sum --check --quiet checksums.sha256` inside that directory to verify the exported files and reports. Each model below has a `manifest.json` and a directory of tensors in the compiler's `haunted_ckpt.v1` format. Keep each manifest with its sibling binaries. All the data, weights and ROM inputs stay outside git.
 
 ### Parcel S1
 
@@ -176,6 +176,13 @@ uv run --no-sync python tools/compile_haunted_rom.py \
 
 In the demo's separate seed-1989 test, PyBoy delivered at frame 14,591 cleanly and 13,784 with two takeovers totaling 864 human frames. Results are in `s2/rom/pyboy.jsonl`. The compiler used 44 extra banks.
 
+Four additional Blood CPU checks used the compiled frame-20 demo and the same seed. `s2/rom/blood.jsonl` records the following delivery frames and verified decision counts. All 3,022 committed decisions matched the integer reference.
+
+| Blood CPU timing | Clean delivery frame | Clean decisions | Physical override delivery frame | Physical override decisions |
+| --- | ---: | ---: | ---: | ---: |
+| PyBoy | 11,752 | 384 | 30,522 | 937 |
+| SM83 | 32,758 | 1,112 | 19,209 | 589 |
+
 ### Independent integer evaluation
 
 After choosing scales on the earlier GPU trials, the evaluator paired all three candidates on fresh seeds 49361–49424, with 3,072 decisions and a shared machine vector. See `holdout.json` for each manifest hash, every seed's first event ticks and intervention counts. The run took 1,769,472 decisions at 7,412 active SPS. Each row used the same seed range for all three profiles.
@@ -194,6 +201,17 @@ The continuation teacher trained for 2,949,120 decisions at 9,528 active SPS. It
 
 The experimental checkpoint is `s4/hard-0060/`, manifest SHA-256 `1baa4e84637982673ad51ff3e9c08443a3ee97f2cb4531ac520dde4b96575447`. Its second gate learns from the teacher's delivery activation. Each of the two gates gets half of the slowest MT4 band. A joint fit accounts for embedding entries shared between the gates.
 
+The CUDA trials in `s4/eval.json` used seeds 53301–53364 and 6,144 decisions without a reset. They took 1,572,864 steps at 3,310 active SPS. Post-delivery milestones are cumulative counts of seeds that reached each destination.
+
+| Scale | GPU profile | Delivery | Route 2 | Forest | Pewter | Badge 1 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0.016 | Clean | 64/64 | 51/64 | 51/64 | 0/64 | 0/64 |
+| 0.016 | Sticky plus hijacks | 61/64 | 41/64 | 39/64 | 0/64 | 0/64 |
+| 0.024 | Clean | 61/64 | 39/64 | 39/64 | 0/64 | 0/64 |
+| 0.024 | Sticky plus hijacks | 63/64 | 53/64 | 52/64 | 0/64 | 0/64 |
+
+**Badge 1 remains unsolved.** The maximum total damage in any lane was 30. There were no battle wins, and the party level sum stayed at five. Beads issue `bd-3h8u` tracks this gap. Each heavy cohort experienced 42,778 human-controlled decisions, 1,729 releases and 52,625 sticky repeats.
+
 The compiled S4 trials used seeds 53301–53364 and capture 24. For each seed the code records first arrival on Route 2, in Viridian Forest and in Pewter City, plus badge bit zero. All four require prior confirmation of parcel delivery. Only the external evaluator reads the map ID. These experiments have different time limits.
 
 ```sh
@@ -204,6 +222,15 @@ uv run --no-sync python tools/eval_haunted_rom.py "$root/s4/hard-0060" \
     --goal badge --capture-frame 24 --sampling-scale .016 --seed 53301 \
     --seeds 64 --frames 294912 --workers 8 --output "$root/s4/native-long.jsonl"
 ```
+
+| PyBoy frames | Scale | Profile | Delivery | Route 2 | Forest | Pewter | Badge 1 |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 147,456 | 0.024 | Clean | 54/64 | 33/64 | 28/64 | 0/64 | 0/64 |
+| 147,456 | 0.024 | Physical overrides | 60/64 | 35/64 | 33/64 | 0/64 | 0/64 |
+| 294,912 | 0.016 | Clean | 64/64 | 48/64 | 48/64 | 0/64 | 0/64 |
+| 294,912 | 0.016 | Physical overrides | 59/64 | 43/64 | 43/64 | 0/64 | 0/64 |
+
+### Cartridge conformance
 
 Two local demonstration ROMs also passed independent checks with the compiler's PyBoy instrumentation. Each row covers the selected seed's physical takeover trajectory. Exact comparisons include the selected expert, raw logits, sampled action, RNG state and all MT4 bytes at every committed decision.
 
