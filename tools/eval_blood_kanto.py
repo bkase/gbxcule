@@ -77,7 +77,7 @@ def play(checkpoint: Path, record: int, extra: int = 0):
 
 def audit(ram, obs, actions):
     steps = []
-    initial = seen = 0
+    initial = seen = trainer_victories = 0
     prev = bytes(8192)
     for t, (memory, s) in enumerate(zip(ram, obs.numpy(), strict=True)):
         w = memory.tobytes()
@@ -107,6 +107,10 @@ def audit(ram, obs, actions):
             lead,
         ]
         assert bool(s[8]) == (0x46 in bag) and bool(s[9]) == bool(w[0x174E] & 1)
+        # The environment's trainer credit is hashed. Separately tally
+        # actual victories by the preceding battle type, without hashing.
+        if t and int(s[81]) > steps[-1]["wins"] and steps[-1]["battle"] == 2:
+            trainer_victories += 1
         # Reversible XOR delta, one full 8 KiB WRAM image per decision.
         delta = (memory ^ np.frombuffer(prev, dtype=np.uint8)).tobytes()
         prev = w
@@ -119,6 +123,10 @@ def audit(ram, obs, actions):
                 badges=badges.bit_count(),
                 mask=badges,
                 d74e=w[0x174E],
+                tileset=w[0x1367],
+                front_tile=w[0xFC6],
+                cut_tile=w[0xD4D],
+                gym_locks=w[0x1773] & 3,
                 bag=bag,
                 party=w[0x1163],
                 species=w[0x116B],
@@ -149,6 +157,7 @@ def audit(ram, obs, actions):
                 ],
                 wins=int(s[81]),
                 trainers=int(s[82]),
+                trainer_victories=trainer_victories,
                 kos=int(s[86]),
                 faints=int(s[87]),
                 heals=int(s[83]),

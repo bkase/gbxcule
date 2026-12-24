@@ -107,6 +107,77 @@ def tiles(s):
     return (s[:, 48].astype(np.int64) << 24) + (m << 16) + (x << 8) + y
 
 
+def hm_progress(w):
+    """Rank menu exploration by the HMs actually found in a live bag.
+
+    wCurItem is also used for party species and can be stale after a gift.
+    Use the current list position and wMoveNum to disambiguate. A cursor
+    or a dialogue never counts as learning the move in the environment.
+    """
+    items = w[:, 0x131E:0x1346:2]
+    index = np.arange(20)[None, :]
+    hm = (items >= 0xC4) & (items <= 0xC8) & (index < w[:, 0x131D, None])
+    scroll = w[:, 0xC36, None].astype(int)
+    cursor = w[:, 0xC26, None]
+    saved = w[:, 0xC2C, None]
+    visiting = ((index == scroll + cursor) & hm).any(1)
+    selected = ((index == scroll + saved) & hm & (items == w[:, 0xF91, None])).any(1)
+    skill = np.array([15, 19, 57, 70, 148])
+    teaching = (
+        hm & (skill[np.clip(items.astype(int) - 0xC4, 0, 4)] == w[:, 0x10E0, None])
+    ).any(1)
+    return 8 * visiting + 13 * selected + 34 * teaching
+
+
+def lock_progress(w):
+    """Prefer still-open locks over a past attempt that was reset."""
+    flags = w[:, 0x1747 + 352 // 8]
+    return 32 * ((flags & 2) != 0) + 85 * ((flags & 1) != 0)
+
+
+def cut_progress(w):
+    """Training bonus for an observed tree interaction in the overworld.
+
+    Use the game's local collision tile. No location, direction or button
+    is specified. wCutTile can outlive an interaction, so this is never a
+    milestone. Subsequent exploration must establish a successful crossing.
+    """
+    # UsedCut in the validated cartridge (03:6f54) distinguishes the
+    # outdoor tree from the gym tileset's tree. Ignore outdoor grass.
+    tree = np.where(w[:, 0x1367] == 0, 0x3D, 0x50)
+    valid = np.isin(w[:, 0x1367], [0, 7]) & (w[:, 0x1057] == 0)
+    front = w[:, 0xFC6] == tree
+    cut = w[:, 0xD4D] == tree
+    return valid * np.where(cut, 65, 32 * front)
+
+
+class MenuExploration:
+    """Frequency bonus for uncommon menu contexts, independent of position."""
+
+    def __init__(self, initial):
+        self.counts = Counter(self.keys(initial))
+
+    @staticmethod
+    def keys(s):
+        # Stage, text box, pause state, cursor, menu bounds, scroll and X.
+        modes = s[:, [48, 38, 40, 66, 67, 68, 69, 149]]
+        return (
+            np.ascontiguousarray(modes, dtype=np.uint8).view(np.uint64).ravel().tolist()
+        )
+
+    def score(self, s):
+        counts = np.array([self.counts[k] for k in self.keys(s)])
+        return (s[:, 3] == 0) * (5 * s[:, 40] + 16 / np.sqrt(1 + counts / 4))
+
+    def observe(self, s):
+        self.counts.update(self.keys(s))
+
+
+def remaining_health(s):
+    active = np.where(s[:, 3] > 0, np.minimum(s[:, 54], s[:, 60]), s[:, 54])
+    return np.clip(active / np.maximum(s[:, 55], 1), 0, 1)
+
+
 def archive_score(s):
     # Only applied at training branch boundaries. No navigation targets.
     return (
@@ -129,7 +200,7 @@ def fitness(s, focus):
     # Progress and survival dominate exploration when leveling.
     fight = s[:, 3]
     hp = np.where(fight > 0, np.minimum(s[:, 54], s[:, 60]), s[:, 54])
-    healthy = np.clip(hp / np.maximum(1, s[:, 55]), 0, 1)
+    healthy = remaining_health(s)
     exp = np.cbrt(s[:, 158].clip(0, 1000000))
     damage = s[:, 80]
     region = np.isin(m, [13, 50, 51, 47, 2, 54, 58]) * 10.0
@@ -632,7 +703,7 @@ def walking_distance(path, start, goal, *, cross_maps=False, reverse_walks=False
     return score
 
 
-def dispersal(path, start):
+def dispersal(path, start, axial_visits=None):
     """Explore beyond previously observed entry points, without target tiles."""
     entries = {}
     for g in range(start):
@@ -651,9 +722,28 @@ def dispersal(path, start):
         centers[m] = xy
         known[m] = True
 
+    direction = np.zeros_like(centers)
+    if axial_visits:
+        # Infer the long axis of each surveyed area from distinct tiles.
+        # Prioritize the end farthest from the observed entry, even if the
+        # other axis would give a larger Manhattan distance at a dead end.
+        keys = np.fromiter(axial_visits, dtype=np.int64) & 0xFFFFFF
+        keys = np.unique(keys)
+        for location, entry in entries.items():
+            cells = keys[keys >> 16 == location]
+            if len(cells) < 8:
+                continue
+            coords = np.stack((cells >> 8 & 255, cells & 255), axis=1)
+            lo, hi = np.quantile(coords, [0.02, 0.98], axis=0)
+            axis = (hi - lo).argmax()
+            direction[location, axis] = np.sign((lo + hi)[axis] - 2 * entry[axis])
+
     def score(s):
         coords = np.rint(s[:, :3] * 255).astype(int)
         m = coords[:, 0]
+        if axial_visits is not None:
+            projected = ((coords[:, 1:] - centers[m]) * direction[m]).sum(1)
+            return np.clip(projected, -80, 80) * 1.8
         distance = np.abs(coords[:, 1:] - centers[m]).sum(1)
         return np.minimum(distance, 80) * 0.55 * known[m]
 
@@ -858,7 +948,9 @@ def train(args):
 
         variety = move_diversity
 
-    spread = dispersal(path, start) if args.spread else None
+    spread = None
+    if args.spread or args.axial:
+        spread = dispersal(path, start, visits if args.axial else None)
     if args.focus == "maze":
         # Distance to *any* well-explored tile on each floor in the prior
         # experiment. A step onto a new floor can otherwise be overvalued
@@ -911,6 +1003,18 @@ def train(args):
                 )
                 transient[slot : slot + KEEP] = in_transition(data["obs"].numpy())
 
+    menus = MenuExploration(meta) if args.menus else None
+    context = None
+    if args.hm:
+        context = hm_progress
+    elif args.cut:
+        context = cut_progress
+    elif args.locks:
+        context = lock_progress
+    context_score = None
+    if context is not None:
+        context_score = context(bank.data["ram"][:, 8192:16384].cpu().numpy())
+
     def objective(s):
         if cycle is not None and cycle.recovering:
             return cycle.score(s)
@@ -926,6 +1030,16 @@ def train(args):
                 extra = spread(s)
         if variety is not None:
             extra = extra + variety(s)
+        if menus is not None:
+            extra = extra + menus.score(s)
+        if args.finish:
+            # The unique trainer set can collide. Give branch selection
+            # a reason to finish a fight even when its credit is suppressed.
+            extra = extra + 20 * s[:, 81]
+        if args.vitality:
+            # Trading away most of the party for small immediate damage
+            # can make the last opponent in a long battle unbeatable.
+            extra = extra + args.vitality * remaining_health(s)
         return fitness(s, args.focus) + extra + regions[m]
 
     terminal = torch.zeros(T, N, dtype=torch.bool, device="cuda")
@@ -945,6 +1059,8 @@ def train(args):
         rank = objective(b) + 3 / (1 + count / 8) - np.log1p(age) * 1.2
         if args.settled:
             rank -= 60 * transient[:filled]
+        if context_score is not None:
+            rank += context_score[:filled]
         rank[~allowed] = -np.inf
         if args.focus == "explore":
             rank -= 1.8 * b[:, 3]
@@ -1017,6 +1133,10 @@ def train(args):
         )
         if args.settled:
             score -= 60 * in_transition(s)
+        context_candidates = None
+        if context is not None:
+            context_candidates = context(env.wram[FIXED:].cpu().numpy())
+            score += context_candidates
         if finished:
             # Retain a winning branch even if it ends mid-segment. Do not
             # start another generation or pass a reset edge to Dyna.
@@ -1032,6 +1152,8 @@ def train(args):
             elite = np.r_[order[:24], elite[~np.isin(elite, order[:24])]][:KEEP]
         if len(elite) < KEEP:
             elite = np.r_[elite, order[~np.isin(order, elite)][: KEEP - len(elite)]]
+        if menus is not None:
+            menus.observe(f)
         for k in key:
             visits[int(k)] = visits.get(int(k), 0) + 1
         slots = ((g + 1) * KEEP + np.arange(KEEP)) % CAP
@@ -1041,6 +1163,8 @@ def train(args):
         births[slots] = g
         if args.settled:
             transient[slots] = in_transition(s)[elite]
+        if context_score is not None and context_candidates is not None:
+            context_score[slots] = context_candidates[elite]
         meta[slots] = f[elite]
         torch.save(
             dict(
@@ -1156,6 +1280,39 @@ if __name__ == "__main__":
         "--interaction",
         action="store_true",
         help="Include facing and menu state in observed return contexts",
+    )
+    field_context = parser.add_mutually_exclusive_group()
+    field_context.add_argument(
+        "--locks", action="store_true", help="Prefer current lock state in Vermilion"
+    )
+    field_context.add_argument(
+        "--cut", action="store_true", help="Explore interactions with cuttable tiles"
+    )
+    field_context.add_argument(
+        "--hm",
+        action="store_true",
+        help="Rank attempts to access and teach HMs already in the bag",
+    )
+    parser.add_argument(
+        "--menus",
+        action="store_true",
+        help="Explore uncommon menu contexts within this training invocation",
+    )
+    parser.add_argument(
+        "--finish",
+        action="store_true",
+        help="Prioritize completed battles despite trainer hash collisions",
+    )
+    parser.add_argument(
+        "--vitality",
+        type=float,
+        default=0.0,
+        help="Additional survival bonus per full HP bar",
+    )
+    parser.add_argument(
+        "--axial",
+        action="store_true",
+        help="Rank departures along the long axis inferred from visited tiles",
     )
     parser.add_argument(
         "--spread",

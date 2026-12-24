@@ -41,6 +41,14 @@ def check_segment(obs, actions):
     assert np.array_equal(obs[1:, :, 16:24].argmax(-1), actions)
 
 
+def trainer_wins(obs):
+    """Unhashed wins on each branch, including the final edge of a fight."""
+    increases = np.diff(obs[:, :, FEATURES.index("wins")], axis=0)
+    assert np.all((increases == 0) | (increases == 1))
+    kind = obs[:-1, :, FEATURES.index("battle_type")]
+    return ((increases > 0) & (kind == 2)).sum(0)
+
+
 def check_snapshots(bank, ids, initial: bytes):
     """Check live memory and the entire changed-event set in occupied slots."""
     valid = ids > 0
@@ -90,6 +98,8 @@ def audit(path: Path):
     ends = np.zeros((n + 1 + total * 64, len(FEATURES)), np.float32)
     ends[1 : n + 1] = roots[-1]
     parent = np.zeros(len(ends), np.int64)
+    trainer_counts = np.zeros(len(ends), np.int64)
+    trainer_counts[1 : n + 1] = trainer_wins(roots)
     expected_steps = len(roots) - 1
     digest = hashlib.sha256(seed["actions"].numpy().tobytes())
     for g in range(total):
@@ -106,6 +116,7 @@ def audit(path: Path):
         seen_maps.update(np.rint(obs[..., 0] * 255).astype(int).ravel().tolist())
         ends[ids] = obs[-1]
         parent[ids] = ancestors
+        trainer_counts[ids] = trainer_counts[ancestors] + trainer_wins(obs)
         for buf in (ids, ancestors, actions):
             digest.update(buf.tobytes())
     active = ckpt["ids"].numpy()
@@ -121,6 +132,11 @@ def audit(path: Path):
         peaks[feature] = dict(
             node=i, value=int(column[i - 1]), map=int(locations[i - 1, 0])
         )
+    assert np.all(trainer_counts >= ends[:, FEATURES.index("trainers")])
+    i = int(trainer_counts[1:].argmax() + 1)
+    peaks["trainer_victories"] = dict(
+        node=i, value=int(trainer_counts[i]), map=int(locations[i - 1, 0])
+    )
     milestones = [name for j, name in enumerate(STORY) if np.any(ends[:, 113 + j])]
     log = [json.loads(row) for row in (path / "train.jsonl").read_text().splitlines()]
     log = {row["gen"]: row for row in log if row["gen"] < total}

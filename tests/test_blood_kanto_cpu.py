@@ -237,3 +237,110 @@ def test_map_handoff_and_reverse_walks_are_only_ranking_signals(tmp_path):
     assert direct(obs[-1].numpy())[1] == 0
     assert projected(obs[-1].numpy())[1] > 0
     assert torch.equal(obs, before)
+
+
+def test_long_axis_is_learned_from_visited_tiles(tmp_path):
+    from tools.rl_train_blood_kanto import dispersal
+
+    obs = torch.zeros(6, 1, SENSES)
+    obs[1:, 0, :3] = torch.tensor([13, 1, 10]) / 255
+    torch.save({"obs": obs}, tmp_path / "lineage-00000.pt")
+    # A short side branch is farther by Manhattan distance. Orient the
+    # exploration bonus using unique tiles, regardless of visitation count.
+    visits = {
+        (7 << 24) | (13 << 16) | (x << 8) | y: 1 + (x == 14) * 10000
+        for x in range(15)
+        for y in range(24)
+    }
+    samples = torch.zeros(4, SENSES)
+    samples[:, :3] = (
+        torch.tensor([[13, 14, 10], [13, 1, 22], [13, 1, 3], [17, 1, 22]]) / 255
+    )
+    plain = dispersal(tmp_path, 1)(samples.numpy())
+    projected = dispersal(tmp_path, 1, visits)(samples.numpy())
+    assert plain[0] > plain[1]
+    assert projected[1] > projected[0] == projected[3] == 0 > projected[2]
+
+
+def test_menu_novelty_ignores_navigation_and_is_consumed():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import MenuExploration, remaining_health
+
+    samples = np.zeros((5, SENSES), np.float32)
+    samples[:, 40] = 1
+    samples[:, 54:56] = [40, 60]
+    samples[1, :3] = [0.5, 0.25, 0.75]
+    samples[2, 69] = 1
+    samples[3, 48] = 1
+    samples[4, [3, 60]] = [1, 15]
+    before = samples.copy()
+    menus = MenuExploration(samples[:1])
+    initial = menus.score(samples)
+    assert initial[2] == initial[3] > initial[0] == initial[1] > initial[4] == 0
+    menus.observe(samples[2:3])
+    assert menus.score(samples)[2] < initial[2]
+    assert remaining_health(samples) == pytest.approx([2 / 3] * 4 + [0.25])
+    assert np.array_equal(samples, before)
+
+
+def test_hm_ranking_requires_a_known_item_in_the_bag():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import hm_progress
+
+    w = np.zeros((6, 8192), np.uint8)
+    w[:, 0x131D] = 5
+    w[:, 0x1328] = 0xC4
+    w[:, 0xF91] = 0xC4
+    w[0, 0x10E0] = 15
+    w[1:, 0x131D] = 6
+    w[2:, 0xC36] = 3
+    w[2:, 0xC26] = 2
+    w[3:, 0xC2C] = 2
+    w[4, 0x10E0] = 15
+    w[5, 0x10E0] = 57
+    before = w.copy()
+    assert hm_progress(w).tolist() == [0, 0, 8, 21, 55, 21]
+    assert np.array_equal(before, w)
+
+
+def test_cut_context_depends_on_local_tiles_only():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import cut_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0xFC6] = [0, 0x3D, 0x50, 0x3D, 0x3D, 0x50, 0]
+    w[3, 0x135E:0x1363] = 33
+    w[4, 0x1367] = 6
+    w[5, 0x1057] = 1
+    w[6, 0xD4D] = 0x3D
+    before = w.copy()
+    assert cut_progress(w).tolist() == [0, 32, 0, 32, 0, 0, 65]
+    assert np.array_equal(before, w)
+
+
+def test_lock_priority_tracks_closing_and_reopening():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import lock_progress
+
+    w = np.zeros((5, 8192), np.uint8)
+    w[:, 0x1773] = [0, 2, 0, 2, 3]
+    assert lock_progress(w).tolist() == [0, 32, 0, 32, 117]
+
+
+def test_audit_distinguishes_trainer_hash_collisions_and_wild_wins():
+    import numpy as np
+
+    from tools.audit_blood_kanto import trainer_wins
+
+    s = np.zeros((4, 2, SENSES))
+    s[:, :, FEATURES.index("wins")] = [[39, 1], [40, 2], [40, 2], [41, 3]]
+    s[:, :, FEATURES.index("trainers")] = [[38, 1], [39, 1], [39, 1], [39, 2]]
+    s[:, :, FEATURES.index("battle_type")] = [[2, 1], [0, 0], [2, 2], [0, 0]]
+    assert trainer_wins(s).tolist() == [2, 1]
+    s[-1, 0, FEATURES.index("wins")] += 1
+    with pytest.raises(AssertionError):
+        trainer_wins(s)

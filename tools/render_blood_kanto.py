@@ -55,6 +55,7 @@ NAMES = {
     90: "Fan Club",
     91: "Vermilion Mart",
     92: "Vermilion Gym",
+    93: "Pidgey House",
     94: "Vermilion Dock",
     95: "S.S. Anne 1F",
     96: "S.S. Anne 2F",
@@ -67,9 +68,13 @@ NAMES = {
     103: "Cabins 2F",
     104: "Cabins B1F",
     119: "Underground",
+    163: "Old Rod House",
+    196: "Trade House",
 }
 QUEST_EVENTS = {
     152: "cerulean_rival",
+    167: "rocket_thief",
+    1505: "helped_captain",
     1344: "nugget",
     1345: "bridge_rocket",
     1360: "met_bill",
@@ -92,6 +97,7 @@ def verify(log):
     previous = np.zeros(8192, dtype=np.uint8)
     first = union = 0
     last = 0
+    learned_cut = None
     rows = log["trace"]
     assert len(rows) == log["steps"] + 1
     for t, r in enumerate(rows):
@@ -123,6 +129,48 @@ def verify(log):
             w[0x174E],
             w[0x15A2],
         ]
+        # Check the battle roster and the party from the trace bytes as
+        # well. A stale enemy or a mislabeled level would otherwise make
+        # the subsequent gym proof depend on unverified JSON fields.
+        for key, offset in (
+            ("party", 0x1163),
+            ("species", 0x116B),
+            ("status", 0x116F),
+            ("battle", 0x1057),
+            ("trainer", 0x1031),
+            ("trainer_id", 0x105D),
+            ("enemy_species", 0xFE5),
+            ("enemy_level", 0xFF3),
+            ("active_level", 0x1022),
+        ):
+            assert r[key] == w[offset], (t, key)
+        for key, offset in (
+            ("hp", 0x116C),
+            ("max_hp", 0x118D),
+            ("enemy_hp", 0xFE6),
+            ("enemy_max", 0xFF4),
+            ("active_hp", 0x1015),
+            ("active_max", 0x1023),
+        ):
+            assert r[key] == int.from_bytes(w[offset : offset + 2], "big"), (t, key)
+        for key, offset in (
+            ("moves", 0x1173),
+            ("pp", 0x1188),
+            ("active_moves", 0x101C),
+            ("active_pp", 0x102D),
+        ):
+            assert r[key] == list(w[offset : offset + 4]), (t, key)
+        assert r["exp"] == int.from_bytes(w[0x1179:0x117C], "big")
+        if learned_cut is None and any(
+            15 in w[0x1173 + slot * 44 : 0x1177 + slot * 44]
+            for slot in range(min(w[0x1163], 6))
+        ):
+            learned_cut = t
+        if "cut_tile" in r:
+            assert r["tileset"] == w[0x1367]
+            assert r["front_tile"] == w[0xFC6]
+            assert r["cut_tile"] == w[0xD4D]
+            assert r["gym_locks"] == w[0x1773] & 3
         assert (mask & last) == last
         last = mask
         if mask & 1:
@@ -168,6 +216,16 @@ def verify(log):
     if "hm01" in rows[-1]["milestones"]:
         assert union >> 1504 & 1
         assert any(r["map_id"] == 101 and 0xC4 in r["bag"] for r in rows)
+    if "cut" in rows[-1]["milestones"]:
+        assert learned_cut is not None
+        assert any(0xC4 in r["bag"] for r in rows[:learned_cut])
+        if last & 4:
+            entered = next(r["step"] for r in rows if r["map_id"] == 92)
+            assert any(
+                r["map_id"] == 5 and r["cut_tile"] == 0x3D
+                for r in rows[learned_cut:entered]
+            )
+            assert any(r["gym_locks"] == 3 for r in rows[entered:])
     print("Verified WRAM at", len(rows), "decisions including reset")
 
 
@@ -219,6 +277,7 @@ def compose(shades, r, total):
                 34: "BROCK",
                 35: "MISTY",
                 36: "SURGE",
+                42: "RIVAL",
             }.get(r["trainer"], phase)
     d.rounded_rectangle((360, 592, 619, 626), 7, fill=GOLD if r["battle"] else ACCENT)
     text(490, 610, f"STAGE {r['stage']:02d}   /   {phase}", 16, INK, False, "mm")
@@ -285,8 +344,9 @@ def milestones(rows, frames, stride):
             yield t, "parcel_delivery"
         if "pokedex" in r["milestones"] and "pokedex" not in prev["milestones"]:
             yield t, "pokedex"
-        if r["trainers"] > prev["trainers"]:
-            yield t, f"trainer_{r['trainers']}"
+        wins = r.get("trainer_victories", r["trainers"])
+        if wins > prev.get("trainer_victories", prev["trainers"]):
+            yield t, f"trainer_{wins}"
         if "fossil" in r["milestones"] and "fossil" not in prev["milestones"]:
             yield t, "mt_moon_fossil"
         if 1401 in r["new_event_ids"]:
@@ -296,8 +356,17 @@ def milestones(rows, frames, stride):
                 yield t, QUEST_EVENTS[event]
         if "cut" in r["milestones"] and "cut" not in prev["milestones"]:
             yield t, "learned_cut"
+        if (
+            r["map_id"] == 5
+            and r.get("cut_tile") == 0x3D
+            and prev.get("cut_tile") != 0x3D
+            and "cut" in r["milestones"]
+        ):
+            yield t, "cut_tree"
         if 117 in r["moves"] and 117 not in prev["moves"]:
             yield t, "bide"
+        if 75 in r["moves"] and 75 not in prev["moves"]:
+            yield t, "razor_leaf"
         if r["battle"] == 2:
             enemy = (r["trainer"], r["enemy_species"])
             labels = {
@@ -305,6 +374,7 @@ def milestones(rows, frames, stride):
                 (34, 34): "brock_onix",
                 (35, 27): "misty_staryu",
                 (35, 152): "misty_starmie",
+                (42, 150): "ship_rival_pidgeotto",
                 (36, 6): "surge_voltorb",
                 (36, 84): "surge_pikachu",
                 (36, 85): "surge_raichu",
@@ -365,8 +435,13 @@ def render(args):
         "bridge_rocket": "Bridge Rocket",
         "cell_separator": "Cell Separator",
         "ss_ticket": "S.S. Ticket",
+        "rocket_thief": "Cerulean Rocket",
+        "ship_rival_pidgeotto": "S.S. Anne rival",
+        "helped_captain": "S.S. Anne captain",
         "hm01": "HM01",
         "learned_cut": "Learned Cut",
+        "cut_tree": "Cut in Vermilion",
+        "second_switch": "Both switches",
         "surge_raichu": "Lt. Surge · Raichu",
         "badge_3": "Thunder Badge",
     }
