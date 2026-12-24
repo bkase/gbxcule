@@ -1,4 +1,4 @@
-"""OBS_V1, HAUNTED_NET_V1 and the portable haunted_ckpt.v1 wire format.
+"""OBS_V1 / OBS_V2c, HAUNTED_NET_V1 and the haunted_ckpt.v1 wire format.
 
 All inference values are integers. An activation q represents 8*q/127, including
 the recurrent and residual streams. A projection accumulates a full signed dot
@@ -21,6 +21,31 @@ from numpy.typing import ArrayLike, NDArray
 
 FORMAT = "haunted_ckpt.v1"
 OBS_SIZE = 138
+# OBS_V2c replaces only V1's duplicate samples, retaining all vector offsets.
+HUD_V2C = (
+    (0, 2),
+    (0, 3),
+    (0, 4),
+    (0, 5),
+    (11, 5),
+    (13, 5),
+    (14, 5),
+    (15, 5),
+    (16, 5),
+    (14, 6),
+    (16, 6),
+    (14, 9),
+    (14, 15),
+    (16, 9),
+    (16, 15),
+    (14, 10),
+    (16, 10),
+    (14, 1),
+    (14, 2),
+    (16, 1),
+)
+GRID = tuple((r, c) for r in range(1, 18, 2) for c in range(0, 20, 2))
+HUD_V1 = GRID[60:80]
 ACT_RANGE = 8
 QMAX = 127
 MT4_DECAY_RAWS = (128, 192, 224, 240)
@@ -36,6 +61,8 @@ def extract_obs(
     io_regs: BytesLike,
     prev_action: int = 0,
     sabotage_flag: int = 0,
+    *,
+    compact: bool = False,
 ) -> NDArray[np.uint8]:
     """Read only the hardware windows starting at $8000, $FE00 and $FF00."""
     if len(vram) < 8192 or len(oam) < 160 or len(io_regs) < 76:
@@ -51,14 +78,13 @@ def extract_obs(
     win = 0x1C00 if lcdc & 64 else 0x1800
     obs = np.zeros(OBS_SIZE, dtype=np.uint8)
     i = 0
-    for row in (*range(1, 18, 2), 13, 15):
-        for col in range(0, 20, 2):
-            if lcdc & 32 and row >= wy and col >= wx:
-                addr = win + 32 * (row - wy) + (col - wx)
-            else:
-                addr = bg + 32 * ((row + sy) & 31) + ((col + sx) & 31)
-            obs[i] = vram[addr]
-            i += 1
+    for row, col in GRID + (HUD_V2C if compact else HUD_V1):
+        if lcdc & 32 and row >= wy and col >= wx:
+            addr = win + 32 * (row - wy) + (col - wx)
+        else:
+            addr = bg + 32 * ((row + sy) & 31) + ((col + sx) & 31)
+        obs[i] = vram[addr]
+        i += 1
     for j in range(0, 160, 4):
         y, x, tile = int(oam[j]), int(oam[j + 1]), int(oam[j + 2])
         if 8 <= y < 152 and 8 <= x < 168:
@@ -76,9 +102,12 @@ class HauntedConfig:
     d_ff: int = 128
     n_experts: int = 8
     n_blocks: int = 1
+    compact: bool = False
 
     def __post_init__(self) -> None:
-        if any(type(v) is not int for v in asdict(self).values()):
+        if type(self.compact) is not bool:
+            raise ValueError("compact must be a boolean")
+        if any(type(v) is not int for k, v in asdict(self).items() if k != "compact"):
             raise ValueError("dimensions must be integers")
         if not 4 <= self.d_model <= 128 or self.d_model % 4:
             raise ValueError("d_model must be a multiple of four in [4,128]")
@@ -135,7 +164,10 @@ def save_checkpoint(path: str | Path, cfg: HauntedConfig, tensors: Tensors) -> N
             dtype=x.dtype.name,
             sha256=hashlib.sha256(data).hexdigest(),
         )
-    manifest = dict(format=FORMAT, config=asdict(cfg), tensors=entries)
+    config = asdict(cfg)
+    if not cfg.compact:  # Keep the original V1 wire representation.
+        config.pop("compact")
+    manifest = dict(format=FORMAT, config=config, tensors=entries)
     (root / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )

@@ -35,6 +35,8 @@ def test_rom_size_map_basic() -> None:
 def test_ram_size_map_basic() -> None:
     assert ram_size_from_code(0x00) == 0
     assert ram_size_from_code(0x02) == 8 * 1024
+    assert ram_size_from_code(0x04) == 128 * 1024
+    assert ram_size_from_code(0x05) == 64 * 1024
 
 
 def test_parse_rom_only_header() -> None:

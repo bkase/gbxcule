@@ -1,6 +1,6 @@
 """Type stubs for pyboy - all types as Any for now."""
 
-from typing import Any
+from typing import Any, BinaryIO
 
 __version__: str
 
@@ -11,7 +11,7 @@ class PyBoy:
 
     def __init__(
         self,
-        rom_path: str,
+        rom_path: str | BinaryIO,
         *,
         window: str = ...,
         sound_emulated: bool = ...,
@@ -19,7 +19,8 @@ class PyBoy:
         **kwargs: Any,
     ) -> None: ...
     def set_emulation_speed(self, speed: int) -> None: ...
-    def tick(self, *, render: bool = ...) -> bool: ...
+    def tick(self, count: int = ..., render: bool = ..., sound: bool = ...) -> bool: ...
+    def button(self, input: str, delay: int = ...) -> None: ...
     def button_press(self, button: str) -> None: ...
     def button_release(self, button: str) -> None: ...
     def stop(self, *, save: bool = ...) -> None: ...

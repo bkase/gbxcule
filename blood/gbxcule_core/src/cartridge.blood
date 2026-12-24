@@ -65,6 +65,13 @@ pub fn Cartridge.new(move rom: Vec<u8>) -> Cartridge fails { std.Malformed } {
     let bootrom = Vec.filled(BOOTROM_SIZE, 0u8)
     bootrom[0] = 0xc3
     bootrom[2] = 1
+    // Legacy micro-benchmarks count the single JP above. MBC5 cartridge
+    // code may use the reset vectors or any byte below $0100 immediately.
+    // Start with a DMG stack and unmap the overlay on the last instruction.
+    if spec.kind == .Mbc5 {
+        bootrom.copy_from_slice(0, [0x31u8,0xfe,0xff,0xc3,0xfc,0], 0, 6)
+        bootrom.copy_from_slice(252, [0x3eu8,1,0xe0,0x50], 0, 4)
+    }
     Cartridge { rom: move rom, bootrom: move bootrom, spec }
 }
 

@@ -39,3 +39,18 @@ test "trace inputs and physical cartridge RAM interval" {
     args.push("0:20001")
     assert (try parse(args)) is .Err(_)
 }
+
+test "trace SRAM fill is for cold starts only" {
+    let args = Vec.new<str>()
+    for arg in ["verify-trace","--rom","game.gb","--sram-fill","random"] {
+        args.push(arg.clone())
+    }
+    let o = parse(args)?
+    assert o.fill == "random" && o.state == ""
+    args[4] = "unrecognized"
+    assert (try parse(args)) is .Err(_)
+    args[4] = "ff"
+    args.push("--state")
+    args.push("game.state")
+    assert (try parse(args)) is .Err(_)
+}
