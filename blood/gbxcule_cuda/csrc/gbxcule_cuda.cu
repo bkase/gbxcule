@@ -988,16 +988,34 @@ D void observe(const Hot &s, const B *w, float *out, GbSchedule plan) {
     if (plan.reward) out[32] = norm((w[0] + w[1] * 3) ^ s.a);
 }
 
-__global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *order) {
+template <bool live = false>
+__global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *order, U lanes = 32) {
     U id = blockIdx.x * blockDim.x + threadIdx.x;
+    if constexpr (live) {
+        U lane = id & 31;
+        if (lane >= lanes) return;
+        id = (id >> 5) * lanes + lane;
+    }
     if (id >= v.count) return;
+    if constexpr (live) {
+        if (order) id = order[id];
+        // The live bridge validates a post-boot MBC3 image with no RTC.
+        // Make this visible to the compiler inside the instruction loop.
+        v.kind = 3;
+        v.has_rtc = 0;
+        v.cart_size = 32768;
+    }
     Hot s;
     Planes cold{v.planes + id, v.count};
     cold.hot<false>(s);
+    if constexpr (live) {
+        s.boot = 0;
+        s.rom0 = 0;
+    }
     Bus bus{v, v.ram + size_t(id) * RAM, v.cart_size ? v.cart + size_t(id) * v.cart_size : nullptr,
             v.serial + size_t(id) * SERIAL, cold};
     Line *lines = id == 0 && plan.bg ? v.lines : nullptr;
-    s.action = plan.release ? actions[order[id]] : 0;
+    s.action = plan.release ? actions[live ? id : order[id]] : 0;
     U done = 0;
     if (cold.at(offsetof(State, trap))) done = plan.frames;
     while (done < plan.frames) {
@@ -1063,11 +1081,13 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
         else
             continue;
         if (++done == plan.release) s.action = 0;
+        // Regroup lanes at every emulated frame after divergent branches.
+        if constexpr (live) __syncwarp();
     }
     if (v.has_rtc) rtc_tick(cold, s.cycle_count);
     sync_io(s, bus.ram);
     cold.hot<true>(s);
-    observe(s, bus.ram + WRAM, v.out + id * 33, plan);
+    if constexpr (!live) observe(s, bus.ram + WRAM, v.out + id * 33, plan);
 }
 
 D U color(U bits, U bit) {
@@ -1160,7 +1180,7 @@ D void copy128(B *dst, const B *src, U bytes) {
 // capture, initial broadcast and a complete masked restore, including IO.
 __global__ void reset(Device dst, Device src, U source, const B *mask, const U *order = nullptr) {
     U id = blockIdx.x;
-    if (mask && !mask[order[id]]) return;
+    if (mask && !mask[order ? order[id] : id]) return;
     U t = threadIdx.x;
     if (t < WORDS) {
         U &word = dst.planes[t * dst.count + id];
@@ -1171,14 +1191,14 @@ __global__ void reset(Device dst, Device src, U source, const B *mask, const U *
             atomicAdd(dst.trapped, value - word);
         word = value;
     }
-    if (t < 33) dst.out[33 * id + t] = src.out[33 * source + t];
+    if (dst.out && t < 33) dst.out[33 * id + t] = src.out[33 * source + t];
     copy128(dst.ram + size_t(id) * RAM, src.ram + size_t(source) * RAM, RAM);
     copy128(dst.serial + size_t(id) * SERIAL, src.serial + size_t(source) * SERIAL, SERIAL);
     copy128(dst.packed + size_t(id) * PACKED, src.packed + size_t(source) * PACKED, PACKED);
     if (dst.cart_size)
         copy128(dst.cart + size_t(id) * dst.cart_size, src.cart + size_t(source) * dst.cart_size,
                 dst.cart_size);
-    if (!id && !source) {
+    if (dst.frame && !id && !source) {
         copy128(dst.frame, src.frame, SCREEN);
         copy128(reinterpret_cast<B *>(dst.lines), reinterpret_cast<const B *>(src.lines), sizeof(Line) * 144);
     }
@@ -1415,3 +1435,39 @@ extern "C" int gb_read(Wide h, U id, State *state, B *ram, size_t nm, B *cart, s
     CHECK(cudaMemcpyAsync(packed, v.packed + size_t(id) * np, np, D2H, c->stream));
     return cudaStreamSynchronize(c->stream);
 }
+
+#ifdef GBXCULE_RL
+// Borrow a PyTorch-owned Red (MBC3, no RTC) vector. The live path never
+// uploads actions or reorders state. Optional scheduling indices map work
+// threads to environments, and every input/output remains in logical order.
+struct RlMachine {
+    U count, banks;
+    B *rom, *ram, *cart, *serial;
+    U *planes, *trapped;
+
+    Device view(B *pixels = nullptr) const {
+        return {rom, nullptr, banks, 3, 0, 32768, count, planes, trapped, ram, cart, serial,
+                pixels, nullptr, nullptr, nullptr};
+    }
+};
+
+extern "C" int rl_emulate(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
+                          U frames, U release) {
+    GbSchedule plan{frames, release, 0, 0, 0, 0};
+    // Small batches otherwise leave most of the GB10 idle while divergent
+    // machines wait for the slowest lane. Aim for ~1024 independent warps.
+    U lanes = std::min(32u, (m->count + 1023) / 1024);
+    U blocks = (m->count + 2 * lanes - 1) / (2 * lanes);
+    emulate<true><<<blocks, 64, 0, stream>>>(m->view(), actions, plan, order, lanes);
+    return cudaGetLastError();
+}
+extern "C" int rl_render(cudaStream_t stream, const RlMachine *m, B *pixels) {
+    render<true><<<18 * m->count, 128, 0, stream>>>(m->view(pixels));
+    return cudaGetLastError();
+}
+extern "C" int rl_restore(cudaStream_t stream, const RlMachine *m, const RlMachine *initial,
+                          B *pixels, B *start, const B *mask) {
+    reset<<<m->count, 128, 0, stream>>>(m->view(pixels), initial->view(start), 0, mask);
+    return cudaGetLastError();
+}
+#endif

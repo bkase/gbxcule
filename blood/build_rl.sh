@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Standalone PyTorch bridge. No libtorch, Python headers or changes to the CLI build.
+set -euo pipefail
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
+cd "$(dirname "$0")/gbxcule_cuda/csrc"
+nvcc -std=c++17 -O3 -arch=sm_121 --maxrregcount="${GBXCULE_REGISTERS:-80}" \
+    -DGBXCULE_RL -Xcompiler -fPIC --shared --cudart shared "$@" \
+    gbxcule_cuda.cu gbxcule_rl.cu -o libgbxcule_rl.so

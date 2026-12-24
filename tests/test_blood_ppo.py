@@ -1,0 +1,333 @@
+"""GB10 integration tests. Build with blood/build_rl.sh before running."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+import torch
+
+from gbxcule.core.state_io import load_pyboy_state
+from gbxcule.rl.blood_cuda import (
+    LIBRARY,
+    fused_gae,
+    packed2bpp_to_bf16,
+    ppo_gradient,
+    sample_logprob,
+)
+from gbxcule.rl.blood_parcel_env import (
+    PIXELS,
+    SENSES,
+    BloodPokeredParcelEnv,
+    Rewards,
+)
+from gbxcule.rl.blood_ppo import PPO, BloodPPO
+from gbxcule.rl.packed_pixels import unpack_2bpp_u8
+from gbxcule.rl.pokered_parcel_detectors import (
+    delivered_parcel,
+    get_bag_item_count,
+    has_parcel,
+    is_in_dialogue,
+)
+from gbxcule.rl.ppo import compute_gae, logprob_from_logits, ppo_losses
+
+DIR = Path("states/rl_oak_parcel")
+START = DIR / "start.state"
+pytestmark = pytest.mark.skipif(
+    os.getenv("GBXCULE_SKIP_CUDA") == "1"
+    or not LIBRARY.exists()
+    or not torch.cuda.is_available(),
+    reason="Requires blood/build_rl.sh and CUDA",
+)
+
+
+def buffers(n):
+    return (
+        torch.empty((n, *PIXELS), device="cuda", dtype=torch.uint8),
+        torch.empty((n, SENSES), device="cuda"),
+        torch.empty(n, device="cuda"),
+        torch.empty(n, device="cuda", dtype=torch.bool),
+    )
+
+
+def test_unpack_all_shades():
+    p = torch.arange(8 * 1440, device="cuda").byte().reshape(8, *PIXELS)
+    expected = unpack_2bpp_u8(p).float() / 3
+    assert torch.equal(packed2bpp_to_bf16(p), expected.bfloat16())
+    tiles = expected.view(8, 9, 8, 10, 8).transpose(2, 3).flatten(3)
+    assert torch.equal(packed2bpp_to_bf16(p, patches=True), tiles.bfloat16())
+    mean = torch.nn.functional.avg_pool2d(expected, 4)
+    assert torch.equal(packed2bpp_to_bf16(p, pool=True), mean.bfloat16())
+    with pytest.raises(ValueError):
+        packed2bpp_to_bf16(p.transpose(2, 3))
+
+
+@pytest.mark.parametrize("steps,n", [(1, 1), (128, 131), (64, 4096)])
+def test_gae(steps, n):
+    torch.manual_seed(87)
+    r = torch.randn(steps, n, device="cuda")
+    v = torch.randn_like(r)
+    done = torch.rand_like(v) < 0.075
+    last = torch.randn(n, device="cuda")
+    a, ret = compute_gae(r, v, done, last, gamma=0.999, gae_lambda=0.98)
+    raw, values = fused_gae(r, v, done, last, normalize=False)
+    torch.testing.assert_close(raw, a, atol=1e-5, rtol=0)
+    torch.testing.assert_close(values, ret, atol=1e-5, rtol=0)
+    norm, _ = fused_gae(r, v, done, last)
+    expected = (a - a.mean()) / (a.std(unbiased=False) + 1e-8)
+    torch.testing.assert_close(norm, expected, atol=1e-5, rtol=0)
+
+
+def test_categorical():
+    n = 1 << 18
+    torch.manual_seed(1234)
+    head = torch.linspace(-1, 1, 9, device="cuda").repeat(n, 1) + 16384
+    rng = torch.randint(1, 2**31, (n,), device="cuda", dtype=torch.int32)
+    actions = torch.empty(n, dtype=torch.uint8, device="cuda")
+    lp = torch.empty(n, device="cuda")
+    v = torch.empty_like(lp)
+    sample_logprob(head, rng, actions, lp, v)
+    assert torch.equal(v, head[:, 8])
+    assert actions.max() < 8
+    expected = logprob_from_logits(head[:, :8], actions.int())
+    torch.testing.assert_close(lp, expected, atol=5e-7, rtol=0)
+    counts = torch.bincount(actions.long(), minlength=8)
+    freq = head[0, :8].softmax(0) * n
+    assert ((counts - freq).square() / freq).sum() < 30  # chi-squared, 7 df
+
+
+def test_ppo_gradient_and_metrics():
+    torch.manual_seed(789)
+    n = 1031
+    head = torch.randn(n, 9, device="cuda", requires_grad=True)
+    a = torch.randint(8, (n,), device="cuda", dtype=torch.uint8)
+    adv = torch.randn(n, device="cuda")
+    old = logprob_from_logits(head.detach()[:, :8], a.int()) + torch.randn_like(adv)
+    ret = torch.randn_like(adv)
+    stats = torch.zeros(4, device="cuda")
+    ref = ppo_losses(
+        head[:, :8],
+        a.int(),
+        old,
+        ret,
+        adv,
+        head[:, 8],
+        clip=0.2,
+        value_coef=0.5,
+        entropy_coef=0.01,
+        normalize_adv=False,
+    )
+    ref["loss_total"].backward()
+    grad = ppo_gradient(
+        head, a, old, adv, ret, stats, clip=0.2, value_coef=0.5, entropy_coef=0.01
+    )
+    torch.testing.assert_close(grad, head.grad, atol=1e-7, rtol=1e-5)
+    expected = torch.stack(
+        [ref[k] for k in ("loss_policy", "loss_value", "entropy", "clipfrac")]
+    )
+    torch.testing.assert_close(stats, expected, atol=2e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize("name", ["start", "after_mart", "after_deliver"])
+def test_detectors(name):
+    path = DIR / (name + ".state")
+    env = BloodPokeredParcelEnv("red.gb", path, 3)
+    p, s, _, _ = buffers(3)
+    env.reset(p, s)
+    mem = torch.zeros(1, 65536, dtype=torch.uint8)
+    state = load_pyboy_state(path, expected_cart_ram_size=32768)
+    mem[0, 0xC000:0xE000] = torch.tensor(list(state.wram))
+    events = mem[:, 0xD747:0xD887]
+    assert torch.equal(env.events.cpu(), events.expand(3, -1))
+    expected = [
+        mem[0, 0xD35E] / 255,
+        mem[0, 0xD362] / 255,
+        mem[0, 0xD361] / 255,
+        mem[0, 0xD057] != 0,
+        is_in_dialogue(mem)[0],
+        1.0,
+        0.05,
+        get_bag_item_count(mem)[0] / 20,
+        has_parcel(mem, events)[0],
+        delivered_parcel(mem, events)[0],
+        (mem[0, 0xD74E] >> 1) & 1,
+    ]
+    torch.testing.assert_close(s[:, :11].cpu(), torch.tensor(expected).expand(3, -1))
+
+
+def test_masked_reset_curiosity_and_anti_farming():
+    env = BloodPokeredParcelEnv(
+        "red.gb",
+        START,
+        3,
+        frames=0,
+        release=0,
+        rewards=Rewards(dialogue=1, step=-0.001),
+    )
+    args = buffers(3)
+    p, s, r, d = args
+    env.reset(p, s)
+    start = s.clone()
+    initial = p.clone()
+    a = torch.zeros(3, device="cuda", dtype=torch.uint8)
+    env.step(a, *args)
+    env.episodes[0, 1] = 65535
+    env.snow[0].fill_(1)
+    env.wram[0, 0x131D:0x131F] = torch.tensor([1, 0x46], device="cuda")
+    env.wram[1, 0x174E] = 1
+    env.wram[2, 0x0F94] = 1
+    env.step(a, *args)
+    assert d.tolist() == [False, True, False]
+    assert env.episodes[:, 1].tolist() == [1, 2, 1]
+    assert torch.count_nonzero(env.snow[0]).item() == 1
+    assert torch.equal(s[1], start[1])
+    assert torch.equal(p[1], initial[1])
+    assert torch.equal(env.ram[1], env.start.ram[0])
+    assert torch.equal(env.live.planes[:, 1], env.start.planes[:, 0])
+    assert env.stats[:3].tolist() == [1, 1, 1]
+    assert r.tolist() == pytest.approx([5.059, 9.999, 0.999])
+    assert s[0, 8].item() == 1 and s[2, 4].item() == 1
+    env.wram[2, 0x0F94] = 0
+    env.wram[0, 0x131D] = 0
+    env.step(a, *args)
+    env.wram[2, 0x0F94] = 1
+    env.wram[0, 0x131D] = 1
+    env.step(a, *args)
+    assert r.tolist() == pytest.approx([-0.001] * 3)
+    assert env.stats[:3].tolist() == [1, 1, 1]
+
+
+def test_warp_step_parity():
+    from gbxcule.rl.pokered_packed_parcel_env import PokeredPackedParcelEnv
+
+    n = 8
+    ref = PokeredPackedParcelEnv(
+        "red.gb", state_path=str(START), num_envs=n, max_steps=3, dialogue_bonus=0
+    )
+    env = BloodPokeredParcelEnv("red.gb", START, n, max_steps=3, snow_size=65536)
+    args = buffers(n)
+    p, s, r, d = args
+    try:
+        obs = ref.reset()
+        env.reset(p, s)
+        assert torch.equal(obs["pixels"], p)
+        for t in range(4):
+            actions = (torch.arange(n, device="cuda", dtype=torch.uint8) + t) % 8
+            obs, reward, term, trunc, _ = ref.step(actions.int())
+            env.step(actions, *args)
+            torch.testing.assert_close(reward, r)
+            assert torch.equal(d, term | trunc)
+            if (term | trunc).any():
+                ref.reset_mask(term | trunc)
+            assert torch.equal(ref.backend.memory_torch()[:, 0xC000:0xE000], env.wram)
+            assert torch.equal(obs["events"], env.events)
+            assert torch.equal(obs["pixels"], p)
+            torch.testing.assert_close(obs["senses"][:, :3], (s[:, :3] * 255).round())
+    finally:
+        ref.close()
+
+
+def test_live_scheduling_non_multiple():
+    # The last hardware warp has one machine. Compare every lane with the
+    # first eight replicas, which share the same action history.
+    n = 1025
+    env = BloodPokeredParcelEnv("red.gb", START, n, frames=2, release=1)
+    ref = BloodPokeredParcelEnv("red.gb", START, 8, frames=2, release=1, group=False)
+    large, small = buffers(n), buffers(8)
+    env.reset(*large[:2])
+    ref.reset(*small[:2])
+    lanes = torch.arange(n, device="cuda") % 8
+    for t in range(3):
+        actions = ((lanes + t) % 8).byte()
+        env.step(actions, *large)
+        ref.step(actions[:8], *small)
+        assert torch.equal(env.live.planes, ref.live.planes[:, lanes])
+        assert torch.equal(env.ram, ref.ram[lanes])
+        for actual, expected in zip(large, small, strict=True):
+            assert torch.equal(actual, expected[lanes])
+
+
+def test_one_iteration_matches_eager():
+    with torch.cuda.stream(torch.cuda.Stream()):
+        cfg = PPO(steps=4, minibatch=128, epochs=2)
+        runs = []
+        for graph in (False, True):
+            torch.manual_seed(23)
+            env = BloodPokeredParcelEnv(
+                "red.gb", START, 64, frames=2, release=1, max_steps=3
+            )
+            trainer = BloodPPO(env, cfg)
+            if graph:
+                trainer.capture()
+            torch.manual_seed(151)
+            metrics = trainer.iteration()
+            runs.append((trainer, metrics))
+        (eager, a), (replay, b) = runs
+        for key in ("pixels", "senses", "actions", "dones", "logp", "returns"):
+            assert torch.equal(getattr(eager, key), getattr(replay, key))
+        torch.testing.assert_close(a, b, rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(eager.model.state_dict(), replay.model.state_dict())
+
+
+@torch.no_grad()
+def test_recurrent_minibatch_reproduces_rollout_across_resets():
+    torch.manual_seed(151)
+    n, t = 128, 8
+    env = BloodPokeredParcelEnv("red.gb", START, n, frames=0, release=0, max_steps=3)
+    train = BloodPPO(env, PPO(steps=t, minibatch=n * t, sequence=4))
+    train._rollout()
+    assert train.hidden is not None
+    assert not train.hidden[3].any() and not train.hidden[6].any()
+    # The second chunk starts mid-episode, with a nonzero initial state.
+    for start in (0, 4):
+        chunk = slice(start, start + 4)
+        head, h = train.model(
+            train.pixels[chunk].flatten(0, 1),
+            train.senses[chunk].flatten(0, 1),
+            train.hidden[start],
+            train.dones[chunk],
+        )
+        assert h is not None
+        lp = logprob_from_logits(head[:, :8], train.actions[chunk].flatten().int())
+        # The 128-row and 512-row BF16 linear projections use different
+        # GEMMs. Allow rounding in the head and check the GRU state exactly.
+        torch.testing.assert_close(lp, train.logp[chunk].flatten(), atol=2e-3, rtol=0)
+        torch.testing.assert_close(
+            head[:, 8], train.values[chunk].flatten(), atol=2e-3, rtol=0
+        )
+        assert torch.equal(h, train.hidden[start + 4])
+
+
+@pytest.mark.parametrize("cnn,sequence", [(False, 1), (True, 1), (False, 4)])
+def test_training_eager_and_graph_no_sync(cnn, sequence):
+    torch.manual_seed(7)
+    with torch.cuda.stream(torch.cuda.Stream()):
+        env = BloodPokeredParcelEnv(
+            "red.gb", START, 64, frames=1, release=1, max_steps=3
+        )
+        trainer = BloodPPO(
+            env, PPO(steps=8, minibatch=256, epochs=2, cnn=cnn, sequence=sequence)
+        )
+        before = trainer.model.head.weight.clone()
+        trainer.capture()
+        assert torch.equal(before, trainer.model.head.weight)
+        old_mode = torch.cuda.get_sync_debug_mode()
+        try:
+            torch.cuda.set_sync_debug_mode("error")
+            m = trainer.iteration()
+            m2 = trainer.iteration()
+        finally:
+            torch.cuda.set_sync_debug_mode(old_mode)
+        assert torch.isfinite(m).all() and torch.isfinite(m2).all()
+        assert m[7] == 128 and m2[7] == 192
+        assert not torch.equal(before, trainer.model.head.weight)
+        assert env.live.trapped.item() == 0
+        assert trainer.optimizer.state[trainer.model.head.weight]["step"].item() == 8
+        eager = BloodPPO(env, trainer.cfg)
+        try:
+            torch.cuda.set_sync_debug_mode("error")
+            m = eager.iteration()
+        finally:
+            torch.cuda.set_sync_debug_mode(old_mode)
+        assert torch.isfinite(m).all()

@@ -26,6 +26,8 @@ No cheating: the GPU executes divergent instruction streams across warp lanes vi
 
 For the separate Blood CPU and CUDA backends, the [GB10 benchmarks](blood/README.md#cuda) report emulated frames per second on Tetris and Pokémon Red with preloaded actions, including packed rendering.
 
+The [Oak's Parcel PPO guide](blood/PPO.md) covers live policy training on Blood CUDA, including reward and reset handling, model options, verification and end-to-end throughput.
+
 ## How It Works
 
 The system compiles a Game Boy emulator into a single monolithic [NVIDIA Warp](https://nvidia.github.io/warp/) kernel. Each GPU thread simulates one complete Game Boy. At 16,384 environments, that's 16,384 Game Boys running in parallel on a single GPU.

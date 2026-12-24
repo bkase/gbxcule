@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Train a live, device-resident Blood policy for Oak's Parcel.
+
+Build once with blood/build_rl.sh. For a short run on the shared GB10:
+  flock /tmp/t3-gb10-gpu.lock uv run python tools/rl_train_blood_parcel.py \
+      --num-envs 4096 --steps-per-rollout 8 --profile --debug-sync
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+
+from gbxcule.rl.blood_parcel_env import BloodPokeredParcelEnv, Rewards
+from gbxcule.rl.blood_ppo import PPO, BloodPPO
+from gbxcule.rl.ppo_timing import Timings
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--rom", default="red.gb")
+    p.add_argument("--state", default="states/rl_oak_parcel/start.state")
+    p.add_argument("--seed", type=int, default=1234)
+    p.add_argument("--num-envs", type=int, default=16384)
+    p.add_argument("--iterations", type=int, default=1)
+    p.add_argument("--steps-per-rollout", type=int, default=64)
+    p.add_argument("--minibatch-size", type=int, default=16384)
+    p.add_argument("--ppo-epochs", type=int, default=4)
+    p.add_argument(
+        "--sequence",
+        type=int,
+        default=1,
+        help="1 for feed-forward, >1 for GRU with this BPTT length",
+    )
+    p.add_argument("--cnn", action="store_true", help="Use full-resolution CNN")
+    p.add_argument("--max-steps", type=int, default=2048)
+    p.add_argument("--snow-size", type=int, default=2048)
+    for key in (
+        "lr",
+        "gamma",
+        "gae_lambda",
+        "entropy_coef",
+        "value_coef",
+        "clip",
+        "grad_clip",
+    ):
+        p.add_argument(
+            "--" + key.replace("_", "-"), type=float, default=getattr(PPO, key)
+        )
+    for key in ("snow", "pickup", "delivery", "item", "dialogue", "step"):
+        p.add_argument(
+            "--" + key + "-reward", type=float, default=getattr(Rewards, key)
+        )
+    p.add_argument(
+        "--no-curiosity-reset",
+        action="store_true",
+        help="Keep exploration history when picking up the parcel",
+    )
+    p.add_argument("--no-group", action="store_true")
+    p.add_argument("--no-graphs", action="store_true")
+    p.add_argument("--debug-sync", action="store_true")
+    p.add_argument("--profile", action="store_true")
+    p.add_argument(
+        "--checkpoint", type=Path, help="Save model and optimizer to this path"
+    )
+    p.add_argument("--checkpoint-every", type=int, default=10)
+    p.add_argument(
+        "--resume", type=Path, help="Restore weights and Adam, restart episodes"
+    )
+    args = p.parse_args()
+    if args.iterations <= 0 or args.checkpoint_every < 1:
+        p.error("iterations and checkpoint-every must be positive")
+    return args
+
+
+def run(args) -> None:
+    torch.manual_seed(args.seed)
+    torch.set_float32_matmul_precision("high")
+    cfg = PPO(
+        steps=args.steps_per_rollout,
+        minibatch=args.minibatch_size,
+        epochs=args.ppo_epochs,
+        lr=args.lr,
+        gamma=args.gamma,
+        gae_lambda=args.gae_lambda,
+        entropy_coef=args.entropy_coef,
+        value_coef=args.value_coef,
+        clip=args.clip,
+        grad_clip=args.grad_clip,
+        sequence=args.sequence,
+        cnn=args.cnn,
+    )
+    cfg.validate(args.num_envs)
+    weights = Rewards(
+        snow=args.snow_reward,
+        pickup=args.pickup_reward,
+        delivery=args.delivery_reward,
+        item=args.item_reward,
+        dialogue=args.dialogue_reward,
+        step=args.step_reward,
+        curiosity=not args.no_curiosity_reset,
+    )
+    env = BloodPokeredParcelEnv(
+        args.rom,
+        args.state,
+        args.num_envs,
+        max_steps=args.max_steps,
+        snow_size=args.snow_size,
+        rewards=weights,
+        group=not args.no_group,
+    )
+    train = BloodPPO(env, cfg)
+    steps = 0
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location="cuda", weights_only=True)
+        train.model.load_state_dict(ckpt["model"])
+        train.optimizer.load_state_dict(ckpt["optimizer"])
+        for group in train.optimizer.param_groups:
+            group["lr"] = cfg.lr
+        steps = ckpt["env_steps"]
+    profile = Timings() if args.profile else None
+    if not args.no_graphs:
+        train.capture(profile)
+    torch.cuda.synchronize()
+    settings = {
+        "ppo": asdict(cfg),
+        "rewards": asdict(weights),
+        "seed": args.seed,
+        "num_envs": env.num_envs,
+        "rom": args.rom,
+        "state": args.state,
+        "max_steps": args.max_steps,
+        "snow_size": args.snow_size,
+        "graphs": not args.no_graphs,
+        "group": not args.no_group,
+    }
+    print(json.dumps(settings), flush=True)
+    batch = env.num_envs * cfg.steps
+    for it in range(1, args.iterations + 1):
+        if profile and args.no_graphs:
+            profile.events.clear()
+        start = time.perf_counter()
+        if profile:
+            profile.start.record()
+        previous = torch.cuda.get_sync_debug_mode()
+        if args.debug_sync:
+            torch.cuda.set_sync_debug_mode("error")
+        try:
+            metrics = train.iteration(profile)
+        finally:
+            if args.debug_sync:
+                torch.cuda.set_sync_debug_mode(previous)
+        if profile:
+            profile.end.record()
+        # Single blocking copy per iteration, after all PPO epochs.
+        policy, value, entropy, clipfrac, reward, got, delivered, done, *bits, traps = (
+            metrics.cpu().tolist()
+        )
+        elapsed = time.perf_counter() - start
+        if traps:
+            raise RuntimeError(f"{traps} emulator traps")
+        steps += batch
+        maps = [i for i in range(256) if int(bits[i // 32]) & (1 << (i % 32))]
+        result = {
+            "iteration": it,
+            "env_steps": steps,
+            "ms": round(elapsed * 1e3, 3),
+            "sps": round(batch / elapsed),
+            "fps": round(batch * env.frames / elapsed),
+            "policy_loss": policy,
+            "value_loss": value,
+            "entropy": entropy,
+            "clipfrac": clipfrac,
+            "total_reward": reward,
+            "picked": int(got),
+            "delivered": int(delivered),
+            "episodes": int(done),
+            "maps": maps,
+        }
+        if profile:
+            result["ms_by_stage"] = profile.result()
+        print(json.dumps(result), flush=True)
+        if args.checkpoint and (
+            it % args.checkpoint_every == 0 or it == args.iterations
+        ):
+            dest = args.checkpoint
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(".tmp")
+            torch.save(
+                dict(
+                    model=train.model.state_dict(),
+                    optimizer=train.optimizer.state_dict(),
+                    settings=settings,
+                    env_steps=steps,
+                ),
+                tmp,
+            )
+            tmp.replace(dest)
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    with torch.cuda.stream(torch.cuda.Stream()):
+        run(args)
