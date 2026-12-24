@@ -367,15 +367,17 @@ template <bool live> struct Bus {
         U pc = s.pc;
         s.pc = word(pc + 1);
         if (pc < 0x8000 && (pc & 16383) <= 16381 && (live || pc >= 256 || !s.boot)) {
-            const B *p = rom(s, pc);
             if constexpr (live) {
                 // Only offsets 2 and 3 span words. The bank guard above
                 // guarantees the second aligned load is in bounds.
                 U offset = pc & 3;
-                const U *words = reinterpret_cast<const U *>(p - offset);
+                // Form the aligned bank offset in 32 bits before adding the ROM base.
+                U addr = (pc < 0x4000 ? 0u : s.rom1) + (pc & 0x3ffcu);
+                const U *words = reinterpret_cast<const U *>(v.rom + addr);
                 U first = __ldg(words), second = offset >= 2 ? __ldg(words + 1) : 0;
-                return __funnelshift_r(first, second, offset * 8) & 0xffffff;
+                return __funnelshift_rc(first, second, offset * 8) & 0xffffff;
             }
+            const B *p = rom(s, pc);
             return __ldg(p) | (__ldg(p + 1) << 8) | (__ldg(p + 2) << 16);
         }
         if constexpr (live) s.trial_sp = 0;
@@ -618,6 +620,13 @@ D U get(const Hot &s, U reg) {
     U src = reg < 4 ? s.bcde : s.hl | (s.a << 16);
     return lo(src >> (((reg ^ 1) & 3) * 8));
 }
+D U live_operand(const Hot &s, U reg) {
+    // For LD and ALU sources, select one byte from C B E D | L H A 0.
+    // A is a byte, so selector 7 supplies three zero extension bytes.
+    // The low selector flips the pair order. Code 6 reads memory instead.
+    U high = __byte_perm(s.hl, s.a, 0x5410);
+    return __byte_perm(s.bcde, high, 0x7771 ^ reg);
+}
 D void put(Hot &s, U reg, U v) {
     U shift = ((reg ^ 1) & 3) * 8;
     U mask = ~(255u << shift);
@@ -631,7 +640,9 @@ D void alu(Hot &s, U op, U v) {
     U carry = (op & 5) == 1 ? (s.f & C) >> 4 : 0;
     bool subtract = op >= 2;
     U sum = subtract ? a - v - carry : a + v + carry;
-    U logical = op == 4 ? a & v : op == 5 ? a ^ v : a | v;
+    // OR is the union of the XOR and AND bits. Mask off one term for
+    // AND and XOR so the logical operations share a straight-line path.
+    U logical = (op == 4 ? 0u : (a ^ v)) | (op == 5 ? 0u : (a & v));
     U flags = (subtract ? N : 0) | (((a ^ v ^ sum) & 16) << 1) | ((sum & 256) >> 4);
     bool math = op < 4 || op == 7;
     U result = math ? lo(sum) : logical;
@@ -983,7 +994,7 @@ template <bool live> D U execute(Hot &s, const Bus<live> &bus, U op, U imm, Stor
             s.halted = 1;
             return 4;
         }
-        U v = z == 6 ? read(hl(s)) : get(s, z);
+        U v = z == 6 ? read(hl(s)) : (live ? live_operand(s, z) : get(s, z));
         if (op >= 128)
             alu(s, y, v);
         else if (y == 6)

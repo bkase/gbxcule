@@ -275,6 +275,49 @@ def test_live_vblank_rejoin_with_halted_and_trapped_lanes():
         assert torch.equal(env.ram, reference.ram[lanes])
 
 
+def test_live_register_sources_and_logical_flags():
+    # Each PC starts four cycles before the frame boundary. Run just one
+    # instruction per lane at consecutive byte offsets in a switched bank.
+    a = 0x96
+    sources = (0x01, 0x10, 0xFF, 0x0F, 0xC0, 0x2B, 0x69, a)
+    code = bytearray()
+    expected = []
+    for op in (0x78, 0xA0, 0xA8, 0xB0):  # LD A,r / AND / XOR / OR
+        for reg, v in enumerate(sources):
+            code.append(op + reg)
+            result = {0x78: v, 0xA0: a & v, 0xA8: a ^ v, 0xB0: a | v}[op]
+            flags = (0x80 if not result else 0) | (0x20 if op == 0xA0 else 0)
+            expected.append((result, 0x50 if op == 0x78 else flags))
+    n = len(code)
+    env = BloodPokeredParcelEnv("red.gb", START, n, frames=1, release=1)
+    state = _State(
+        a=a,
+        f=0x50,
+        b=sources[0],
+        c=sources[1],
+        d=sources[2],
+        e=sources[3],
+        h=sources[4],
+        l=sources[5],
+        frame_cycle=70224 - 4,
+        lcdc=0x91,
+        next_dot=80,
+        lo=2,
+        rom1=0x8000,
+    )
+    env.start.planes[:, 0].copy_(torch.frombuffer(bytearray(state), dtype=torch.int32))
+    env.rom[0x8000 : 0x8000 + n] = torch.frombuffer(code, dtype=torch.uint8)
+    env.reset(*buffers(n)[:2])
+    planes = env.live.planes
+    planes[_State.pc.offset // 4] = 0x4000 + torch.arange(n, device="cuda")
+    env.wram[:, 0x2B] = sources[6]
+    env._emulate(torch.zeros(n, dtype=torch.uint8, device="cuda"))
+    assert not env.live.trapped.item()
+    assert (planes[_State.instr_count.offset // 4] == 1).all()
+    af = planes[[_State.a.offset // 4, _State.f.offset // 4]].T
+    assert torch.equal(af.cpu(), torch.tensor(expected, dtype=torch.int32))
+
+
 def test_live_guarded_loop_boundaries():
     # Scanline capture must execute the guest loop for every line. Use
     # that path as a reference for the live backward-branch shortcut.

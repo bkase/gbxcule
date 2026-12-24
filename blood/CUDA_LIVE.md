@@ -2,7 +2,7 @@
 
 [The benchmark](../tools/bench_blood_live.py) uses the same live machines, action timing and GPU scheduler as [Blood PPO](PPO.md). Each decision holds one action for eight frames and releases it for sixteen. The live cases time the scheduling kernel, stable sort and emulator with CUDA events. The PPO case measures active wall time for a complete first iteration including policy, rendering, rewards, resets, bootstrap, GAE, four epochs of updates and the final metrics copy.
 
-The final interpreter ran **134,008 decisions/s** through full PPO and **88,724 decisions/s** on the diverged 32K replay. That is 21.40% and 23.60% above the published Swarm 3 results. The [ablation](#stacked-interpreter-results) also includes a local rerun of that baseline.
+The live interpreter reached **137,290 decisions/s** in full PPO (3.295 million emulated frames/s) and **90,838 decisions/s** on the diverged 32K replay. The [PTX experiments](#ptx-experiments) compare the current CUDA C++ implementation with the [previous interpreter](#stacked-interpreter-results) and two assembly versions.
 
 ## Run
 
@@ -25,10 +25,10 @@ bench_blood_live ppo
 
 The four-step check takes about two GPU seconds at 32,768 environments. The full cases require several turns on a shared GPU. Each process synchronizes and releases its inherited lock between groups of four decisions, then resumes the same machines. Use `--segment-steps` from 1 to 4 to shorten each turn. Reported rates exclude setup and lock waits. The PPO command invokes [the trainer](../tools/rl_train_blood_parcel.py) with `--num-envs 32768 --steps-per-rollout 16 --iterations 1 --profile --profile-segment-steps 4`. Only the rollout graph is split. Regular training still captures one rollout graph and runs without synchronization between decisions.
 
-To compare every diverged decision, build a second shared library from the reference version outside the lock. The following needs only the emulator translation unit. The Swarm 3 source is identical in `326bef8` and its local cherry-pick `a9d825f`.
+To compare every diverged decision, build a second shared library from the reference version outside the lock. The following needs only the emulator translation unit. The previous interpreter has identical source in `42477e1` and `d86999d`.
 
 ```sh
-git show a9d825f:blood/gbxcule_cuda/csrc/gbxcule_cuda.cu > target/blood_reference.cu
+git show 42477e1:blood/gbxcule_cuda/csrc/gbxcule_cuda.cu > target/blood_reference.cu
 nvcc -std=c++17 -O3 -arch=sm_121 --maxrregcount=80 -DGBXCULE_RL \
     -Xcompiler -fPIC --shared --cudart shared -Iblood/gbxcule_cuda/csrc \
     target/blood_reference.cu -o target/blood_reference.so
@@ -44,6 +44,68 @@ The reference advances in logical order. The candidate runs with the production 
 - **Full PPO** starts from the parcel save and samples the pooled policy. At 32,768 lanes, all machines remained in the lab for the first 16 decisions. The diverged case measures the cost of the broader mix separately. It is a controlled sample of live gameplay and does not estimate the frequency of each map under a particular training policy.
 
 The 32,768-lane snapshot contained 7,730 lab, 3,595 Pallet, 12,405 Route 1, 4,307 Viridian, 4,728 Mart and three other lanes. There were 7,281 in battle and 8,219 with a nonzero text ID or input lock. No lane was halted at the sampled boundary. In a separate CPU screening decision, 27,763 lanes executed HALT and all took VBlank. The snapshot used for these measurements was prepared on the CPU with the pre-change interpreter. GPU preparation reproduced every state plane, RAM, cartridge RAM and serial byte for a 256-lane sample.
+
+## PTX experiments
+
+Three changes first tested in hand-edited PTX raised full PPO throughput by 2.31%. Expressing them in CUDA C++ with `__byte_perm` and `__funnelshift_rc` yielded a **2.16%** gain and cut iteration time from 3,901.5 to 3,818.8 ms. Targeted inline PTX had the highest PPO median, 0.21% ahead of the CUDA C++ version. Both assembly medians fell within the CUDA C++ range (136,999–137,783 SPS). We kept the intrinsics and the existing launch path, scheduling and ABI.
+
+The first table reports median SPS from three 16-decision runs per build and workload. The baseline uses `42477e1`, identical to `d86999d` for the measured code. We varied run order, used the same seed and snapshot, and synchronized between short segments on the shared GB10. The PPO rollout used two decisions per graph and four update epochs. We reran one pilot after fixing a timer that had counted GPU execution as lock wait. All valid timings count toward the medians.
+
+| Build | Fresh 16K | Fresh 32K | Diverged 16K | Diverged 32K | PPO 32K × 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline `d86999d` | 89,953 | 144,717 | 58,553 | 88,583 | 134,381 |
+| Hand-edited PTX | 92,305 | 148,326 | 60,223 | 90,825 | 137,490 |
+| Targeted inline PTX | 92,377 | 148,175 | 60,232 | 91,005 | 137,580 |
+| CUDA C++ with intrinsics | 91,997 | 147,850 | 60,083 | 90,838 | 137,290 |
+| CUDA C++ gain | +2.27% | +2.16% | +2.61% | +2.55% | +2.16% |
+
+### Instruction changes
+
+- ROM fetch now adds `pc & 0x3ffc` to the bank offset in 32 bits before adding the ROM pointer. Three `IADD.64` became one `IADD3` and one `IADD.64`. The second word load stays predicated. The funnel shift changed from `SHF.R.W.U32` to `SHF.R.U32`, with counts limited to 0, 8, 16 or 24. Bank ends still use the bytewise fallback.
+- For LD and ALU register sources, two `PRMT` instructions and a selector XOR replace nine PTX operations and remove a SASS branch. The first permutation packs L, H, A and a zero byte. The second selects a zero-extended byte from both words. Code 6 still reads memory.
+- The hand edit replaced branches for AND, XOR and OR with `selp`. The CUDA C++ version uses the identity `((a & v) | (a ^ v)) == (a | v)`. It zeroes one term for AND or XOR and keeps both for OR.
+
+Static counts for `emulate<true>` come from `cuobjdump --dump-sass` on `sm_121` with CUDA 13.0.88. All four builds used 80 registers, a zero-byte stack frame and zero spill stores and loads.
+
+| Build | Total | ISETP | BRA | BRX | LOP3 | SHF | PRMT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline `d86999d` | 3,912 | 526 | 398 | 1 | 608 | 237 | 11 |
+| Hand-edited PTX | 3,904 | 525 | 395 | 1 | 605 | 236 | 13 |
+| Targeted inline PTX | 3,896 | 524 | 393 | 1 | 605 | 236 | 13 |
+| CUDA C++ with intrinsics | 3,896 | 522 | 393 | 1 | 605 | 236 | 13 |
+
+### PTX and cache controls
+
+We emitted PTX 9.0 with the [RL build](build_rl.sh) flags and `-ptx`, extracted the live entry and ran `ptxas -O3 -arch=sm_121 --maxrregcount=80`. A temporary Driver API bridge used `cuModuleLoadData` and `cuLaunchKernel` with the original stream, grid and arguments. The unedited PTX produced the same 62,592 instruction bytes as nvcc. Toggling `--fmad` and `--allow-expensive-optimizations` also left those bytes unchanged.
+
+Controls used the same 16 decisions. A dagger (†) marks the median of three runs. Other cells are single runs, so small differences can reflect clock variation.
+
+| Build | Fresh 16K | Fresh 32K | Diverged 16K | Diverged 32K | PPO 32K × 16 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unedited PTX through Driver API | 89,449 | 144,268 | 58,495 | 88,474 | 134,270 |
+| Eight-way `brx.idx` | 89,497 | 144,069 | 58,214 | 87,738 | 134,448† |
+| Inline PTX for ALU, bitfields and fetch | 88,947 | 143,518 | 57,920 | 87,805 | 133,625† |
+| ROM evict last + 256 B, streams evict first, RAM `.ca` | 69,834 | 104,580 | 51,848 | 74,126 | 97,980 |
+| ROM evict last, streams evict first, RAM `.ca` | 69,792 | 105,352 | 49,771 | 74,209 | 97,854 |
+| ROM evict last, streams evict first, RAM `.cg` | 66,425 | 101,860 | 48,842 | 72,175 | 95,085 |
+| ROM evict last, streams evict first, default RAM | 88,505 | 142,157 | 57,981 | 88,256 | 133,452 |
+| ROM evict last only | 90,083† | 145,022 | 58,598 | 88,816† | 134,565† |
+| `-dlcm=ca` | 66,233 | 105,533 | 50,702 | 76,440 | 88,582 |
+| `-dscm=wb` | 89,683 | 144,209 | 58,491 | 87,862 | 133,671 |
+| `-dlcm=ca -dscm=wb` | 66,448 | 105,545 | 50,738 | 76,467 | 99,710 |
+| `-dlcm=cg` | 62,215 | 100,067 | 46,672 | 71,824 | 94,670 |
+| `-dscm=cs` | 88,826 | 139,646 | 58,029 | 87,465 | 130,587 |
+| `-dscm=wt` | 89,762 | 144,542 | 57,439† | 88,600 | 134,652† |
+| 1 MiB persisting ROM window | 89,598 | 144,468 | 58,459 | 88,601† | 134,732† |
+
+- For opcodes below `0x40`, dispatching on the low three bits with `brx.idx` reduced `BRA` from 398 to 392. It introduced an indexed constant load and a second `BRX`. PPO was within 0.1% of baseline.
+- Broad inline PTX used `add.cc` and `addc` for carry, `lop3` for half carry, `bfe` and `bfi` for packed fields, `prmt` for register reads and `shf.r.clamp` for fetch. The original half-carry XOR already compiled to one `LOP3.LUT`. The rewrite raised `PRMT` from 11 to 68 and the instruction count to 3,928.
+- ROM `.L1::evict_last.L2::256B` produced ten `LDG.E.EL.LTC256B` loads. Streaming hints used `.L1::evict_first` on actions, serial writes and packed pixels. Removing the prefetch alone barely changed PPO. Changing eight RAM loads to `.ca` or `.cg` produced `LDG.E.U8.STRONG.SM` or `.STRONG.GPU`. With the same ROM and streaming hints, reverting just the RAM cache operators restored PPO to 133,452 SPS.
+- The global `-dlcm` flags affected all 155 non-ROM loads. Store flags `wb`, `wt` and `cs` selected `.STRONG.SM`, `.STRONG.SYS` and `.EF` on all 190 stores. The driver accepted a 1 MiB persisting ROM window with hit ratio 1 and rounded the L2 reservation to 1.5 MiB. Its PPO median was 0.26% above baseline, smaller than the 0.83% spread across baseline runs.
+
+### PTX validation
+
+The standalone, targeted inline and CUDA C++ live kernels each matched the previous interpreter on all 524,288 diverged lane-decisions and passed all 27 [PPO tests](../tests/test_blood_ppo.py). The ABI v7 CPU and CUDA traces matched on all 27 cases over ten steps and the full 64 KiB address space. The CLI exercises the generic emulator. The standalone PTX replaced only the live entry, so its CLI control used the unchanged reference build.
 
 ## Stacked interpreter results
 
