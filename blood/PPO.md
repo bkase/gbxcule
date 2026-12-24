@@ -169,6 +169,8 @@ These are the mean times for the emulator portion of **one** policy decision acr
 | 16,384 | 344.451 | 1,141,574 |
 | 32,768 | 402.215 | 1,955,255 |
 
+The [live emulation benchmark](CUDA_LIVE.md) measures the first 16 decisions and a separate sample after 112 random decisions across the lab, Pallet, Route 1, Viridian and the Mart. It includes a matched before/after profile of a full 32,768 × 16 PPO iteration. The historical table above used a different workload.
+
 ### Longer rollouts
 
 For GPU sharing, the benchmark harness split longer rollouts into 16-decision graph segments. It synchronized and released the lock between segments, excluding lock waits from elapsed time. GAE and all four PPO epochs ran once per complete rollout. The regular trainer captures the entire rollout in one graph. The second 64-step iteration continued from the states and policy produced by the first.

@@ -22,6 +22,8 @@ def _lib() -> ct.CDLL:
     types = {"p": ct.c_void_p, "u": ct.c_uint, "f": ct.c_float}
     for name, signature in {
         "emulate": "pppuu",
+        "emulate_grouped": "pppuup",
+        "work_keys": "upppp",
         "render": "pp",
         "frame": "ppppuu",
         "restore": "ppppp",
