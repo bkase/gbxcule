@@ -14,6 +14,11 @@ from gbxcule.core.state_io import load_pyboy_state
 from gbxcule.rl.blood_kanto_env import FEATURES, ROM_SHA, START_SHA, STORY
 from gbxcule.rl.blood_parcel_eval import START
 
+if __package__:
+    from .distill_blood_kanto import lineage
+else:
+    from distill_blood_kanto import lineage
+
 METRICS = (
     "stage",
     "badges",
@@ -62,6 +67,15 @@ def check_snapshots(bank, ids, initial: bytes):
     assert np.array_equal(np.unpackbits(badges[:, None], axis=1).sum(1), s[:, 50])
     assert np.array_equal(ram[:, 0x118C], s[:, 157])
     assert np.array_equal(ram[:, 0x15A2], s[:, 141])
+    assert np.array_equal(np.minimum(6, ram[:, 0x1163]), s[:, 52])
+    occupied_party = np.arange(6) < s[:, 52, None]
+    offsets = np.arange(6) * 44
+    levels = np.minimum(100, ram[:, 0x118C + offsets])
+    assert np.array_equal((occupied_party * levels).sum(1), s[:, 53])
+    moves = ram[:, 0x1173 + offsets[:, None] + np.arange(4)]
+    for i, move in enumerate((15, 57, 70, 148)):
+        knows = (occupied_party & (moves == move).any(2)).any(1)
+        assert np.array_equal(knows, s[:, 109 + i])
     assert np.array_equal(history[:, 88], s[:, 85])
     seen = np.unpackbits(history[:, :80].view(np.uint8), axis=1, bitorder="little")
     assert np.array_equal(seen.sum(1), s[:, 51])
@@ -122,6 +136,21 @@ def frontier_branch(bank, active, parent, trainer_counts, root_maps, segments):
     assert len(path) == s[85] + 1 and path[-1] == w[0x135E]
     count = min(w[0x131D], 20)
     items = [w[0x131E + 2 * i] for i in range(count) if w[0x131F + 2 * i]]
+    party = []
+    for i in range(min(6, w[0x1163])):
+        offset = i * 44
+        member = w[0x116B + offset : 0x116B + offset + 44]
+        party.append(
+            dict(
+                species=member[0],
+                listed_species=w[0x1164 + i],
+                level=member[33],
+                hp=int.from_bytes(member[1:3], "big"),
+                max_hp=int.from_bytes(member[34:36], "big"),
+                moves=list(member[8:12]),
+                pp=[value & 63 for value in member[29:33]],
+            )
+        )
     return dict(
         node=node,
         bootstrap=cursor,
@@ -134,6 +163,7 @@ def frontier_branch(bank, active, parent, trainer_counts, root_maps, segments):
         trainer_victories=int(trainer_counts[node]),
         milestones=[k for j, k in enumerate(STORY) if s[113 + j]],
         bag=items,
+        party=party,
         badge_mask=w[0x1356],
         species=w[0x116B],
         hp=int.from_bytes(w[0x116C:0x116E], "big"),
@@ -142,6 +172,63 @@ def frontier_branch(bank, active, parent, trainer_counts, root_maps, segments):
         pp=list(w[0x1188:0x118C]),
         wram_sha256=hashlib.sha256(w).hexdigest(),
     )
+
+
+def branch_timeline(obs):
+    """Check badge changes against the preceding trainer fight on this branch.
+
+    Read the full path, including intermediate decisions between endpoints.
+    A trainer may send out multiple opponents of the same species and level.
+    Keep each knockout separately and use the victory counter, not reward.
+    """
+    assert np.array_equal(obs[:, 85], np.arange(len(obs)))
+    masks = obs[:, 49].astype(int)
+    assert (masks[1:] & masks[:-1] == masks[:-1]).all()
+    wins = np.flatnonzero((np.diff(obs[:, 81]) > 0) & (obs[:-1, 56] == 2)) + 1
+    kos = np.flatnonzero(np.diff(obs[:, 86]) > 0) + 1
+    badges = []
+    previous = 0
+    for award in np.flatnonzero(np.diff(masks)) + 1:
+        assert (int(masks[award]) ^ int(masks[award - 1])).bit_count() == 1
+        candidates = wins[(wins <= award) & (wins > previous)]
+        assert candidates.size
+        won = int(candidates[-1])
+        start = won - 1
+        while start and obs[start - 1, 56] == 2:
+            start -= 1
+        assert obs[won, 56] == 0 and obs[won, 0] == obs[award, 0]
+        defeated = []
+        for step in kos[(kos >= start) & (kos < won)]:
+            assert obs[step - 1, 57] > 0 and obs[step, 57] == 0
+            defeated.append(
+                dict(
+                    step=int(step),
+                    species=int(obs[step, 143]),
+                    level=int(obs[step, 59]),
+                )
+            )
+        assert defeated
+        badges.append(
+            dict(
+                step=int(award),
+                mask=int(masks[award]),
+                map=round(float(obs[award, 0]) * 255),
+                trainer=int(obs[won - 1, 150]),
+                victory=won,
+                knockouts=defeated,
+            )
+        )
+        previous = award
+    milestones = {
+        name: int(np.argmax(obs[:, 113 + i]))
+        for i, name in enumerate(STORY)
+        if obs[-1, 113 + i]
+    }
+    party_changes = [
+        dict(step=int(i), count=int(obs[i, 52]), map=round(float(obs[i, 0]) * 255))
+        for i in np.flatnonzero(np.diff(obs[:, 52])) + 1
+    ]
+    return dict(badges=badges, milestones=milestones, party_changes=party_changes)
 
 
 def audit(path: Path):
@@ -207,6 +294,15 @@ def audit(path: Path):
     log = [json.loads(row) for row in (path / "train.jsonl").read_text().splitlines()]
     log = {row["gen"]: row for row in log if row["gen"] < total}
     assert set(log) == set(range(total))
+    representative = frontier_branch(
+        ckpt["bank"], active, parent, trainer_counts, root_maps, segments
+    )
+    node = representative["node"]
+    assert isinstance(node, int)
+    chain, _, nodes = lineage(path, node)
+    assert len(nodes) == representative["ancestors"]
+    assert len(chain) - 1 == representative["steps"]
+    timeline = branch_timeline(chain.numpy())
     print("Verified", len(parent) - 1, "nodes and", valid.sum(), "occupied slots")
     return dict(
         root_sha256=START_SHA,
@@ -234,9 +330,7 @@ def audit(path: Path):
         ),
         milestones=milestones,
         peaks=peaks,
-        representative=frontier_branch(
-            ckpt["bank"], active, parent, trainer_counts, root_maps, segments
-        ),
+        representative=dict(**representative, timeline=timeline),
         parents=parent.tolist(),
     )
 

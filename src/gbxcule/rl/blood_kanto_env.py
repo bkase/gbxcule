@@ -137,17 +137,29 @@ class KantoEnv:
     """
 
     def __init__(
-        self, n: int, *, max_steps: int = 100000, snow_size: int = 8192, rom="red.gb"
+        self,
+        n: int,
+        *,
+        max_steps: int | None = None,
+        snow_size: int = 8192,
+        rom="red.gb",
     ):
         for file, sha in ((START, START_SHA), (rom, ROM_SHA)):
             if hashlib.sha256(Path(file).read_bytes()).hexdigest() != sha:
                 raise ValueError(f"Unexpected Kanto input {file}")
         if snow_size < 2:
             raise ValueError("At least two novelty slots required")
+        # The base supplies the emulator. Its episode logic is not used.
+        # In the Kanto kernel, zero means play through the Hall of Fame.
         self.base = BloodPokeredParcelEnv(
-            rom, START, n, max_steps=max_steps, snow_size=snow_size, group=n > 1024
+            rom,
+            START,
+            n,
+            max_steps=100_000 if max_steps is None else max_steps,
+            snow_size=snow_size,
+            group=n > 1024,
         )
-        self.n, self.slots, self.limit = n, snow_size, max_steps
+        self.n, self.slots, self.limit = n, snow_size, max_steps or 0
         self.live, self.wram, self.events = (
             self.base.live,
             self.base.wram,

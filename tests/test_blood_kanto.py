@@ -99,6 +99,22 @@ def test_all_flag_polarities(env):
     assert not env.senses[:, 51].any().item()
 
 
+def test_continuing_and_time_limited_rollouts(env):
+    # Set only the detector fixture's decision counter. No machine is stepped.
+    env.history[:, 88] = torch.tensor([49_999, 99_999, 100_000], device="cuda")
+    sense(env)
+    assert not env.done.any().item()
+    assert env.senses[:, 11].tolist() == [0.5, 1.0, 1.0]
+    env.wram[:, 0x15A2] = 1
+    sense(env)
+    assert env.done.all().item()
+    limited = KantoEnv(1, max_steps=2)
+    sense(limited)
+    assert not limited.done.item() and limited.senses[0, 11].item() == 0.5
+    sense(limited)
+    assert limited.done.item() and limited.senses[0, 11].item() == 1
+
+
 def test_hm_items_party_and_menu(env):
     w = env.wram
     w[:, 0x131D] = 3

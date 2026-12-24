@@ -551,3 +551,92 @@ def test_flute_progress_uses_adjacent_live_sprites_and_occupied_bag_slots():
     w[7:, 0x1057] = 1
     w[7:, 0xFE5] = 0x84
     assert flute_progress(w)[-3:].tolist() == [78, 78, 0]
+
+
+def test_branch_timeline_uses_knockouts_and_an_unhashed_trainer_win():
+    import numpy as np
+
+    from tools.audit_blood_kanto import branch_timeline
+
+    s = np.zeros((11, SENSES), np.float32)
+    s[:, 85] = np.arange(len(s))
+    s[:, 0] = 157 / 255
+    s[1:7, 56] = 2
+    s[1:7, 150] = 38
+    s[1:7, 143] = 55
+    s[1:7, 59] = 37
+    s[1:7, 57] = [82, 0, 0, 82, 0, 0]
+    s[2:, 86] = 1
+    s[5:, 86] = 2
+    s[7:, 81] = 1
+    s[9:, 49] = 16
+    s[3:, 116] = 1
+    record = branch_timeline(s)
+    assert record["milestones"] == {"flute": 3}
+    assert record["badges"] == [
+        dict(
+            step=9,
+            mask=16,
+            map=157,
+            trainer=38,
+            victory=7,
+            knockouts=[
+                dict(step=2, species=55, level=37),
+                dict(step=5, species=55, level=37),
+            ],
+        )
+    ]
+    s[1:7, 56] = 1
+    with pytest.raises(AssertionError):
+        branch_timeline(s)
+    s[1:7, 56] = 2
+    s[-1, 49] = 0
+    with pytest.raises(AssertionError):
+        branch_timeline(s)
+
+
+def test_catch_progress_requires_a_live_wild_opponent_or_valid_party_slot():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import catch_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0xFE5] = 2
+    w[:4, 0x1057] = [0, 2, 1, 1]
+    w[:3, 0xFE7] = 30
+    w[:, 0x1163] = 1
+    w[4:, 0x1165] = 2
+    w[4:, 0x116B + 44] = [2, 0, 2]
+    w[5:, 0x1163] = 2
+    before = w.copy()
+    assert catch_progress(w, 2).tolist() == [0, 0, 40, 0, 0, 0, 160]
+    assert not catch_progress(w, 3).any()
+    assert np.array_equal(before, w)
+
+
+def test_new_hm_requires_inventory_and_ignores_skills_known_by_any_member():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import new_hm_progress
+
+    w = np.zeros((9, 8192), np.uint8)
+    w[:, 0x131D] = 6
+    w[:, 0x1328] = 0xC6
+    w[1:, 0x1329] = 1
+    w[:, 0x1163] = 1
+    w[:, 0x1173 + 44] = 57
+    w[:, 0xF8B:0xF8D] = [0x1D, 0xD3]
+    w[:, 0x112A] = 6
+    w[:, 0xC28] = 2
+    w[2:, 0xC36] = 3
+    w[2:, 0xC26] = 2
+    w[3:, 0xC2C] = 2
+    w[3:, 0xF91] = 0xC6
+    w[4:, 0x10E0] = 57
+    w[5:, 0x1163] = 2
+    w[6:, 0x1328] = 0xC7
+    w[7:, 0x10E0] = 70
+    w[8, 0x1057] = 2
+    before = w.copy()
+    assert new_hm_progress(w).tolist() == [0, 24, 34, 39, 48, 0, 34, 48, 0]
+    assert np.array_equal(before, w)

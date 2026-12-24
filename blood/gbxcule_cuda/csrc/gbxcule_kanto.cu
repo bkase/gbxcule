@@ -162,7 +162,7 @@ __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
         ++e.step;
         e.score += r;
         reward[i] = r;
-        done[i] = e.step >= limit || at(0xd5a2) != 0;
+        done[i] = (limit && e.step >= limit) || at(0xd5a2) != 0;
     }
     // First 48 retain the Phase 5 observation ABI, with a latched pickup bit.
     U joy = at(0xcfbe), text = at(0xcf94), cursor = at(0xcc26), script = at(0xd730);
@@ -173,7 +173,10 @@ __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
     s[5] = min(1.f, float(be(0xd16c)) / max(1u, be(0xd18d)));
     s[6] = level / 100.f; s[7] = bag / 20.f;
     s[8] = items & 1; s[9] = flags & 1; s[10] = (flags >> 1) & 1;
-    s[11] = float(e.step) / limit; s[12] = live ? prev / 7.f : 0; s[13] = live ? r : 0;
+    // Preserve the observation scale of existing lineages even when the
+    // continuous lanes run beyond their old 100,000-decision time limit.
+    s[11] = min(1.f, float(e.step) / (limit ? limit : 100000u));
+    s[12] = live ? prev / 7.f : 0; s[13] = live ? r : 0;
     s[14] = joy != 0; s[15] = text != 0;
     for (U j = 0; j < 8; ++j) {
         s[16 + j] = prev == j;

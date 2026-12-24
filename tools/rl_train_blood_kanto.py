@@ -107,6 +107,21 @@ def tiles(s):
     return (s[:, 48].astype(np.int64) << 24) + (m << 16) + (x << 8) + y
 
 
+def catch_progress(w, species):
+    """Favor live wild encounters, then an actual addition to the party.
+
+    Safari battles end on either capture or escape. Neither the encounter
+    buffer nor the number of balls used establishes that a catch succeeded.
+    """
+    valid = np.arange(6) < w[:, 0x1163, None]
+    names = w[:, 0x1164:0x116A]
+    party = w[:, 0x116B : 0x116B + 44 * 6 : 44]
+    caught = (valid & (names == species) & (party == species)).any(1)
+    live = (w[:, 0x1057] == 1) & (w[:, 0xFE5] == species)
+    live &= (w[:, 0xFE6] | w[:, 0xFE7]) != 0
+    return np.where(caught, 160, 40 * live)
+
+
 def hm_progress(w):
     """Rank menu exploration by the HMs actually found in a live bag.
 
@@ -162,6 +177,43 @@ def lift_progress(w, regions):
     return np.where(ready, 8 * menu + selected, 0)
 
 
+def bag_access(w, candidates):
+    """Score proximity in a real item list, independent of inventory order."""
+    index = np.arange(20)
+    scroll = w[:, 0xC36, None].astype(int)
+    line = scroll + w[:, 0xC26, None]
+    # wListPointer must point to the actual bag and wListCount must
+    # agree with the live inventory. Other menus share the cursor and
+    # scroll fields. Rank partial progress through the observed listing.
+    bag_list = (
+        (w[:, 0xF8B] == 0x1D)
+        & (w[:, 0xF8C] == 0xD3)
+        & (w[:, 0x112A] == w[:, 0x131D])
+        & (w[:, 0xC28] == 2)
+    )
+    distance = np.where(candidates, np.abs(index - line), 20).min(1)
+    access = bag_list * (10 + 2 * np.maximum(0, 12 - distance))
+    saved = candidates & (index == scroll + w[:, 0xC2C, None])
+    selected = (saved & (w[:, 0x131E:0x1346:2] == w[:, 0xF91, None])).any(1)
+    return np.where(candidates.any(1), np.maximum(access, 39 * selected), 0)
+
+
+def new_hm_progress(w):
+    """Score access to HMs that no current party member has learned."""
+    items = w[:, 0x131E:0x1346:2]
+    occupied = (np.arange(20) < w[:, 0x131D, None]) & (w[:, 0x131F:0x1347:2] > 0)
+    party = np.arange(6) < w[:, 0x1163, None]
+    moves = w[:, 0x1173 + np.arange(6)[:, None] * 44 + np.arange(4)]
+    goals = np.zeros_like(occupied)
+    teaching = np.zeros(len(w), dtype=bool)
+    for item, move in enumerate((15, 19, 57, 70, 148), start=0xC4):
+        knows = (party & (moves == move).any(2)).any(1)
+        needed = (items == item) & occupied & ~knows[:, None]
+        goals |= needed
+        teaching |= needed.any(1) & (w[:, 0x10E0] == move)
+    return (w[:, 0x1057] == 0) * np.maximum(bag_access(w, goals), 48 * teaching)
+
+
 def flute_progress(w):
     """Rank interactions with a sleeping Snorlax, independent of its location.
 
@@ -180,23 +232,8 @@ def flute_progress(w):
         & (w[:, 0x131F:0x1347:2] > 0)
         & (index < w[:, 0x131D, None])
     )
-    scroll = w[:, 0xC36, None].astype(int)
-    line = scroll + w[:, 0xC26, None]
-    # wListPointer must point to the actual bag and wListCount must
-    # agree with the live inventory. Other menus share the cursor and
-    # scroll fields. Rank partial progress through the observed listing.
-    bag_list = (
-        (w[:, 0xF8B] == 0x1D)
-        & (w[:, 0xF8C] == 0xD3)
-        & (w[:, 0x112A] == w[:, 0x131D])
-        & (w[:, 0xC28] == 2)
-    )
-    distance = np.where(flute, np.abs(index - line), 20).min(1)
-    access = bag_list * (10 + 2 * np.maximum(0, 12 - distance))
-    saved = (flute & (index == scroll + w[:, 0xC2C, None])).any(1)
-    selected = saved & (w[:, 0xF91] == 0x49)
     active = (w[:, 0x1057] == 0) & adjacent & flute.any(1)
-    asleep = active * (22 + np.maximum(access, 39 * selected))
+    asleep = active * (22 + bag_access(w, flute))
     route12 = w[:, 0x1747 + 1166 // 8] >> 6
     route16 = w[:, 0x1747 + 1224 // 8] & 3
     event = np.where(
@@ -960,8 +997,9 @@ def floor_novelty(visits):
     """Capped distance to the nearest frequently visited cell on each map.
 
     Multiple disconnected areas can share a map ID. Freeze the exploration
-    field for one experiment so a newly reached area remains attractive
-    while the scout handles the first battle there.
+    field for a few generations so a newly reached area remains attractive
+    while the scout handles the first battle there. Rebuilding the field
+    from updated visit counts also removes the bonus from dead ends.
     """
     field = np.full((256, 256, 256), 6, dtype=np.uint8)
     indices = np.array([k for k, v in visits.items() if v >= 3], dtype=np.int64)
@@ -1008,6 +1046,8 @@ def eligible_slots(snapshot, before=None):
 def train(args):
     if args.revisit_before is not None and not args.revisit:
         raise ValueError("--revisit-before requires --revisit")
+    if args.refresh and (args.refresh < 0 or not args.unexplored):
+        raise ValueError("--refresh requires a positive interval and --unexplored")
     torch.manual_seed(7654)
     rng = np.random.default_rng(581)
     env = KantoEnv(N)
@@ -1137,6 +1177,7 @@ def train(args):
     if args.focus == "maze" and novelty_field is not None:
 
         def component_novelty(s):
+            assert novelty_field is not None
             m = maps(s)
             return novelty_field(s) * (1.0 + 2 * (m == 60) + 4 * (m == 61))
 
@@ -1174,7 +1215,15 @@ def train(args):
 
     menus = MenuExploration(meta) if args.menus else None
     context = None
-    if args.hm:
+    if args.catch_species is not None:
+
+        def catch_score(w):
+            return catch_progress(w, args.catch_species)
+
+        context = catch_score
+    elif args.new_hm:
+        context = new_hm_progress
+    elif args.hm:
         context = hm_progress
     elif args.cut:
         context = cut_progress
@@ -1246,6 +1295,8 @@ def train(args):
     act = torch.empty((T, N), device="cuda", dtype=torch.uint8)
     lanes = to_gpu(np.arange(FIXED, N))
     for g in range(start, start + args.generations):
+        if args.refresh and g > start and (g - start) % args.refresh == 0:
+            novelty_field = floor_novelty(visits)
         filled = min((g + 1) * KEEP, CAP)
         b = meta[:filled]
         count = np.array([visits.get(int(k), 0) for k in tiles(b)])
@@ -1494,6 +1545,13 @@ if __name__ == "__main__":
     )
     field_context = parser.add_mutually_exclusive_group()
     field_context.add_argument(
+        "--catch-species",
+        type=int,
+        choices=range(1, 191),
+        metavar="ID",
+        help="Rank wild encounters and party additions by internal species ID",
+    )
+    field_context.add_argument(
         "--flute",
         action="store_true",
         help="Credit local Poké Flute menu interactions and awakening Snorlax",
@@ -1525,6 +1583,11 @@ if __name__ == "__main__":
         help="Rank visits to previously observed tree cells",
     )
     field_context.add_argument(
+        "--new-hm",
+        action="store_true",
+        help="Rank bag and teaching progress only for HMs the party does not know",
+    )
+    field_context.add_argument(
         "--hm",
         action="store_true",
         help="Rank attempts to access and teach HMs already in the bag",
@@ -1550,6 +1613,12 @@ if __name__ == "__main__":
         type=float,
         default=0.0,
         help="Additional bonus per tile from prior well-explored areas, up to six",
+    )
+    parser.add_argument(
+        "--refresh",
+        type=int,
+        default=0,
+        help="Recompute distances for --unexplored every N generations (0 freezes)",
     )
     parser.add_argument(
         "--vitality",
