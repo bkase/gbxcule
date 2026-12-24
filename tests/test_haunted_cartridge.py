@@ -365,9 +365,22 @@ def test_all_physical_buttons_and_combination(tmp_path: Path) -> None:
         ):
             g.button_press(key)
             assert g.tick(render=False)
-            assert g.memory[0xFFF8] == mask
+            assert g.memory[0xFFF8] == (mask & ~hw.SELECT_MASK)
             assert g.memory[4, hw.STATUS] == hw.HUMAN
             g.button_release(key)
+        # Holding SELECT pauses the haunting across idle and driven frames.
+        g.button_press("select")
+        for _ in range(48):
+            assert g.tick(render=False)
+            assert g.memory[0xFFF8] == 0
+            assert g.memory[4, hw.STATUS] == hw.HUMAN
+        g.button_press("right")
+        assert g.tick(render=False)
+        assert g.memory[0xFFF8] == 16
+        assert g.memory[4, hw.STATUS] == hw.HUMAN
+        assert g.memory[4, hw.DECISIONS] == 0
+        g.button_release("right")
+        g.button_release("select")
         g.button_press("left")
         g.button_press("b")
         assert g.tick(render=False)

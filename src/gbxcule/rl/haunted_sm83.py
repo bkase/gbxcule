@@ -44,6 +44,7 @@ LOGITS, RNG = 0xA0A0, 0xA0B0
 OBS = 0xA100
 TELEMETRY_SIZE = OBS + 138 - MAGIC
 IDLE, HUMAN, CAPTURE, BUSY, READY = range(5)
+SELECT_MASK = 0x04
 
 # Aligned vectors use offset binary x+128. $A600 has room for 256 hidden units.
 EMBED, X, NORM, NEXT_STATE, HIDDEN = 0xA200, 0xA300, 0xA400, 0xA500, 0xA600
@@ -797,6 +798,9 @@ class _Link:
         a = _Asm(0x4250)
         a.emit(0xF0, 0xF8, 0xA7)
         a.jump("ghost", 0x28)
+        # Holding SELECT (bit 2) pauses the haunting for full human takeover
+        # without leaking SELECT into Red's menus or item-swap shortcuts.
+        a.emit(0xE6, 0xFF ^ SELECT_MASK, 0xE0, 0xF8)
         a.emit(_ld(STATUS), 0xFE, HUMAN)
         a.jump("held", 0x28)
         a.emit(0x21, _word(SABOTAGES), 0x34, 0x20, 2, 0x23, 0x34)

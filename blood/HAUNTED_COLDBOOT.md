@@ -14,16 +14,16 @@ uv run python tools/compile_haunted_rom.py \
   --out target/haunted_coldboot_red.gb
 ```
 
-Open the new `.gb` from power-on with a fresh battery file and automatic resume disabled. Keep the original game's saves separate. Let go of all buttons to give control to the ghost. The first action is published after the game starts polling the controller and the first inference completes. Physical input wins immediately at a poll. During the eight recorded takeovers, the first new decision after release took 8–10 polls.
+Open the new `.gb` from power-on with a fresh battery file and automatic resume disabled. Keep the original game's saves separate. Let go of all buttons to give control to the ghost. The first action is published after the game starts polling the controller and the first inference completes. Physical input wins immediately at a poll. **Hold `SELECT` at any time to pause the haunting completely for full human takeover** (`SELECT` itself is stripped from `hJoyInput` so you can freely pause, walk, or open menus without triggering item-swap side effects; releasing `SELECT` hands control back to the ghost with the sabotage bit set). During the eight recorded takeovers, the first new decision after release took 8–10 polls.
 
 The build writes an 8 MiB MBC5 image and BPS and IPS patches. Share only the patches. The verifier checks both cartridge checksums, the BPS CRCs and byte identity after applying each patch to the clean source.
 
 | Output | SHA-256 |
 |---|---|
 | Checkpoint manifest | `1a26bb126d8344c0f9a54e80fe4de475d95f07dc53c15ee12462209a877b9e89` |
-| ROM | `d0f4937e2339027a6c074eb3582a590c5d9c953497a4428eb88a7db20fbddbe7` |
-| BPS | `b4d4d130dc96091ca6d75a0cf6ee7d19b8704a5b7454ebcdd74d6d610a4d8913` |
-| IPS | `b018019b5c26634a0b3312d599f7254a78216441d30d529e2c159cc3b2571f66` |
+| ROM | `4a94dcf1f1b2a4d7b74ad6a2807e2dd65efdcbbcb464eaa49c80e4d8937a8349` |
+| BPS | `770efa2af0e30755033f854cdfbd1eb4dc4ec11c89d820074be78f660d3a39e9` |
+| IPS | `9904ea344f7b3cc5297106657e35a95c7267b50447233f4915a006bdd52b2937` |
 
 ## What runs on the cartridge
 

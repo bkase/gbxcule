@@ -238,7 +238,10 @@ class Probe:
                 data = bytes(m[4, hw.MAGIC : hw.OBS + 138])
                 button = m[0xFFF8]
                 if self.physical:
-                    assert button == self.physical and data[2] == hw.HUMAN
+                    assert (
+                        button == (self.physical & ~hw.SELECT_MASK)
+                        and data[2] == hw.HUMAN
+                    )
                     self.held = self.polls = self.outer = 0
                     self.hijacked = True
                 elif not m[0xFF40] & 128:
