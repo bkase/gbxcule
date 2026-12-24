@@ -19,13 +19,14 @@ CAPACITY, MODES, OUTCOMES = 8192, 6, 6
 class FitPolicy(nn.Module):
     """Neural advantage projection with shared and joint location features."""
 
-    def __init__(self):
+    def __init__(self, *, stages: int = 2, stage_index: int = 39):
         super().__init__()
         self.map = nn.Embedding(256, 16)
         self.tile = nn.Embedding(16384, 64)
         self.x = nn.Embedding(256, 8)
         self.y = nn.Embedding(256, 8)
-        self.stage = nn.Embedding(2, 8)
+        self.stage_index = stage_index
+        self.stage = nn.Embedding(stages, 8)
         self.project = nn.Sequential(
             nn.Linear(104, 128),
             nn.SiLU(),
@@ -46,7 +47,7 @@ class FitPolicy(nn.Module):
 
     def forward(self, senses: Tensor) -> Tensor:
         m, x, y = (senses[:, :3] * 255).round().int().unbind(1)
-        key = (senses[:, 39].int() << 24) | (m << 16) | (x << 8) | y
+        key = (senses[:, self.stage_index].int() << 24) | (m << 16) | (x << 8) | y
         mode = torch.where(
             (senses[:, 38] + senses[:, 41]) > 0,
             4,
@@ -144,3 +145,64 @@ class PolicyFit:
             self._fit(*rollout)
         else:
             self.graph.replay()
+
+
+class KantoDyna:
+    """Sparse active support for 262,144 stage/location pairs.
+
+    Keep counts and warm-started Bellman values across contiguous segments.
+    A branch must start a new segment, never feed a restore as a transition.
+    """
+
+    capacity = 1 << 18
+
+    def __init__(self):
+        self.model = FitPolicy(stages=64, stage_index=48).cuda()
+        self.optimizer = torch.optim.AdamW(
+            self.model.parameters(), lr=0.005, fused=True, capturable=True
+        )
+        n = self.capacity
+        self.keys = torch.zeros(n, 2, device="cuda", dtype=torch.int)
+        self.rows = torch.zeros(
+            n, MODES, 8, OUTCOMES, 2, device="cuda", dtype=torch.int
+        )
+        self.stats = torch.zeros(3 + n, device="cuda", dtype=torch.int)
+        self.values = torch.zeros(2, n, MODES, device="cuda")
+        self.scores = torch.zeros(n, MODES, 8, device="cuda")
+
+    def update(self, senses: Tensor, actions: Tensor, done: Tensor, steps: int = 8):
+        t, n = actions.shape
+        check(senses, torch.float32, (t + 1, n, 160))
+        check(actions, torch.uint8, (t, n))
+        check(done, torch.bool, (t, n))
+        hof = (senses[1:, :, 141] > 0).contiguous()
+        launch(
+            "kanto_fit",
+            t * n,
+            n,
+            senses,
+            actions,
+            done,
+            hof,
+            self.keys,
+            self.rows,
+            self.stats,
+            self.values,
+            self.scores,
+            0.992,
+            350.0,
+            10.0,
+            100.0,
+        )
+        # Sample the device-side compact index without reading its size.
+        for _ in range(steps):
+            slot = (torch.rand(2048, device="cuda") * self.stats[2].clamp_min(1)).long()
+            idx = self.stats[3:][slot].long()
+            keys = (self.keys[idx, 0] - 1).clamp_min(0)
+            weight = (self.rows[idx, ..., 1].sum((-1, -2)) > 0).float()
+            target = self.scores[idx].softmax(-1)
+            logits = self.model.predict(keys)
+            loss = -(target * logits.log_softmax(2)).sum(2)
+            self.optimizer.zero_grad(set_to_none=True)
+            ((loss * weight).sum() / weight.sum().clamp_min(1)).backward()
+            self.optimizer.step()

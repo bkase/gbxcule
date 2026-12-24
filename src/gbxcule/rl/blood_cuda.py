@@ -32,6 +32,8 @@ def _lib() -> ct.CDLL:
         "gae": "uuppppffpppu",
         "ppo": "upppppfffpp",
         "fit": "uupppppppppffff",
+        "kanto_fit": "uupppppppppffff",
+        "kanto": "uuupppppppp",
     }.items():
         func = getattr(lib, "rl_" + name)
         func.argtypes = [ct.c_void_p, *(types[t] for t in signature)]
