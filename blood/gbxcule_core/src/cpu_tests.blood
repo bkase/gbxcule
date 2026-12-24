@@ -59,6 +59,7 @@ test "all 256 base dispatch slots, conditional timings and invalid encodings" {
         let cycles = execute(mut m, mut e.memory, cart, op)
         let expected = (rows[op >> 4].byte(op & 15) - 48).to_u64() * 4
         assert cycles == expected
+        assert cycles <= MAX_CYCLES[op].to_u64()
         assert (m.cpu.f & 15) == 0
     }
 }
@@ -80,6 +81,7 @@ test "every CB encoding, including BIT carry and register versus indirect timing
         let v = reg(mut m, e.memory, cart, z)
         let expected: u64 = if z != 6 { 8 } else if group == 1 { 12 } else { 16 }
         assert cycles == expected
+        assert cycles <= MAX_CYCLES[0xcb].to_u64()
         assert m.cpu.pc == 0xc101
         match group {
             0 => {
@@ -208,9 +210,10 @@ test "register-only loop matches scalar retirement and stops at mapper boundarie
     for budget in 1..256 {
         let r = Cpu { pc: 0x200, b: 2, a: 1 }
         let m = Machine { cpu: r.clone() }
-        let cycles = register_run(mut r,cart.rom,0,budget)
+        let cycles = register_run(mut r,cart.rom,e.state.banks,budget,mut e.memory.ram)
         let slow: u64 = 0
-        while slow < budget {
+        assert cycles < budget
+        while slow < cycles {
             let opcode = fetch(mut m,e.memory,cart)
             slow += execute(mut m,mut e.memory,cart,opcode)
             m.cpu.instr_count += 1
@@ -220,9 +223,9 @@ test "register-only loop matches scalar retirement and stops at mapper boundarie
     let r = Cpu { pc: 0x3ffe }
     cart.rom[0x3ffe] = 0
     cart.rom[0x3fff] = 0x18
-    assert register_run(mut r,cart.rom,0,48) == 4 && r.pc == 0x3fff
+    assert register_run(mut r,cart.rom,e.state.banks,48,mut e.memory.ram) == 4 && r.pc == 0x3fff
     cart.rom[0x3fff] = 2
-    assert register_run(mut r,cart.rom,0,48) == 0
+    assert register_run(mut r,cart.rom,e.state.banks,48,mut e.memory.ram) == 0
 }
 
 test "halt event stepping matches individual four-cycle ticks for a full frame" {
@@ -270,4 +273,122 @@ test "stages always emulate and only update the selected outputs" {
     cfg.stage = .ObsOnly
     e.step(cart,0,cfg)
     assert e.reward == before && e.obs[10] == normal(3) && e.obs[26] == normal(2)
+}
+
+test "fast runs retire like scalar instructions, including HALT, HRAM polling and backward arithmetic" {
+    let cart = test_cart()?
+    let e = Env.new(cart, false)
+    for code in 0..256 {
+        cart.rom[0x200] = code.to_u8()
+        cart.rom[0x201] = 0x80
+        cart.rom[0x202] = 0xc0
+        let r = Cpu { pc: 0x200, sp: 0xd000, h: 0xc0, a: 248, c: 7, f: 16 }
+        let m = Machine { cpu: r.clone() }
+        let mem = e.memory.clone()
+        let elapsed = register_run(mut r, cart.rom, e.state.banks, 25, mut mem.ram)
+        if code == 0x76 { assert elapsed == 0 }
+        if elapsed == 0 { continue }
+        let cycles: u64 = 0
+        while cycles < elapsed {
+            let op = fetch(mut m, e.memory, cart)
+            cycles += execute(mut m, mut e.memory, cart, op)
+            m.cpu.instr_count += 1
+        }
+        assert cycles == elapsed && r == m.cpu && e.memory.ram == mem.ram
+    }
+    for i in 0..4 {
+        if i == 3 { cart.rom.copy_from_slice(512, [60u8,128,4,24,251], 0, 5) }
+        if i == 0 { cart.rom.copy_from_slice(512, [0xf0u8,140,167,40,251], 0, 5) }
+        if i == 1 { cart.rom.copy_from_slice(512, [4u8,128,60,24,251], 0, 5) }
+        if i == 2 { cart.rom.copy_from_slice(512, [13u8,145,20,130,5,24,249], 0, 7) }
+        for end in 280..352 {
+            let r = Cpu { pc: 512, c: 2, a: 255, b: 15 }
+            let m = Machine { cpu: r.clone() }
+            let elapsed = register_run(mut r, cart.rom, e.state.banks, end, mut e.memory.ram)
+            let slow: u64 = 0
+            assert elapsed < end
+            while slow < elapsed {
+                let op = fetch(mut m, e.memory, cart)
+                slow += execute(mut m, mut e.memory, cart, op)
+                m.cpu.instr_count += 1
+            }
+            assert elapsed == slow && m.cpu == r
+        }
+    }
+}
+
+test "batched action rows match individual steps including a partial final chunk" {
+    provide { std.tasks.PoolTasks } {
+        let count = 32 * std.num.min(32u64, std.tasks.Tasks.width()) + 1
+        let (_, rom) = micro_rom(10)?
+        let cart = Cartridge.new(move rom)?
+        let a = VecCpuEnv.new(move cart, count)
+        let b = a.clone()
+        let plan = Schedule { frames: 1, release: 1, render_packed: true }
+        let rows = Vec.filled(3*count, 0u8)
+        for t in 0..3 {
+            generate(mut a.actions, .SeededRandom, 1234, t)
+            rows.copy_from_slice(count*t, a.actions, 0, count)
+            a.step(plan)
+        }
+        b.step_batch(plan, rows)
+        for i in 0..count {
+            assert a.envs[i].state == b.envs[i].state
+            assert a.envs[i].memory.ram == b.envs[i].memory.ram
+            assert a.envs[i].pix_packed == b.envs[i].pix_packed
+        }
+    }
+}
+
+test "long HRAM waits and HALT preserve VBlank, window and scanline latches" {
+    let cart = test_cart()?
+    cart.rom.copy_from_slice(512, [0xf0u8,140,167,40,251], 0, 5)
+    for first in [false,true] {
+        for halted in [false,true] {
+            let a = Env.new(cart,first)
+            a.state.cpu = Cpu { pc: 512, halted }
+            a.state.ppu = Ppu { lcdc: 177, ly: 149, wy: 7, scanline_cycle: 77, stat: 129 }
+            let b = a.clone()
+            let elapsed: u64 = 0
+            while elapsed < CYCLES_PER_FRAME {
+                let cycles: u64 = 4
+                if !halted {
+                    let op = fetch(mut b.state,b.memory,cart)
+                    cycles = execute(mut b.state,mut b.memory,cart,op)
+                    b.state.cpu.instr_count += 1
+                }
+                b.state.tick(cycles,mut b.memory)
+                b.state.cpu.cycle_count += cycles
+                elapsed += cycles
+            }
+            b.state.cpu.cycle_in_frame = elapsed - CYCLES_PER_FRAME
+            emulate(mut a,cart,0,1,0,.Warp)
+            assert a.state == b.state && a.memory.lines == b.memory.lines
+        }
+    }
+}
+
+test "HRAM countdown preserves flags and stops at timer, LCD and frame boundaries" {
+    let cart = test_cart()?
+    for count in [0u64, 1, 2, 40, 255] {
+        for remaining in [17u64, 24, 35, 104, 640, 4120] {
+            let a = Env.new(cart, true)
+            a.memory.ram.copy_from_slice(IO+131, [0x3du8, 32, 253, 24, 254], 0, 5)
+            a.state.cpu = Cpu { pc: 0xff83, a: count, f: C, cycle_in_frame: CYCLES_PER_FRAME - remaining }
+            a.state.ppu = Ppu { lcdc: 177, scanline_cycle: 49, next_dot: 80, stat: 130 }
+            a.state.timer = Timer { div: 31, tima: 254, tma: 17, tac: 6 }
+            let b = a.clone()
+            while b.state.cpu.cycle_in_frame < CYCLES_PER_FRAME {
+                let op = fetch(mut b.state, b.memory, cart)
+                let dt = execute(mut b.state, mut b.memory, cart, op)
+                b.state.tick(dt, mut b.memory)
+                b.state.cpu.instr_count += 1
+                b.state.cpu.cycle_count += dt
+                b.state.cpu.cycle_in_frame += dt
+            }
+            b.state.cpu.cycle_in_frame -= CYCLES_PER_FRAME
+            emulate(mut a, cart, 0, 1, 0, .Warp)
+            assert a.state == b.state && a.memory.lines == b.memory.lines
+        }
+    }
 }

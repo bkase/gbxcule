@@ -16,3 +16,13 @@ test "harness region syntax, release default and timing profile" {
     args.push("2")
     assert (try parse(args)) is .Err(_)
 }
+
+test "CUDA selects ABI 7 independent of option order" {
+    let args = Vec.new<str>()
+    for arg in ["verify-trace","--rom","game.gb","--backend","cuda"] { args.push(arg.clone()) }
+    let o = parse(args)?
+    assert o.cuda && o.schedule.timing == .Warp
+    args.push("--timing")
+    args.push("sm83")
+    assert (try parse(args)) is .Err(_)
+}

@@ -48,13 +48,29 @@ pub fn Env.step(mut e: Env, cart: Cartridge, action: u8, schedule: Schedule) {
 }
 
 fn run_batch(mut envs: [Env], cart: Cartridge, actions: [u8], schedule: Schedule) needs { std.tasks.Tasks } {
-    if envs.len() == 1 {
-        envs[0].step(cart, actions[0], schedule)
+    let n = envs.len()
+    if n == 0 { return }
+    let steps = actions.len() / n
+    if n == 1 {
+        for action in actions { envs[0].step(cart, action, schedule) }
         return
     }
-    std.tasks.par_for_chunks_mut(mut envs, 1) { i, mut chunk =>
-        chunk[0].step(cart, actions[i], schedule)
+    // A single work-stealing pass for all action rows. Keep many chunks
+    // per worker so the small cores do not dictate the tail latency.
+    let size = std.num.max(1u64, n / (16 * std.tasks.Tasks.width()))
+    std.tasks.par_for_chunks_mut(mut envs, size) { i, mut chunk =>
+        for j in 0..chunk.len() {
+            let id = i * size + j
+            for t in 0..steps { chunk[j].step(cart, actions[t*n + id], schedule) }
+        }
     }
+}
+
+// Independent environments can consume a step-major action matrix
+// without a host barrier per step. Only the final outputs are retained.
+pub fn VecCpuEnv.step_batch(mut v: VecCpuEnv, schedule: Schedule, actions: [u8])
+    needs { std.tasks.Tasks } requires v.envs.len() > 0 && actions.len() % v.envs.len() == 0 {
+    run_batch(mut v.envs, v.cart, actions, schedule)
 }
 
 pub fn VecCpuEnv.step(mut v: VecCpuEnv, schedule: Schedule) needs { std.tasks.Tasks } {

@@ -1,0 +1,1142 @@
+#include "gbxcule_cuda.h"
+#include <cuda_runtime.h>
+#include <new>
+
+namespace {
+using B = uint8_t;
+using U = uint32_t;
+using Wide = uint64_t;
+using State = GbState;
+constexpr U RAM = 16896, WRAM = 8192, OAM = 16384, IO = 16640;
+constexpr U SERIAL = 1024, PACKED = 1440, SCREEN = 160 * 144, FRAME = 70224;
+constexpr U Z = 128, N = 64, H = 32, C = 16;
+constexpr U WORDS = sizeof(State) / 4;
+struct Line {
+    B lcdc, scx, scy, bgp, wx, wy, window, obp0, obp1;
+};
+static_assert(sizeof(Line) == 9 && sizeof(State) == 240 && RAM % 128 == 0);
+
+struct Device {
+    const B *rom, *boot;
+    U banks, kind, has_rtc, cart_size, count;
+    U *planes, *trapped;
+    B *ram, *cart, *serial, *packed, *frame;
+    Line *lines;
+    float *out;
+};
+
+#define D __device__ __forceinline__
+D U lo(U x) {
+    return x & 255;
+}
+D U word(U x) {
+    return x & 65535;
+}
+D U zflag(U x) {
+    return x == 0 ? Z : 0;
+}
+D U relative(U pc, U d) {
+    return word(pc + (d ^ 128) - 128);
+}
+
+// A warp touches adjacent words in each plane. Constant indices let ptxas
+// scalarize the local copy even when an instruction modifies many fields.
+template <bool store> D void transfer(Device v, U env, State &s) {
+#pragma unroll
+    for (U j = 0; j < WORDS; ++j) {
+        U &slot = v.planes[j * v.count + env];
+        auto p = reinterpret_cast<B *>(&s) + 4 * j;
+        if constexpr (store)
+            memcpy(&slot, p, 4);
+        else
+            memcpy(p, &slot, 4);
+    }
+}
+
+D Line latch(const State &s, const B *ram) {
+    return {B(s.lcdc), ram[IO + 67], ram[IO + 66], ram[IO + 71], ram[IO + 75],
+            B(s.wy),   B(s.window),  ram[IO + 72], ram[IO + 73]};
+}
+
+D void rtc_tick(State &s) {
+    Wide elapsed = s.cycle_count - s.last;
+    s.last = s.cycle_count;
+    if (s.live & (Wide(64) << 32)) return;
+    s.sub += elapsed;
+    s.live &= 0xc1ff1f3fffULL;
+    while (s.sub >= 4194304) {
+        s.sub -= 4194304;
+        U sec = s.live & 255, minute = (s.live >> 8) & 63, hour = (s.live >> 16) & 31;
+        U days = (s.live >> 24) & 511, carry = (s.live >> 32) & 128;
+        if (++sec >= 60) {
+            sec = 0;
+            if (++minute >= 60) {
+                minute = 0;
+                if (++hour >= 24) {
+                    hour = 0;
+                    if (++days >= 512) {
+                        days = 0;
+                        carry = 128;
+                    }
+                }
+            }
+        }
+        s.live = sec | (minute << 8) | (hour << 16) | (Wide(days) << 24) | (Wide(carry) << 32);
+    }
+}
+
+D void mapper(State &s, Device v, U addr, U x) {
+    if (!v.kind) return;
+    bool mbc1 = v.kind == 1;
+    if (addr < 0x2000) {
+        s.enabled = (x & 15) == 10;
+        return;
+    }
+    if (addr < 0x4000)
+        s.lo = max(1u, x & (mbc1 ? 31 : 127));
+    else if (mbc1) {
+        if (addr < 0x6000)
+            s.hi = s.bank = x & 3;
+        else
+            s.mode = x & 1;
+    } else if (addr < 0x6000) {
+        s.rtc_sel = x & 15;
+        if (s.rtc_sel < 4) s.bank = s.rtc_sel;
+    } else {
+        if (!x) s.latched = 0;
+        if (x == 1 && !s.latched) {
+            if (v.has_rtc) rtc_tick(s);
+            s.snapshot = s.live;
+            s.latched = 1;
+        }
+        return;
+    }
+    U high = (s.hi & 3) << 5;
+    bool alt = mbc1 && s.mode;
+    U bank = mbc1 ? high | (s.lo & 31) : s.lo & 127;
+    s.rom0 = alt ? (high % v.banks) << 14 : 0;
+    s.rom1 = (max(bank, 1u) % v.banks) << 14;
+    s.ram_off = v.cart_size && (alt || !mbc1) ? ((s.bank & 3) << 13) % v.cart_size : 0;
+}
+
+D U period(U tac) {
+    return 16u << (((tac - 1) & 3) * 2);
+}
+D bool timer_input(const State &s) {
+    return (s.tac & 4) && (s.div & (period(s.tac) >> 1));
+}
+D U edge(const State &s) {
+    U p = period(s.tac);
+    return (s.tac & 4) ? p - (s.div & (p - 1)) : 65536;
+}
+D void inc_timer(State &s) {
+    s.tima = lo(s.tima + 1);
+    if (!s.tima) s.delay = 4;
+}
+D void timer_tick(State &s, U dt) {
+    if (!s.delay && (!(s.tac & 4) || dt < edge(s))) {
+        s.div = word(s.div + dt);
+        return;
+    }
+    while (dt) {
+        U until = edge(s), part = min(until, dt);
+        bool pending = s.delay != 0;
+        if (pending) {
+            part = min(part, s.delay);
+            s.delay -= part;
+        }
+        s.div = word(s.div + part);
+        dt -= part;
+        if (part == until) inc_timer(s);
+        if (pending && !s.delay) {
+            s.tima = s.tma;
+            s.irq |= 4;
+        }
+    }
+}
+D U conditions(const State &s, U mode) {
+    return ((1u << mode) & 7) | ((s.ly == s.lyc) << 3);
+}
+D void status(State &s, U mode) {
+    s.prev = conditions(s, mode);
+    s.stat = (s.stat & 248) | ((s.prev & 8) >> 1) | mode;
+    s.next_dot = mode == 2 ? 80 : mode == 3 ? 250 : 456;
+}
+D void tick(State &s, U dt, const B *ram, Line *lines) {
+    timer_tick(s, dt);
+    if (!(s.lcdc & 128)) {
+        if (!s.next_dot) {
+            s.ly = s.dot = s.window = 0;
+            status(s, 0);
+            s.prev = 0;
+        }
+        return;
+    }
+    s.dot += dt;
+    if (s.dot < s.next_dot) return;
+    // Long idle intervals are legal only with all STAT sources disabled.
+    // A non-rendering environment can advance whole scanlines in one go.
+    if (!lines && s.dot >= 912) {
+        U end = s.ly + s.dot / 456;
+        s.dot %= 456;
+        if ((s.ly < 144 && end >= 144) || end >= 298) s.irq |= 1;
+        if (end >= 154) {
+            s.ly = end - 154;
+            s.window = (s.lcdc & 32) && s.ly >= s.wy ? s.ly - s.wy : 0;
+        } else {
+            U first = max(s.ly, s.wy), last = min(end, 144u);
+            if ((s.lcdc & 32) && first < last) s.window += last - first;
+            s.ly = end;
+        }
+    }
+    while (s.dot >= 456) {
+        s.dot -= 456;
+        if (s.ly < 144 && (s.lcdc & 32) && s.ly >= s.wy) ++s.window;
+        if (++s.ly >= 154) s.ly = s.window = 0;
+        // ABI v7 samples edges before publishing the instruction's final mode.
+        if (conditions(s, s.ly >= 144) & ~s.prev & (s.stat >> 3)) s.irq |= 2;
+        if (s.ly == 144) s.irq |= 1;
+        if (lines && s.ly < 144) lines[s.ly] = latch(s, ram);
+    }
+    status(s, s.ly >= 144 ? 1 : s.dot < 80 ? 2 : s.dot < 250 ? 3 : 0);
+}
+D U until_vblank(const State &s) {
+    return ((s.ly < 144 ? 144 : 298) - s.ly) * 456 - s.dot;
+}
+D U sleep_ticks(const State &s) {
+    if (s.ie & s.irq & 31) return 4;
+    U dt = min(FRAME - s.frame_cycle, edge(s));
+    if (s.delay) dt = min(dt, s.delay);
+    if (s.lcdc & 128) {
+        U stop = s.next_dot ? s.next_dot : s.dot < 80 ? 80 : s.dot < 250 ? 250 : 456;
+        dt = min(dt, (s.stat & 120) ? stop - s.dot : until_vblank(s));
+    }
+    return (dt + 3) & ~3u;
+}
+D void sync_io(const State &s, B *ram) {
+    B *p = ram + IO;
+    p[4] = s.div >> 8;
+    p[5] = s.tima;
+    p[6] = s.tma;
+    p[7] = s.tac;
+    p[15] = s.irq;
+    p[255] = s.ie;
+    p[64] = s.lcdc;
+    p[65] = s.stat;
+    p[68] = s.ly;
+    p[69] = s.lyc;
+    p[74] = s.wy;
+}
+D U joyp(U action, U select) {
+    if (action > 7) return 0xcf;
+    U row = select == 16 ? 0x8210 : select == 32 ? 0x12840000 : 0;
+    return 0xcf ^ ((row >> (action * 4)) & 15);
+}
+
+struct Bus {
+    Device v;
+    B *ram, *cart, *serial;
+
+    D U read(State &s, U a) const {
+        a = word(a);
+        if (a < 0x4000) {
+            if (a < 256 && s.boot) return __ldg(v.boot + a);
+            return __ldg(v.rom + s.rom0 + a);
+        }
+        if (a < 0x8000) return __ldg(v.rom + s.rom1 + (a & 16383));
+        if (a < 0xa000) return ram[a & 8191];
+        if (a < 0xc000) {
+            if (!s.enabled || !v.cart_size) return 255;
+            if (s.rtc_sel >= 8 && s.rtc_sel <= 12) {
+                if (!s.latched && v.has_rtc) rtc_tick(s);
+                return lo((s.latched ? s.snapshot : s.live) >> (8 * (s.rtc_sel - 8)));
+            }
+            return cart[s.ram_off + (a & 8191)];
+        }
+        if (a < 0xfe00) return ram[WRAM + (a & 8191)];
+        switch (a) {
+        case 0xff04:
+            return s.div >> 8;
+        case 0xff05:
+            return s.tima;
+        case 0xff06:
+            return s.tma;
+        case 0xff07:
+            return s.tac;
+        case 0xff0f:
+            return s.irq;
+        case 0xff40:
+            return s.lcdc;
+        case 0xff41:
+            return s.stat;
+        case 0xff44:
+            return s.ly;
+        case 0xff45:
+            return s.lyc;
+        case 0xff4a:
+            return s.wy;
+        case 0xffff:
+            return s.ie;
+        default:
+            return ram[OAM + (a & 511)];
+        }
+    }
+    D U fetch(State &s) const {
+        U a = s.pc;
+        s.pc = word(a + 1);
+        return read(s, a);
+    }
+    D U imm16(State &s) const {
+        U l = fetch(s);
+        return l | (fetch(s) << 8);
+    }
+    D void write(State &s, U a, U x) const {
+        a = word(a);
+        x = lo(x);
+        if (a >= 0xc000 && a < 0xfe00) {
+            ram[WRAM + (a & 8191)] = x;
+            return;
+        }
+        if (a < 0x8000) {
+            mapper(s, v, a, x);
+            return;
+        }
+        if (a < 0xa000) {
+            ram[a & 8191] = x;
+            return;
+        }
+        if (a < 0xc000) {
+            if (!s.enabled || !v.cart_size) return;
+            if (s.rtc_sel >= 8 && s.rtc_sel <= 12) {
+                if (v.has_rtc) rtc_tick(s);
+                U shift = 8 * (s.rtc_sel - 8);
+                s.live = (s.live & ~(Wide(255) << shift)) | (Wide(x) << shift);
+            } else
+                cart[s.ram_off + (a & 8191)] = x;
+            return;
+        }
+        switch (a) {
+        case 0xff00:
+            s.select = x & 48;
+            ram[IO] = joyp(s.action, s.select);
+            break;
+        case 0xff02:
+            ram[IO + 2] = x;
+            if ((x & 129) == 129) {
+                if (s.serial_len < SERIAL)
+                    serial[s.serial_len++] = ram[IO + 1];
+                else
+                    s.overflow = 1;
+                ram[IO + 2] &= 127;
+                s.irq |= 8;
+            }
+            break;
+        case 0xff04:
+        case 0xff05:
+        case 0xff06:
+        case 0xff07: {
+            bool old = timer_input(s);
+            if (a == 0xff04) s.div = 0;
+            if (a == 0xff05) s.tima = x;
+            if (a == 0xff06) s.tma = x;
+            if (a == 0xff07) s.tac = x & 7;
+            if (old && !timer_input(s)) inc_timer(s);
+            break;
+        }
+        case 0xff0f:
+            s.irq = x & 31;
+            break;
+        case 0xffff:
+            s.ie = x & 31;
+            break;
+        case 0xff40:
+            s.lcdc = x;
+            s.next_dot = 0;
+            break;
+        case 0xff41:
+            s.stat = x;
+            s.next_dot = 0;
+            break;
+        case 0xff45:
+            s.lyc = x;
+            s.next_dot = 0;
+            break;
+        case 0xff4a:
+            s.wy = x;
+            break;
+        case 0xff50:
+            if (x) s.boot = 0;
+            break;
+        case 0xff46: {
+            ram[IO + 70] = x;
+            if (x == 255) sync_io(s, ram);
+            // Warp copies the unbanked backing buffer, including the boot page.
+            const B *src = x == 0                  ? v.boot
+                           : (x >= 128 && x < 160) ? ram + (x - 128) * 256
+                           : (x >= 192 && x < 224) ? ram + WRAM + (x - 192) * 256
+                           : x >= 254              ? ram + OAM + (x - 254) * 256
+                                                   : nullptr;
+#pragma unroll 1
+            for (U i = 0; i < 160; ++i) ram[OAM + i] = src ? src[i] : 0;
+            break;
+        }
+        default:
+            ram[OAM + (a & 511)] = x;
+        }
+    }
+};
+
+D U hl(const State &s) {
+    return (s.h << 8) | s.l;
+}
+D U pair(const State &s, U id, bool af = false) {
+    return id == 0   ? (s.b << 8) | s.c
+           : id == 1 ? (s.d << 8) | s.e
+           : id == 2 ? hl(s)
+           : af      ? (s.a << 8) | s.f
+                     : s.sp;
+}
+D void set_pair(State &s, U id, U v, bool af = false) {
+    U high = lo(v >> 8), low = lo(v);
+    if (!id) {
+        s.b = high;
+        s.c = low;
+    } else if (id == 1) {
+        s.d = high;
+        s.e = low;
+    } else if (id == 2) {
+        s.h = high;
+        s.l = low;
+    } else if (af) {
+        s.a = high;
+        s.f = low & 240;
+    } else
+        s.sp = word(v);
+}
+D bool condition(const State &s, U id) {
+    return bool(s.f & (id < 2 ? Z : C)) == bool(id & 1);
+}
+D U get(const State &s, U reg) {
+    return reg == 0   ? s.b
+           : reg == 1 ? s.c
+           : reg == 2 ? s.d
+           : reg == 3 ? s.e
+           : reg == 4 ? s.h
+           : reg == 5 ? s.l
+                      : s.a;
+}
+D void put(State &s, U reg, U v) {
+    if (reg == 0) s.b = v;
+    if (reg == 1) s.c = v;
+    if (reg == 2) s.d = v;
+    if (reg == 3) s.e = v;
+    if (reg == 4) s.h = v;
+    if (reg == 5) s.l = v;
+    if (reg == 7) s.a = v;
+}
+D void alu(State &s, U op, U v) {
+    U a = s.a, carry = (op == 1 || op == 3) ? (s.f >> 4) & 1 : 0;
+    U value = op < 2              ? a + v + carry
+              : op < 4 || op == 7 ? a - v - carry
+              : op == 4           ? a & v
+              : op == 5           ? a ^ v
+                                  : a | v;
+    s.f = zflag(lo(value));
+    if (op < 4 || op == 7)
+        s.f |= (op >= 2 ? N : 0) | (((a ^ v ^ value) & 16) << 1) | ((value & 256) >> 4);
+    else if (op == 4)
+        s.f |= H;
+    if (op != 7) s.a = lo(value);
+}
+D U rotate(State &s, U op, U v) {
+    U old = (s.f >> 4) & 1, low = v & 1, high = v >> 7;
+    U result = lo(op == 0   ? (v << 1) | high
+                  : op == 1 ? (v >> 1) | (low << 7)
+                  : op == 2 ? (v << 1) | old
+                  : op == 3 ? (v >> 1) | (old << 7)
+                  : op == 4 ? v << 1
+                  : op == 5 ? (v >> 1) | (v & 128)
+                  : op == 6 ? (v >> 4) | (v << 4)
+                            : v >> 1);
+    s.f = zflag(result) | ((op == 6 ? 0 : op & 1 ? low : high) << 4);
+    return result;
+}
+D void misc(State &s, U op) {
+    if (op < 4) {
+        s.a = rotate(s, op, s.a);
+        s.f &= C;
+    } else if (op == 4) {
+        bool sub = s.f & N, low = (s.f & H) || (!sub && (s.a & 15) > 9);
+        bool high = (s.f & C) || (!sub && s.a > 0x99);
+        U adj = (low ? 6 : 0) | (high ? 0x60 : 0);
+        s.a = lo(sub ? s.a - adj : s.a + adj);
+        s.f = zflag(s.a) | (s.f & N) | (high ? C : 0);
+    } else if (op == 5) {
+        s.a ^= 255;
+        s.f |= N | H;
+    } else if (op == 6)
+        s.f = (s.f & Z) | C;
+    else
+        s.f = (s.f & Z) | ((s.f ^ C) & C);
+}
+
+// Funnel stores through a single IO/mapper decoder. PUSH writes high first,
+// LD (a16),SP low first, including at the address-space wrap.
+struct Store {
+    U addr, data, count = 0, step = 1;
+    D void byte(U a, U x) {
+        addr = a;
+        data = x;
+        count = 1;
+    }
+    D void push(State &s, U x) {
+        s.sp = word(s.sp - 2);
+        addr = s.sp + 1;
+        data = (x >> 8) | (x << 8);
+        count = 2;
+        step = ~0u;
+    }
+    D void commit(State &s, const Bus &bus) {
+#pragma unroll 1
+        while (count) {
+            bus.write(s, addr, data);
+            --count;
+            addr += step;
+            data >>= 8;
+        }
+    }
+};
+
+// Skip complete, side-effect-free HRAM polling trips only. A trip that
+// could retire an interrupt, timer edge or frame is decoded normally.
+D U poll(State &s, const Bus &bus, U port) {
+    if (port < 128 || port == 255 || s.pc < 258 || s.pc >= 0x8000 || (s.pc & 16383) < 2 ||
+        (s.pc & 16383) > 16381 || (s.stat & 120) || s.delay || s.ime_delay || (s.ie & s.irq & 31))
+        return 0;
+    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    U test = __ldg(p), branch = __ldg(p + 1);
+    if ((test != 0xa7 && test != 0xb7) || (branch != 0x20 && branch != 0x28) || __ldg(p + 2) != 0xfb ||
+        (s.a == 0) != (branch == 0x28))
+        return 0;
+    U wait = FRAME - s.frame_cycle;
+    if (s.lcdc & 128) wait = min(wait, until_vblank(s));
+    if (s.tac & 4) wait = min(wait, edge(s));
+    U trips = (wait - 1) / 28;
+    if (!trips) return 0;
+    s.f = zflag(s.a) | (test == 0xa7 ? H : 0);
+    s.instr_count += 3 * trips - 1;
+    s.pc -= 2;
+    return 28 * trips;
+}
+
+// Like Blood's repeat_arithmetic, fold a straight-line INC/DEC/ADD/SUB
+// loop. Packed byte deltas avoid a dynamically indexed local register file.
+// Leave a complete trip before the next event to publish the final flags.
+D U arithmetic(State &s, const Bus &bus, U off) {
+    if (off < 238 || off >= 254 || s.pc < 256 || s.pc >= 0x8000 || (s.lcdc & 128) || (s.tac & 4) || s.delay ||
+        s.ime_delay || (s.ie & s.irq & 31))
+        return 0;
+    U len = 254 - off, cost = 4 * len + 12;
+    U budget = FRAME - s.frame_cycle;
+    if ((s.pc & 16383) + len + 2 > 16384 || budget <= 12 + 2 * cost) return 0;
+    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    Wide delta = 0, weight = 0;
+    U inc = 0;
+#pragma unroll 1
+    for (U i = 0; i < len; ++i) {
+        U op = __ldg(p + i);
+        if (op < 64 && (op & 6) == 4 && (op >> 3) != 6) {
+            U shift = op & 56;
+            U change = (op & 1) ? ~0u : 1;
+            if (shift == 56)
+                inc += change;
+            else {
+                U byte = lo((delta >> shift) + change);
+                delta = (delta & ~(Wide(255) << shift)) | (Wide(byte) << shift);
+            }
+        } else if ((op & 0xe8) == 0x80 && (op & 7) < 6) {
+            U reg = op & 7, shift = 8 * reg;
+            U v = get(s, reg) + lo(delta >> shift);
+            inc += op & 16 ? -v : v;
+            U byte = lo((weight >> shift) + ((op & 16) ? ~0u : 1));
+            weight = (weight & ~(Wide(255) << shift)) | (Wide(byte) << shift);
+        } else
+            return 0;
+    }
+    U n = (budget - 13) / cost - 1;
+    U slope = 0;
+#pragma unroll
+    for (U i = 0; i < 6; ++i) {
+        U d = lo(delta >> (8 * i));
+        slope += d * lo(weight >> (8 * i));
+        put(s, i, lo(get(s, i) + n * d));
+    }
+    s.a = lo(s.a + n * inc + ((n * (n - 1)) >> 1) * slope);
+    s.instr_count += n * (len + 1);
+    return n * cost;
+}
+
+// SM83 x/y/z decode. Read operands only when the instruction calls for
+// them, since banked reads can themselves materialize the emulated RTC.
+D U execute(State &s, const Bus &bus, U op, Store &store) {
+    U y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    if (op >= 0x40 && op < 0xc0) {
+        if (op == 0x76) {
+            s.halted = 1;
+            return 4;
+        }
+        U v = z == 6 ? bus.read(s, hl(s)) : get(s, z);
+        if (op >= 128)
+            alu(s, y, v);
+        else if (y == 6)
+            store.byte(hl(s), v);
+        else
+            put(s, y, v);
+        return z == 6 || (op < 128 && y == 6) ? 8 : 4;
+    }
+    if (op < 64) {
+        switch (z) {
+        case 0: {
+            if (y == 0) return 4;
+            if (y == 1) {
+                store = {bus.imm16(s), s.sp, 2, 1};
+                return 20;
+            }
+            if (y == 2) return 0; // STOP traps in ABI v7
+            U off = bus.fetch(s);
+            if (y != 3 && !condition(s, y & 3)) return 8;
+            s.pc = relative(s.pc, off);
+            return 12 + (y == 3 ? arithmetic(s, bus, off) : 0);
+        }
+        case 1: {
+            if (!q) {
+                set_pair(s, p, bus.imm16(s));
+                return 12;
+            }
+            U h = hl(s), v = pair(s, p), sum = h + v;
+            s.f = (s.f & Z) | (sum > 65535 ? C : 0) | (((h ^ v ^ sum) & 4096) >> 7);
+            set_pair(s, 2, sum);
+            return 8;
+        }
+        case 2: {
+            U addr = p < 2 ? pair(s, p) : hl(s);
+            if (q)
+                s.a = bus.read(s, addr);
+            else
+                store.byte(addr, s.a);
+            if (p >= 2) set_pair(s, 2, p == 2 ? addr + 1 : addr - 1);
+            return 8;
+        }
+        case 3:
+            set_pair(s, p, pair(s, p) + (q ? ~0u : 1));
+            return 8;
+        case 4:
+        case 5:
+        case 6: {
+            U value;
+            if (z == 6)
+                value = bus.fetch(s);
+            else {
+                U v = y == 6 ? bus.read(s, hl(s)) : get(s, y);
+                value = lo(z == 5 ? v - 1 : v + 1);
+                s.f = (s.f & C) | (z == 5 ? N : 0) | (((v ^ value) & 16) << 1) | zflag(value);
+            }
+            if (y == 6)
+                store.byte(hl(s), value);
+            else
+                put(s, y, value);
+            return y == 6 ? 12 : z == 6 ? 8 : 4;
+        }
+        default:
+            misc(s, y);
+            return 4;
+        }
+    }
+    if ((z == 0 && y < 4) || (z == 1 && (!q || p < 2))) {
+        if (!z && !condition(s, y)) return 8;
+        U v = bus.read(s, s.sp);
+        v |= bus.read(s, s.sp + 1) << 8;
+        s.sp = word(s.sp + 2);
+        if (z && !q) {
+            set_pair(s, p, v, true);
+            return 12;
+        }
+        s.pc = v;
+        if (op == 0xd9) s.ime = 1;
+        return z ? 16 : 20;
+    }
+    if (op == 0xc3 || (z == 2 && y < 4) || (z == 4 && y < 4) || op == 0xcd) {
+        U target = bus.imm16(s);
+        if (op != 0xc3 && op != 0xcd && !condition(s, y)) return 12;
+        bool call = z >= 4;
+        if (call) store.push(s, s.pc);
+        s.pc = target;
+        return call ? 24 : 16;
+    }
+    if ((z == 0 && !q) || z == 2) {
+        U addr = z == 0 ? 0xff00 + bus.fetch(s) : q ? bus.imm16(s) : 0xff00 + s.c;
+        if (p == 2)
+            store.byte(addr, s.a);
+        else {
+            s.a = bus.read(s, addr);
+            if (op == 0xf0) {
+                U skipped = poll(s, bus, lo(addr));
+                if (skipped) return skipped;
+            }
+        }
+        return !z ? 12 : q ? 16 : 8;
+    }
+    switch (z) {
+    case 0: {
+        U off = bus.fetch(s), carries = s.sp ^ off ^ (s.sp + off);
+        s.f = ((carries & 16) << 1) | ((carries & 256) >> 4);
+        U result = relative(s.sp, off);
+        if (y == 5) {
+            s.sp = result;
+            return 16;
+        }
+        set_pair(s, 2, result);
+        return 12;
+    }
+    case 1:
+        if (p == 2) {
+            s.pc = hl(s);
+            return 4;
+        }
+        s.sp = hl(s);
+        return 8;
+    case 3: {
+        if (y == 6 || y == 7) {
+            s.ime = y == 7;
+            s.ime_delay = 0;
+            return 4;
+        }
+        if (y != 1) return 0;
+        U cb = bus.fetch(s), reg = cb & 7, bit = (cb >> 3) & 7;
+        U v = reg == 6 ? bus.read(s, hl(s)) : get(s, reg);
+        if (cb < 64)
+            v = rotate(s, bit, v);
+        else if (cb < 128) {
+            s.f = (s.f & C) | H | zflag(v & (1u << bit));
+            return reg == 6 ? 12 : 8;
+        } else
+            v = cb < 192 ? v & ~(1u << bit) : v | (1u << bit);
+        if (reg == 6)
+            store.byte(hl(s), v);
+        else
+            put(s, reg, v);
+        return reg == 6 ? 16 : 8;
+    }
+    case 5:
+        if (q) return 0;
+        store.push(s, pair(s, p, true));
+        return 16;
+    case 6:
+        alu(s, y, bus.fetch(s));
+        return 8;
+    case 7:
+        store.push(s, s.pc);
+        s.pc = y << 3;
+        return 16;
+    default:
+        return 0;
+    }
+}
+
+D float norm(U x) {
+    return float(lo(x)) / 255.0f;
+}
+D void observe(const State &s, const B *w, float *out, GbSchedule plan) {
+    if (plan.observe) {
+        out[0] = float(s.pc) / 65535.f;
+        out[1] = float(s.sp) / 65535.f;
+        out[2] = norm(s.a);
+        out[3] = norm(s.f & 240);
+        out[4] = norm(s.b);
+        out[5] = norm(s.c);
+        out[6] = norm(s.d);
+        out[7] = norm(s.e);
+        out[8] = norm(s.h);
+        out[9] = norm(s.l);
+#pragma unroll
+        for (int j = 0; j < 16; ++j) out[j + 10] = norm(w[j]);
+        out[26] = norm(w[0] ^ w[1]);
+        out[27] = norm(w[2] + w[3] * 5);
+        out[28] = norm(w[4] ^ s.a);
+        out[29] = norm(w[5] + s.b);
+        out[30] = norm(w[6] ^ s.c);
+        out[31] = norm(w[7] + s.d);
+    }
+    if (plan.reward) out[32] = norm((w[0] + w[1] * 3) ^ s.a);
+}
+
+__global__ void emulate(Device v, const B *actions, GbSchedule plan) {
+    U id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= v.count) return;
+    State s;
+    transfer<false>(v, id, s);
+    Bus bus{v, v.ram + size_t(id) * RAM, v.cart_size ? v.cart + size_t(id) * v.cart_size : nullptr,
+            v.serial + size_t(id) * SERIAL};
+    Line *lines = id == 0 && plan.bg ? v.lines : nullptr;
+    s.action = plan.release ? actions[id] : 0;
+    U done = 0;
+    while (done < plan.frames && !s.trap) {
+        U on = s.lcdc & 128, was_halted = s.halted, op = 0, cycles;
+        if (was_halted)
+            cycles = sleep_ticks(s);
+        else {
+            op = bus.fetch(s);
+            Store store;
+            cycles = execute(s, bus, op, store);
+            if (!cycles) {
+                s.pc = word(s.pc - 1);
+                s.trap = 1;
+                s.trap_opcode = op;
+                atomicAdd(v.trapped, 1u);
+                break;
+            }
+            store.commit(s, bus);
+            if (s.ime_delay) {
+                s.ime = 1;
+                s.ime_delay = 0;
+            }
+            ++s.instr_count;
+        }
+        tick(s, cycles, bus.ram, lines);
+        U pending = s.ie & s.irq & 31;
+        if (pending) {
+            s.halted = 0;
+            if (s.ime) {
+                U bit = pending & -pending;
+                s.irq ^= bit;
+                s.ime = 0;
+                Store irq;
+                irq.push(s, s.pc);
+                irq.commit(s, bus);
+                s.pc = 0x40 + 8 * (__ffs(bit) - 1);
+                tick(s, 20, bus.ram, lines);
+                cycles += 20;
+            } else if (was_halted)
+                s.pc = word(s.pc + 1);
+        }
+        s.cycle_count += cycles;
+        s.frame_cycle += cycles;
+        if (on != (s.lcdc & 128)) {
+            if (!on) {
+                s.ly = s.dot = s.window = s.frame_cycle = 0;
+                status(s, 2);
+            } else
+                s.frame_cycle = was_halted ? 0 : op == 0xe0 ? cycles - 4 : cycles;
+        } else if (s.frame_cycle >= FRAME)
+            s.frame_cycle -= FRAME;
+        else
+            continue;
+        if (++done == plan.release) s.action = 0;
+    }
+    if (v.has_rtc) rtc_tick(s);
+    sync_io(s, bus.ram);
+    transfer<true>(v, id, s);
+    observe(s, bus.ram + WRAM, v.out + id * 33, plan);
+}
+
+D U color(U bits, U bit) {
+    return ((bits >> bit) & 1) | ((bits >> (bit + 7)) & 2);
+}
+D U tile_row(const B *ram, U tile, U row) {
+    U at = tile * 16 + row * 2;
+    return ram[at] | (ram[at + 1] << 8);
+}
+D U background(Line l, const B *ram, U x, U y) {
+    if (!(l.lcdc & 1)) return 0;
+    bool win = (l.lcdc & 32) && y >= l.wy && x + 7 >= l.wx;
+    U sx = lo(win ? x + 7 - l.wx : x + l.scx);
+    U sy = win ? l.window : lo(y + l.scy);
+    U map = l.lcdc & (win ? 64 : 8) ? 0x1c00 : 0x1800;
+    U tile = ram[map + (sy >> 3) * 32 + (sx >> 3)];
+    if (!(l.lcdc & 16) && tile < 128) tile += 256;
+    return color(tile_row(ram, tile, sy & 7), 7 - (sx & 7));
+}
+
+// One warp per scanline. Ballot the 40 sprites in OAM order, retain at
+// most ten rows in lanes 0..9, then broadcast those rows with shuffles.
+template <bool packed> __global__ void render(Device v) {
+    constexpr U mask = 0xffffffff, rows = packed ? 72 : 144;
+    U line = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, lane = threadIdx.x & 31;
+    U id = line / rows, y = (line % rows) * (packed ? 2 : 1);
+    if (id >= (packed ? v.count : 1)) return;
+    const B *ram = v.ram + size_t(id) * RAM;
+    Line l;
+    if constexpr (packed) {
+        const B *p = ram + IO;
+        l = {p[64], p[67], p[66], p[71], p[75], p[74], B(y - p[74]), p[72], p[73]};
+    } else
+        l = v.lines[y];
+    U height = l.lcdc & 4 ? 16 : 8;
+    U count = 0, sprite = 0;
+    if (l.lcdc & 2) {
+#pragma unroll
+        for (U i = 0; i < 40; i += 32) {
+            U obj = i + lane < 40 ? reinterpret_cast<const U *>(ram + OAM)[i + lane] : 0;
+            U sy = lo(obj), sx = lo(obj >> 8);
+            U bits = __ballot_sync(mask, sy && sy < 160 && sx && sx < 168 && y + 16 - sy < height);
+            U before = count;
+            count = min(10u, count + __popc(bits));
+            U pick = bits;
+            for (U j = before; j < lane && pick; ++j) pick &= pick - 1;
+            U row = __shfl_sync(mask, obj, max(0, __ffs(pick) - 1));
+            if (lane >= before && lane < count) sprite = row;
+        }
+        if (lane < count) {
+            U row = y + 16 - lo(sprite), tile = lo(sprite >> 16);
+            if (sprite & (64u << 24)) row = height - 1 - row;
+            if (height == 16) tile &= 254;
+            sprite = (sprite & 0xff000000) | (lo(sprite >> 8) << 16) | tile_row(ram, tile, row);
+        }
+    }
+    U result = 0;
+#pragma unroll
+    for (U i = 0; i < (packed ? 4 : 5); ++i) {
+        U x = packed ? lane * 8 + i * 2 : lane + i * 32;
+        U bg = background(l, ram, x, y);
+        U base = l.lcdc & 1 ? (l.bgp >> (2 * bg)) & 3 : 0;
+        U shade = base, best = 255;
+        for (U j = 0; j < count; ++j) {
+            U obj = __shfl_sync(mask, sprite, j);
+            U sx = lo(obj >> 16), attr = obj >> 24, px = x + 8 - sx;
+            if (px < 8 && sx < best) {
+                U c = color(obj, attr & 32 ? px : 7 - px);
+                if (c) {
+                    best = sx;
+                    U palette = attr & 16 ? l.obp1 : l.obp0;
+                    shade = (attr & 128) && bg ? base : (palette >> (2 * c)) & 3;
+                }
+            }
+        }
+        if constexpr (packed)
+            result |= shade << (2 * i);
+        else
+            v.frame[y * 160 + x] = shade;
+    }
+    if (packed && lane < 20) v.packed[line * 20 + lane] = result;
+}
+
+D void copy128(B *dst, const B *src, U bytes) {
+    for (U j = threadIdx.x; j < bytes / 16; j += blockDim.x)
+        reinterpret_cast<uint4 *>(dst)[j] = reinterpret_cast<const uint4 *>(src)[j];
+}
+
+// The snapshot is itself a one-environment vector. Use the same copy for
+// capture, initial broadcast and a complete masked restore, including IO.
+__global__ void reset(Device dst, Device src, U source, const B *mask) {
+    U id = blockIdx.x;
+    if (mask && !mask[id]) return;
+    U t = threadIdx.x;
+    if (t < WORDS) {
+        U &word = dst.planes[t * dst.count + id];
+        U value = src.planes[t * src.count + source];
+        // Maintain a count so restoring a subset neither hides an unmasked
+        // trap nor leaves a stale batch error after the last one is cleared.
+        if (t == offsetof(State, trap) / sizeof(U) && word != value)
+            atomicAdd(dst.trapped, value - word);
+        word = value;
+    }
+    if (t < 33) dst.out[33 * id + t] = src.out[33 * source + t];
+    copy128(dst.ram + size_t(id) * RAM, src.ram + size_t(source) * RAM, RAM);
+    copy128(dst.serial + size_t(id) * SERIAL, src.serial + size_t(source) * SERIAL, SERIAL);
+    copy128(dst.packed + size_t(id) * PACKED, src.packed + size_t(source) * PACKED, PACKED);
+    if (dst.cart_size)
+        copy128(dst.cart + size_t(id) * dst.cart_size, src.cart + size_t(source) * dst.cart_size,
+                dst.cart_size);
+    if (!id && !source) {
+        copy128(dst.frame, src.frame, SCREEN);
+        copy128(reinterpret_cast<B *>(dst.lines), reinterpret_cast<const B *>(src.lines), sizeof(Line) * 144);
+    }
+}
+
+__global__ void reconstruct(Device cache) {
+    U y = threadIdx.x;
+    if (y < 144) {
+        const B *p = cache.ram + IO;
+        cache.lines[y] = {p[64], p[67], p[66], p[71], p[75], p[74], B(y > p[74] ? y - p[74] : 0),
+                          p[72], p[73]};
+    }
+}
+__global__ void gather(Device v, U index, U *words) {
+    U t = threadIdx.x;
+    if (t < WORDS) words[t] = v.planes[t * v.count + index];
+}
+
+#define CHECK(expr)                                                                                          \
+    do {                                                                                                     \
+        cudaError_t code = (expr);                                                                           \
+        if (code != cudaSuccess) return code;                                                                \
+    } while (0)
+struct Context {
+    cudaStream_t stream{};
+    Device env{}, cache{};
+    U block{}, capacity{}, uploaded{}, *scratch{};
+    B *actions{}, *rom{}, *boot{};
+    void *storage{}, *image{};
+
+    cudaError_t allocate(Device &v, void *&base, U n, const GbConfig &cfg, U banks, U size) {
+        // One allocation per vector, including all outputs and the error flag.
+        size_t offset = 0;
+        auto region = [&](size_t bytes) {
+            size_t at = offset;
+            offset += (bytes + 127) & ~size_t(127);
+            return at;
+        };
+        size_t planes = region(sizeof(State) * n), ram = region(size_t(RAM) * n);
+        size_t cart = region(size_t(size) * n), serial = region(size_t(SERIAL) * n);
+        size_t packed = region(size_t(PACKED) * n), frame = region(SCREEN);
+        size_t lines = region(sizeof(Line) * 144), out = region(33 * sizeof(float) * n);
+        size_t trapped = region(sizeof(U));
+        CHECK(cudaMalloc(&base, offset));
+        CHECK(cudaMemsetAsync(base, 0, offset, stream));
+        auto b = static_cast<B *>(base);
+        v = {rom,
+             boot,
+             banks,
+             cfg.kind,
+             cfg.has_rtc,
+             size,
+             n,
+             reinterpret_cast<U *>(b + planes),
+             reinterpret_cast<U *>(b + trapped),
+             b + ram,
+             size ? b + cart : nullptr,
+             b + serial,
+             b + packed,
+             b + frame,
+             reinterpret_cast<Line *>(b + lines),
+             reinterpret_cast<float *>(b + out)};
+        return cudaSuccess;
+    }
+    ~Context() {
+        if (stream) cudaStreamSynchronize(stream);
+        cudaFree(storage);
+        cudaFree(image);
+        cudaFree(rom);
+        cudaFree(boot);
+        cudaFree(actions);
+        cudaFree(scratch);
+        if (stream) cudaStreamDestroy(stream);
+    }
+};
+Context *context(Wide h) {
+    return reinterpret_cast<Context *>(h);
+}
+constexpr auto H2D = cudaMemcpyHostToDevice, D2H = cudaMemcpyDeviceToHost;
+} // namespace
+
+extern "C" int gb_create(Wide *h, const GbConfig *cfg, const State *s, const B *rom, size_t nr, const B *boot,
+                         size_t nb, const B *ram, size_t nm, const B *cart, size_t nc, const B *serial,
+                         size_t ns, const B *lines, size_t nl, const float *obs, size_t no, float reward) {
+    *h = 0;
+    U n = cfg->count;
+    if (!n || n > (1u << 24) || !cfg->capacity || nr < 32768 || nr % 16384 || nb != 256 || nm != RAM ||
+        ns != SERIAL || nl != 144 * sizeof(Line) || no != 32 || nc % 8192 || nc > 131072 ||
+        (cfg->block_size != 64 && cfg->block_size != 128 && cfg->block_size != 256))
+        return cudaErrorInvalidValue;
+    if (size_t(s->rom0) + 16384 > nr || size_t(s->rom1) + 16384 > nr ||
+        (nc && size_t(s->ram_off) + 8192 > nc) || s->serial_len > SERIAL || s->frame_cycle >= FRAME ||
+        s->dot >= 456 || s->ly >= 154 || s->pc > 65535)
+        return cudaErrorInvalidValue;
+    auto c = new (std::nothrow) Context;
+    if (!c) return cudaErrorMemoryAllocation;
+    // Even on a partial initialization failure the owner can release the handle.
+    *h = reinterpret_cast<Wide>(c);
+    c->block = cfg->block_size;
+    c->capacity = cfg->capacity;
+    CHECK(cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking));
+    CHECK(cudaMalloc(&c->rom, nr));
+    CHECK(cudaMalloc(&c->boot, nb));
+    CHECK(cudaMalloc(&c->actions, size_t(n) * c->capacity));
+    CHECK(cudaMalloc(&c->scratch, sizeof(State)));
+    CHECK(c->allocate(c->env, c->storage, n, *cfg, nr / 16384, nc));
+    CHECK(c->allocate(c->cache, c->image, 1, *cfg, nr / 16384, nc));
+    Device v = c->cache;
+    CHECK(cudaMemcpyAsync(c->rom, rom, nr, H2D, c->stream));
+    CHECK(cudaMemcpyAsync(c->boot, boot, nb, H2D, c->stream));
+    CHECK(cudaMemcpyAsync(v.planes, s, sizeof(State), H2D, c->stream));
+    if (s->trap) CHECK(cudaMemcpyAsync(v.trapped, &s->trap, sizeof(U), H2D, c->stream));
+    CHECK(cudaMemcpyAsync(v.ram, ram, nm, H2D, c->stream));
+    if (nc) CHECK(cudaMemcpyAsync(v.cart, cart, nc, H2D, c->stream));
+    CHECK(cudaMemcpyAsync(v.serial, serial, ns, H2D, c->stream));
+    CHECK(cudaMemcpyAsync(v.lines, lines, nl, H2D, c->stream));
+    CHECK(cudaMemcpyAsync(v.out, obs, 32 * sizeof(float), H2D, c->stream));
+    CHECK(cudaMemcpyAsync(v.out + 32, &reward, sizeof(float), H2D, c->stream));
+    reset<<<n, 128, 0, c->stream>>>(c->env, v, 0, nullptr);
+    CHECK(cudaGetLastError());
+    return cudaStreamSynchronize(c->stream);
+}
+
+extern "C" void gb_destroy(Wide h) {
+    delete context(h);
+}
+extern "C" int gb_upload(Wide h, const B *data, size_t bytes) {
+    auto c = context(h);
+    U n = c->env.count;
+    if (bytes % n || bytes / n > c->capacity) return cudaErrorInvalidValue;
+    c->uploaded = bytes / n;
+    CHECK(cudaMemcpyAsync(c->actions, data, bytes, H2D, c->stream));
+    return cudaStreamSynchronize(c->stream);
+}
+extern "C" int gb_step_batch(Wide h, const GbSchedule *plan, U first, U steps) {
+    auto c = context(h);
+    Device v = c->env;
+    if (first > c->uploaded || steps > c->uploaded - first) return cudaErrorInvalidValue;
+    for (U i = 0; i < steps; ++i) {
+        emulate<<<(v.count + c->block - 1) / c->block, c->block, 0, c->stream>>>(
+            v, c->actions + size_t(first + i) * v.count, *plan);
+        if (plan->packed) render<true><<<v.count * 18, 128, 0, c->stream>>>(v);
+        if (plan->bg) render<false><<<36, 128, 0, c->stream>>>(v);
+    }
+    return cudaGetLastError();
+}
+extern "C" int gb_sync(Wide h, U *trapped) {
+    auto c = context(h);
+    CHECK(cudaMemcpyAsync(trapped, c->env.trapped, sizeof(U), D2H, c->stream));
+    return cudaStreamSynchronize(c->stream);
+}
+extern "C" int gb_capture(Wide h, U source) {
+    auto c = context(h);
+    if (source >= c->env.count) return cudaErrorInvalidValue;
+    reset<<<1, 128, 0, c->stream>>>(c->cache, c->env, source, nullptr);
+    if (source) {
+        reconstruct<<<1, 160, 0, c->stream>>>(c->cache);
+        render<false><<<36, 128, 0, c->stream>>>(c->cache);
+    }
+    return cudaGetLastError();
+}
+extern "C" int gb_restore(Wide h, U row, U times) {
+    auto c = context(h);
+    if (row >= c->uploaded) return cudaErrorInvalidValue;
+    for (U i = 0; i < times; ++i)
+        reset<<<c->env.count, 128, 0, c->stream>>>(c->env, c->cache, 0,
+                                                   c->actions + size_t(row) * c->env.count);
+    return cudaGetLastError();
+}
+extern "C" int gb_read(Wide h, U id, State *state, B *ram, size_t nm, B *cart, size_t nc, B *serial,
+                       size_t ns, B *lines, size_t nl, float *obs, size_t no, float *reward, B *packed,
+                       size_t np, B *frame, size_t nf) {
+    auto c = context(h);
+    Device v = c->env;
+    if (id >= v.count || nm != RAM || nc != v.cart_size || ns != SERIAL || no != 32 || np != PACKED ||
+        nl != (id ? 0 : sizeof(Line) * 144) || nf != (id ? 0 : SCREEN))
+        return cudaErrorInvalidValue;
+    gather<<<1, 64, 0, c->stream>>>(v, id, c->scratch);
+    CHECK(cudaGetLastError());
+    CHECK(cudaMemcpyAsync(state, c->scratch, sizeof(State), D2H, c->stream));
+    CHECK(cudaMemcpyAsync(ram, v.ram + size_t(id) * nm, nm, D2H, c->stream));
+    if (nc) CHECK(cudaMemcpyAsync(cart, v.cart + size_t(id) * nc, nc, D2H, c->stream));
+    CHECK(cudaMemcpyAsync(serial, v.serial + size_t(id) * ns, ns, D2H, c->stream));
+    if (!id) {
+        CHECK(cudaMemcpyAsync(lines, v.lines, nl, D2H, c->stream));
+        CHECK(cudaMemcpyAsync(frame, v.frame, nf, D2H, c->stream));
+    }
+    CHECK(cudaMemcpyAsync(obs, v.out + 33 * id, 32 * sizeof(float), D2H, c->stream));
+    CHECK(cudaMemcpyAsync(reward, v.out + 33 * id + 32, sizeof(float), D2H, c->stream));
+    CHECK(cudaMemcpyAsync(packed, v.packed + size_t(id) * np, np, D2H, c->stream));
+    return cudaStreamSynchronize(c->stream);
+}

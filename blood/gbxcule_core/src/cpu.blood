@@ -96,22 +96,29 @@ fn pop(mut m: Machine, mem: Memory, cart: Cartridge) -> u64 {
     lo | (read8(mut m, mem, cart, sp + 1) << 8)
 }
 
+@inline(always)
+@overflow(wrap)
+fn Cpu.cb_value(mut r: Cpu, op: u64, y: u64, v: u64) -> u64 {
+    let bit = 1u64 << y
+    match op >> 6 {
+        0 => r.rotate(y, v),
+        1 => {
+            r.f = (r.f & C) | H | zero(v & bit)
+            v
+        },
+        2 => v & (255 ^ bit),
+        _ => v | bit,
+    }
+}
+
 @overflow(wrap)
 fn cb(mut m: Machine, mut mem: Memory, cart: Cartridge) -> u64 {
     let op = fetch(mut m, mem, cart)
     let z = op & 7
     let y = (op >> 3) & 7
     let v = reg(mut m, mem, cart, z)
-    let bit = 1u64 << y
-    let value = match op >> 6 {
-        0 => m.cpu.rotate(y, v),
-        1 => {
-            m.cpu.f = (m.cpu.f & C) | H | zero(v & bit)
-            return if z == 6 { 12 } else { 8 }
-        },
-        2 => v & (255 ^ bit),
-        _ => v | bit,
-    }
+    let value = m.cpu.cb_value(op, y, v)
+    if op >> 6 == 1 { return if z == 6 { 12 } else { 8 } }
     put(mut m, mut mem, cart, z, value)
     if z == 6 { 16 } else { 8 }
 }
@@ -317,46 +324,419 @@ fn interrupt(mut m: Machine, mut mem: Memory, cart: Cartridge, pending: u64) {
     m.cpu.pc = vector
 }
 
-// When no timer or LCD event can fire, run register-only instructions up
-// to the next bus access or frame boundary. Keeping this loop independent
-// of mutable memory lets LLVM scalarize the registers. Never speculate
-// across the boot ROM or a bank boundary.
+// Only plain RAM is safe here. IO, the boot overlay and mapper writes must
+// return to the scalar decoder, which sees the fully retired hardware state.
+@inline(always)
+@overflow(wrap)
+fn direct(addr: u64) -> u64 {
+    if addr >= 0xc000 && addr < 0xfe00 { return WRAM + (addr & 8191) }
+    if addr >= 0xff80 && addr < 0xffff { return IO + (addr & 255) }
+    if addr >= 0x8000 && addr < 0xa000 { return addr - 0x8000 }
+    RAM_BYTES
+}
+
+// A value outside the byte range signals an IO, mapper or boot read.
+@inline(always)
+@overflow(wrap)
+fn plain_read(rom: [u8], banks: Banks, ram: [u8], addr: u64) -> u64 {
+    if addr < 0x8000 {
+        if addr < 256 && banks.boot { return 256 }
+        let base = if addr < 0x4000 { banks.rom0_off } else { banks.rom1_off }
+        return rom[base + (addr & 16383)].to_u64()
+    }
+    let at = direct(addr)
+    if at == RAM_BYTES { 256 } else { ram[at].to_u64() }
+}
+
+// A short unconditional back edge containing only INC/DEC and ADD/SUB
+// r8 is affine modulo 256. Every source changes by a constant per trip,
+// so the accumulator's successive increments form an arithmetic series.
+// Execute the final trip normally for its flags. No bus or flag reads,
+// speculative writes, or cycles beyond the current event horizon.
 @inline(never)
 @overflow(wrap)
-fn register_run(mut cpu: Cpu, rom: [u8], base: u64, limit: u64) -> u64 {
+fn repeat_arithmetic(mut r: Cpu, rom: [u8], start: u64, len: u64, budget: u64) -> u64 {
+    let cost = 4 * len + 12
+    let count = budget / cost
+    if count < 2 { return 0 }
+    let delta = [0u64; 8]
+    let weight = [0u64; 6]
+    for i in 0..len {
+        let op = rom[start+i].to_u64()
+        if op < 64 && (op & 6) == 4 {
+            let reg = op >> 3
+            if reg == 6 { return 0 }
+            if (op & 1) == 0 { delta[reg] += 1 } else { delta[reg] -= 1 }
+        } else if (op & 0xe8) == 0x80 && (op & 7) < 6 {
+            let reg = op & 7
+            let v = r.get8(reg) + delta[reg]
+            if (op & 16) == 0 {
+                delta[7] += v
+                weight[reg] += 1
+            } else {
+                delta[7] -= v
+                weight[reg] -= 1
+            }
+        } else { return 0 }
+    }
+    let slope: u64 = 0
+    for i in 0..6 { slope += weight[i] * delta[i] }
+    let n = count - 1
+    r.a = (r.a + n * delta[7] + ((n * (n-1)) >> 1) * slope) & 255
+    for i in 0..6 {
+        let v = r.get8(i)
+        r.set8(i, (v + n * delta[i]) & 255)
+    }
+    for i in 0..len {
+        let op = rom[start+i].to_u64()
+        if op < 64 {
+            let reg = op >> 3
+            let v = r.get8(reg)
+            let result = r.inc_dec(v, (op & 1) != 0)
+            r.set8(reg, result)
+        } else {
+            let v = r.get8(op & 7)
+            r.alu((op >> 3) & 7, v)
+        }
+    }
+    r.instr_count += count * (len+1)
+    cost * count
+}
+
+// Maximum T-cycles, indexed by the base opcode. Conditional branches
+// use the taken cost. CB includes a possible indirect write. The scalar
+// decoder handles all invalid opcodes and instructions outside this subset.
+const MAX_CYCLES: [u8; 256] = [
+    4, 12, 8, 8, 4, 4, 8, 4, 20, 8, 8, 8, 4, 4, 8, 4,
+    4, 12, 8, 8, 4, 4, 8, 4, 12, 8, 8, 8, 4, 4, 8, 4,
+    12, 12, 8, 8, 4, 4, 8, 4, 12, 8, 8, 8, 4, 4, 8, 4,
+    12, 12, 8, 8, 12, 12, 12, 4, 12, 8, 8, 8, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    8, 8, 8, 8, 8, 8, 4, 8, 4, 4, 4, 4, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    4, 4, 4, 4, 4, 4, 8, 4, 4, 4, 4, 4, 4, 4, 8, 4,
+    20, 12, 16, 16, 24, 16, 8, 16, 20, 16, 16, 16, 24, 24, 8, 16,
+    20, 12, 16, 0, 24, 16, 8, 16, 20, 16, 16, 0, 24, 0, 8, 16,
+    12, 12, 8, 0, 0, 16, 8, 16, 16, 4, 16, 0, 0, 0, 8, 16,
+    12, 12, 8, 4, 0, 16, 8, 16, 12, 8, 16, 4, 0, 0, 8, 16,
+]
+
+// Decode in the current immutable ROM bank. Near the horizon, bound the
+// next instruction before it can mutate state. Leave the instruction that
+// reaches a timer, LCD or frame event to the scalar scheduler.
+@inline(never)
+@overflow(wrap)
+fn register_run(mut cpu: Cpu, rom: [u8], banks: Banks, limit: u64, mut ram: [u8]) -> u64 {
     let r = cpu.clone()
+    let base = if r.pc < 0x4000 { banks.rom0_off } else { banks.rom1_off }
     let bank = r.pc & 0xc000
     let elapsed: u64 = 0
-    while elapsed < limit && (r.pc & 0xc000) == bank && r.pc >= 256 {
-        let index = base + (r.pc & 0x3fff)
+    let lo = if bank == 0 && banks.boot { 256u64 } else { bank }
+    let size = bank + 16384 - lo
+    // Unsigned subtraction rejects addresses below this bank and the boot overlay.
+    let bias = base - bank
+    while r.pc - lo < size {
+        let pos = r.pc - bank
+        let index = bias + r.pc
         let op = rom[index].to_u64()
+        if elapsed + MAX_CYCLES[op].to_u64() >= limit { break }
         let y = (op >> 3) & 7
         let z = op & 7
-        if op >= 0x80 && op < 0xc0 && z != 6 {
-            let v = r.get8(z)
-            r.alu(y, v)
-        } else if op < 0x40 && (z == 4 || z == 5) && y != 6 {
-            let v = r.get8(y)
-            let result = r.inc_dec(v, z == 5)
-            r.set8(y, result)
-        } else if op == 0x18 || (op >= 0x20 && op < 0x40 && z == 0) {
-            if (r.pc & 0x3fff) == 0x3fff { break }
-            r.pc += 1
-            elapsed += 4
-            if op == 0x18 || r.condition(y & 3) {
-                r.pc = relative(r.pc, rom[index+1].to_u64())
+        match op {
+            0 => {},
+            0x04 | 0x05 => { let v = r.b
+                r.b = r.inc_dec(v, z == 5) },
+            0x0c | 0x0d => { let v = r.c
+                r.c = r.inc_dec(v, z == 5) },
+            0x14 | 0x15 => { let v = r.d
+                r.d = r.inc_dec(v, z == 5) },
+            0x1c | 0x1d => { let v = r.e
+                r.e = r.inc_dec(v, z == 5) },
+            0x24 | 0x25 => { let v = r.h
+                r.h = r.inc_dec(v, z == 5) },
+            0x2c | 0x2d => { let v = r.l
+                r.l = r.inc_dec(v, z == 5) },
+            0x3c | 0x3d => { let v = r.a
+                r.a = r.inc_dec(v, z == 5) },
+            0xa7 => { r.f = zero(r.a) | H },
+            0xb7 => { r.f = zero(r.a) },
+            0xe9 => { r.pc = r.hl() - 1 },
+            0x36 => {
+                if pos == 16383 { break }
+                let at = direct(r.hl())
+                if at == RAM_BYTES { break }
+                ram[at] = rom[index+1]
+                r.pc += 1
+                elapsed += 8
+            },
+            0x34 | 0x35 => {
+                let at = direct(r.hl())
+                if at == RAM_BYTES { break }
+                ram[at] = r.inc_dec(ram[at].to_u64(), z == 5).to_u8()
+                elapsed += 8
+            },
+            0x47 => { r.b = r.a },
+            0x4f => { r.c = r.a },
+            0x57 => { r.d = r.a },
+            0x5f => { r.e = r.a },
+            0x67 => { r.h = r.a },
+            0x6f => { r.l = r.a },
+            0x78 => { r.a = r.b },
+            0x79 => { r.a = r.c },
+            0x7a => { r.a = r.d },
+            0x7b => { r.a = r.e },
+            0x7c => { r.a = r.h },
+            0x7d => { r.a = r.l },
+            0xfe => {
+                if pos == 16383 { break }
+                r.alu(7, rom[index+1].to_u64())
+                r.pc += 1
                 elapsed += 4
-            }
-        } else if op >= 0x40 && op < 0x80 && y != 6 && z != 6 {
-            let v = r.get8(z)
-            r.set8(y, v)
-        } else if op != 0 { break }
+            },
+            0xc6 => {
+                if pos == 16383 { break }
+                r.alu(0, rom[index+1].to_u64())
+                r.pc += 1
+                elapsed += 4
+            },
+            0xe6 => {
+                if pos == 16383 { break }
+                r.alu(4, rom[index+1].to_u64())
+                r.pc += 1
+                elapsed += 4
+            },
+            0x3e => {
+                if pos == 16383 { break }
+                r.a = rom[index+1].to_u64()
+                r.pc += 1
+                elapsed += 4
+            },
+            0x7e => {
+                let v = plain_read(rom, banks, ram, r.hl())
+                if v > 255 { break }
+                r.a = v
+                elapsed += 4
+            },
+            0xbe => {
+                let v = plain_read(rom, banks, ram, r.hl())
+                if v > 255 { break }
+                r.alu(7, v)
+                elapsed += 4
+            },
+            0x80 => { let v = r.b
+                r.alu(0, v) },
+            0xaf => { r.a = 0
+                r.f = Z },
+            0x18 | 0x20 | 0x28 | 0x30 | 0x38 => {
+                if pos == 16383 { break }
+                r.pc += 1
+                elapsed += 4
+                if op == 0x18 || r.condition(y & 3) {
+                    let off = rom[index+1].to_u64()
+                    r.pc = relative(r.pc, off)
+                    elapsed += 4
+                    if op == 0x18 && off >= 238 && off < 254 && pos >= 254-off &&
+                        r.pc >= 255 && elapsed + 256 < limit {
+                        let len = 254-off
+                        r.pc = (r.pc + 1) & 65535
+                        r.instr_count += 1
+                        // Pass the committed CPU to the cold path. Taking the address
+                        // of r here would force the entire hot loop onto the stack.
+                        cpu = r
+                        return elapsed + 4 + repeat_arithmetic(mut cpu, rom, index-len, len, limit-elapsed-5)
+                    }
+                }
+            },
+            0xe0 | 0xf0 => {
+                if pos == 16383 { break }
+                let port = rom[index+1].to_u64()
+                if port < 128 || port == 255 { break }
+                if op == 0xe0 { ram[IO+port] = r.a.to_u8() }
+                else { r.a = ram[IO+port].to_u64() }
+                r.pc += 1
+                elapsed += 8
+            },
+            0xc3 | 0xc2 | 0xca | 0xd2 | 0xda | 0xcd | 0xea | 0xfa => {
+                if pos >= 16382 { break }
+                let target = rom[index+1].to_u64() | (rom[index+2].to_u64() << 8)
+                if op == 0xea || op == 0xfa {
+                    let at = direct(target)
+                    if at == RAM_BYTES { break }
+                    if op == 0xea { ram[at] = r.a.to_u8() } else { r.a = ram[at].to_u64() }
+                    r.pc += 2
+                    elapsed += 12
+                } else if op == 0xc3 || op == 0xcd || r.condition(y) {
+                    if op == 0xcd {
+                        if r.sp < 0xc002 || r.sp > 0xe000 { break }
+                        let sp = r.sp - 2
+                        r.sp = sp
+                        ram[WRAM+(sp & 8191)] = (r.pc+3).to_u8()
+                        ram[WRAM+(sp & 8191)+1] = ((r.pc+3) >> 8).to_u8()
+                        elapsed += 8
+                    }
+                    r.pc = target - 1
+                    elapsed += 12
+                } else {
+                    r.pc += 2
+                    elapsed += 8
+                }
+            },
+            0xc9 | 0xc0 | 0xc8 | 0xd0 | 0xd8 => {
+                if op != 0xc9 && !r.condition(y) { elapsed += 4 }
+                else {
+                    if r.sp < 0xc000 || r.sp >= 0xdfff { break }
+                    let at = WRAM + (r.sp & 8191)
+                    r.pc = (ram[at].to_u64() | (ram[at+1].to_u64() << 8)) - 1
+                    r.sp += 2
+                    elapsed += if op == 0xc9 { 12u64 } else { 16u64 }
+                }
+            },
+            0xc5 | 0xd5 | 0xe5 | 0xf5 => {
+                if r.sp < 0xc002 || r.sp > 0xe000 { break }
+                let value = r.pair(y >> 1, true)
+                r.sp -= 2
+                let at = WRAM + (r.sp & 8191)
+                ram[at] = value.to_u8()
+                ram[at+1] = (value >> 8).to_u8()
+                elapsed += 12
+            },
+            0xc1 | 0xd1 | 0xe1 | 0xf1 => {
+                if r.sp < 0xc000 || r.sp >= 0xdfff { break }
+                let at = WRAM + (r.sp & 8191)
+                r.set_pair(y >> 1, ram[at].to_u64() | (ram[at+1].to_u64() << 8), true)
+                r.sp += 2
+                elapsed += 8
+            },
+            0x12 => {
+                let at = direct(r.pair(1, false))
+                if at == RAM_BYTES { break }
+                ram[at] = r.a.to_u8()
+                elapsed += 4
+            },
+            0x1a => {
+                let v = plain_read(rom, banks, ram, r.pair(1, false))
+                if v > 255 { break }
+                r.a = v
+                elapsed += 4
+            },
+            0x02 | 0x0a | 0x22 | 0x2a | 0x32 | 0x3a => {
+                let addr = if op < 32 { r.pair(y >> 1, false) } else { r.hl() }
+                if (op & 8) == 0 {
+                    let at = direct(addr)
+                    if at == RAM_BYTES { break }
+                    ram[at] = r.a.to_u8()
+                } else {
+                    let v = plain_read(rom, banks, ram, addr)
+                    if v > 255 { break }
+                    r.a = v
+                }
+                if op >= 32 { r.set_pair(2, if op < 48 { addr + 1 } else { addr - 1 }, false) }
+                elapsed += 4
+            },
+            0x09 | 0x19 | 0x29 | 0x39 => {
+                let hl = r.hl()
+                let value = r.pair(y >> 1, false)
+                let sum = hl + value
+                r.f = (r.f & Z) | flag(sum > 65535, C) | (((hl ^ value ^ sum) & 4096) >> 7)
+                r.set_pair(2, sum, false)
+                elapsed += 4
+            },
+            0xcb => {
+                if pos == 16383 { break }
+                let ext = rom[index+1].to_u64()
+                let id = ext & 7
+                let v = r.get8(id)
+                let at = RAM_BYTES
+                if id == 6 {
+                    at = direct(r.hl())
+                    if at == RAM_BYTES { break }
+                    v = ram[at].to_u64()
+                }
+                if (ext >> 6) == 1 {
+                    r.f = (r.f & C) | H | zero(v & (1u64 << ((ext >> 3) & 7)))
+                } else {
+                    let result = r.cb_value(ext, (ext >> 3) & 7, v)
+                    if id == 6 { ram[at] = result.to_u8() } else { r.set8(id, result) }
+                }
+                r.pc += 1
+                elapsed += if id != 6 { 4u64 } else if (ext >> 6) == 1 { 8u64 } else { 12u64 }
+            },
+            0x21 => {
+                if pos >= 16382 { break }
+                r.l = rom[index+1].to_u64()
+                r.h = rom[index+2].to_u64()
+                r.pc += 2
+                elapsed += 8
+            },
+            0x01 | 0x11 | 0x31 => {
+                if pos >= 16382 { break }
+                r.set_pair(y >> 1, rom[index+1].to_u64() | (rom[index+2].to_u64() << 8), false)
+                r.pc += 2
+                elapsed += 8
+            },
+            0x13 => { let v = r.pair(1, false) + 1
+                r.set_pair(1, v, false)
+                elapsed += 4 },
+            0x23 => { let v = r.hl() + 1
+                r.set_pair(2, v, false)
+                elapsed += 4 },
+            0x03 | 0x33 | 0x0b | 0x1b | 0x2b | 0x3b => {
+                let v = r.pair(y >> 1, false)
+                r.set_pair(y >> 1, if (y & 1) == 0 { v + 1 } else { v - 1 }, false)
+                elapsed += 4
+            },
+            _ => {
+                if op >= 0x40 && op < 0xc0 && op != 0x76 {
+                    let v = r.get8(z)
+                    if z == 6 {
+                        v = plain_read(rom, banks, ram, r.hl())
+                        if v > 255 { break }
+                        elapsed += 4
+                    }
+                    if op >= 0x80 { r.alu(y, v) }
+                    else if y != 6 { r.set8(y, v) }
+                    else {
+                        let at = direct(r.hl())
+                        if at == RAM_BYTES { break }
+                        ram[at] = v.to_u8()
+                        elapsed += 4
+                    }
+                } else if z == 6 && op != 0x76 && op != 0x36 && pos < 16383 {
+                    let v = rom[index+1].to_u64()
+                    if op < 0x40 { r.set8(y, v) } else { r.alu(y, v) }
+                    r.pc += 1
+                    elapsed += 4
+                } else { break }
+            },
+        }
         r.pc = (r.pc + 1) & 65535
         r.instr_count += 1
         elapsed += 4
     }
     cpu = r
     elapsed
+}
+
+// Detect the side-effect-free LDH A,(HRAM) / AND or OR A / JR Z or NZ
+// polling idiom. Each taken trip costs 28 cycles and reads the same byte.
+// Retire whole trips only, leaving the interrupting instruction to execute.
+@inline(never)
+@overflow(wrap)
+fn poll(mut r: Cpu, rom: [u8], at: u64, ram: [u8], budget: u64) -> u64 {
+    let port = rom[at+1].to_u64()
+    if port < 128 || port == 255 || (rom[at+2] != 0xa7 && rom[at+2] != 0xb7) ||
+        (rom[at+3] != 0x20 && rom[at+3] != 0x28) || rom[at+4] != 0xfb { return 0 }
+    let a = ram[IO+port].to_u64()
+    if (a == 0) != (rom[at+3] == 0x28) { return 0 }
+    let n = (budget-1) / 28
+    r.a = a
+    r.f = zero(a) | flag(rom[at+2] == 0xa7, H)
+    r.instr_count += 3*n
+    28*n
 }
 
 @derive(Copy, Eq)
@@ -378,11 +758,50 @@ pub fn emulate(mut env: Env, cart: Cartridge, action: u64, frames: u64, release:
         let cycles: u64 = 0
         if was_halted {
             cycles = m.sleep_ticks()
-        } else if was_on == 0 && (m.timer.tac & 4) == 0 && m.timer.delay == 0 &&
-                !m.cpu.ime_delay && (m.ie & m.if_reg & 31) == 0 && m.cpu.pc < 0x8000 {
-            let base = if m.cpu.pc < 0x4000 { m.banks.rom0_off } else { m.banks.rom1_off }
+        } else if m.cpu.pc >= 0xff80 && m.cpu.pc <= 0xfffc && !m.cpu.ime_delay &&
+                m.timer.delay == 0 && (m.ie & m.if_reg & 31) == 0 {
+            // Count down a stable DEC r8 / JR NZ,-3 in HRAM. Leave the
+            // final (untaken) branch and all event crossings to execute.
+            let at = IO + (m.cpu.pc & 255)
+            let dec = env.memory.ram[at].to_u64()
+            if (dec & 0xc7) == 5 && dec != 0x35 && env.memory.ram[at+1] == 32 &&
+                    env.memory.ram[at+2] == 253 {
+                let budget = CYCLES_PER_FRAME - m.cpu.cycle_in_frame
+                if (m.timer.tac & 4) != 0 { budget = std.num.min(budget, m.timer.until_edge()) }
+                if was_on != 0 { budget = std.num.min(budget, m.ppu.next_dot.saturating_sub(m.ppu.scanline_cycle)) }
+                let reg = dec >> 3
+                let count = (m.cpu.get8(reg) - 1) & 255
+                let n = std.num.min(count, budget.saturating_sub(1) >> 4)
+                if n != 0 {
+                    let result = m.cpu.inc_dec(count + 2 - n, true)
+                    m.cpu.set8(reg, result)
+                    m.cpu.instr_count += n*2
+                    cycles = 16*n
+                }
+            }
+        } else if m.cpu.pc < 0x8000 && !m.cpu.ime_delay && m.timer.delay == 0 &&
+                (m.ie & m.if_reg & 31) == 0 {
             let budget = CYCLES_PER_FRAME - m.cpu.cycle_in_frame
-            cycles = register_run(mut m.cpu, cart.rom, base, budget)
+            if (m.timer.tac & 4) != 0 { budget = std.num.min(budget, m.timer.until_edge()) }
+            let base = if m.cpu.pc < 0x4000 { m.banks.rom0_off } else { m.banks.rom1_off }
+            let pos = m.cpu.pc & 16383
+            if budget > 28 && m.cpu.pc >= 256 && pos <= 16379 && cart.rom[base+pos] == 0xf0 &&
+                    (m.ppu.stat & 120) == 0 {
+                let wait = if was_on != 0 { std.num.min(budget, m.ppu.until_vblank()) } else { budget }
+                if wait > 28 { cycles = poll(mut m.cpu, cart.rom, base+pos, env.memory.ram, wait) }
+            }
+            if was_on != 0 {
+                budget = std.num.min(budget, m.ppu.next_dot.saturating_sub(m.ppu.scanline_cycle))
+            }
+            if budget > 8 && cycles == 0 && m.ppu.next_dot != 0 {
+                let dt = register_run(mut m.cpu, cart.rom, m.banks, budget, mut env.memory.ram)
+                // The run cannot raise an IRQ or change the LCD. Commit the
+                // elapsed time, then retire its stopping instruction below.
+                m.cpu.cycle_count += dt
+                m.cpu.cycle_in_frame += dt
+                m.timer.div = (m.timer.div + dt) & 65535
+                if was_on != 0 { m.ppu.scanline_cycle += dt }
+            }
         }
         if cycles == 0 {
             let delayed = m.cpu.ime_delay

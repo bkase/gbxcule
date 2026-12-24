@@ -14,6 +14,7 @@ pub fn read8(mut m: Machine, mem: Memory, cart: Cartridge, addr: u64) -> u64 {
     read_other(mut m, mem, cart, a)
 }
 
+@cold
 @overflow(wrap)
 fn read_other(mut m: Machine, mem: Memory, cart: Cartridge, a: u64) -> u64 {
     if a < 0xa000 { return mem.ram[a & 8191].to_u64() }
@@ -60,6 +61,7 @@ pub fn write8(mut m: Machine, mut mem: Memory, cart: Cartridge, addr: u64, value
     } else { write_other(mut m, mut mem, cart, a, value & 255) }
 }
 
+@cold
 @overflow(wrap)
 fn write_other(mut m: Machine, mut mem: Memory, cart: Cartridge, a: u64, v: u64) {
     if m.py.active && a >= 0xff00 && py_io(mut m, mut mem, a, v) { return }
@@ -99,9 +101,12 @@ fn write_other(mut m: Machine, mut mem: Memory, cart: Cartridge, a: u64, v: u64)
         0xff04 | 0xff05 | 0xff06 | 0xff07 => m.timer.write(a & 255, v),
         0xff0f => { m.if_reg = v & 31 },
         0xffff => { m.ie = v & 31 },
-        0xff40 => { m.ppu.lcdc = v },
-        0xff41 => { m.ppu.stat = v },
-        0xff45 => { m.ppu.lyc = v },
+        0xff40 => { m.ppu.lcdc = v
+            m.ppu.next_dot = 0 },
+        0xff41 => { m.ppu.stat = v
+            m.ppu.next_dot = 0 },
+        0xff45 => { m.ppu.lyc = v
+            m.ppu.next_dot = 0 },
         0xff4a => { m.ppu.wy = v },
         0xff46 => {
             mem.ram[IO+70] = v.to_u8()

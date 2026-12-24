@@ -1,0 +1,116 @@
+namespace gbxcule_cuda
+
+@repr(C)
+@derive(Copy)
+pub struct Config { count: u32, kind: u32, has_rtc: u32, block_size: u32, capacity: u32 }
+@repr(C)
+@derive(Copy)
+pub struct Plan { frames: u32, release: u32, observe: u32, reward: u32, packed: u32, bg: u32 }
+@repr(C)
+pub struct Wire {
+    instr_count: u64, cycle_count: u64, live: u64, snapshot: u64, sub: u64, last: u64,
+    pc: u32, sp: u32, a: u32, f: u32, b: u32, c: u32, d: u32, e: u32, h: u32, l: u32,
+    ime: u32, ime_delay: u32, halted: u32, frame_cycle: u32, trap: u32, trap_opcode: u32,
+    ie: u32, irq: u32, select: u32, action: u32, serial_len: u32, overflow: u32,
+    div: u32, tac: u32, tima: u32, tma: u32, delay: u32,
+    lcdc: u32, ly: u32, lyc: u32, wy: u32, stat: u32, prev: u32, dot: u32, window: u32, next_dot: u32,
+    boot: u32, enabled: u32, lo: u32, hi: u32, bank: u32, mode: u32, rom0: u32, rom1: u32,
+    ram_off: u32, rtc_sel: u32, latched: u32, reserved: u32 = 0,
+}
+
+pub extern service CudaRuntime {
+    fn create(mut handle: u64, config: Config, state: Wire, rom: [u8], boot: [u8],
+              ram: [u8], cart: [u8], serial: [u8], lines: [u8], obs: [f32], reward: f32) -> i32 = "gb_create";
+    fn destroy(handle: u64) = "gb_destroy";
+    fn upload(handle: u64, actions: [u8]) -> i32 = "gb_upload";
+    fn batch(handle: u64, plan: Plan, first: u32, steps: u32) -> i32 = "gb_step_batch";
+    fn sync(handle: u64, mut trapped: u32) -> i32 = "gb_sync";
+    fn capture(handle: u64, index: u32) -> i32 = "gb_capture";
+    fn restore(handle: u64, row: u32, times: u32) -> i32 = "gb_restore";
+    fn read(handle: u64, index: u32, mut state: Wire, mut ram: [u8], mut cart: [u8],
+            mut serial: [u8], mut lines: [u8], mut obs: [f32], mut reward: f32,
+            mut packed: [u8], mut frame: [u8]) -> i32 = "gb_read";
+}
+
+pub struct Error { op: str, code: i32 }
+
+fn checked(op: str, code: i32) fails { Error } {
+    if code != 0 { fail Error { op: op.clone(), code } }
+}
+
+fn narrow(n: u64) -> u32 fails { Error } {
+    if n > 0xffffffff { fail Error { op: "integer out of range", code: 1 } }
+    n.to_u32()
+}
+
+// Own the stream and its snapshot for exactly the lifetime of this handle.
+// All operations on a vector are ordered on that stream.
+pub linear struct VecCudaEnv { priv handle: u64 }
+
+pub fn VecCudaEnv.new(cart: gbxcule_core.Cartridge, initial: gbxcule_core.Env,
+        count: u64, block_size: u64, capacity: u64) -> VecCudaEnv needs { CudaRuntime } fails { Error } {
+    let kind: u32 = match cart.spec.kind { .RomOnly => 0, .Mbc1 => 1, .Mbc3 => 3 }
+    let config = Config { count: narrow(count)?, kind, has_rtc: bit(cart.spec.has_rtc),
+        block_size: narrow(block_size)?, capacity: narrow(capacity)? }
+    let wire = encode(initial.state)
+    let lines = encode_lines(initial.memory.lines)
+    let handle: u64 = 0
+    let code = CudaRuntime.create(mut handle, config, wire, cart.rom, cart.bootrom,
+        initial.memory.ram, initial.memory.cart_ram, initial.memory.serial, lines,
+        initial.obs, initial.reward)
+    if code != 0 {
+        CudaRuntime.destroy(handle)
+        fail Error { op: "create", code }
+    }
+    VecCudaEnv { handle }
+}
+
+pub fn VecCudaEnv.close(move v: VecCudaEnv) needs { CudaRuntime } {
+    match v { VecCudaEnv { handle } => CudaRuntime.destroy(handle) }
+}
+
+pub fn VecCudaEnv.upload(v: VecCudaEnv, rows: [u8]) needs { CudaRuntime } fails { Error } {
+    checked("upload", CudaRuntime.upload(v.handle, rows))?
+}
+
+pub fn VecCudaEnv.step_batch(v: VecCudaEnv, schedule: gbxcule_core.Schedule,
+        first: u64, steps: u64) needs { CudaRuntime } fails { Error } {
+    if schedule.timing != .Warp || schedule.release > schedule.frames {
+        fail Error { op: "invalid CUDA schedule", code: 1 }
+    }
+    let plan = Plan {
+        frames: narrow(schedule.frames)?, release: narrow(schedule.release)?,
+        observe: bit(schedule.stage is .FullStep | .ObsOnly),
+        reward: bit(schedule.stage is .FullStep | .RewardOnly),
+        packed: bit(schedule.render_packed), bg: bit(schedule.render_bg),
+    }
+    checked("step_batch", CudaRuntime.batch(v.handle, plan, narrow(first)?, narrow(steps)?))?
+}
+
+pub fn VecCudaEnv.sync(v: VecCudaEnv) -> bool needs { CudaRuntime } fails { Error } {
+    let trapped: u32 = 0
+    checked("sync", CudaRuntime.sync(v.handle, mut trapped))?
+    trapped != 0
+}
+
+pub fn VecCudaEnv.capture(v: VecCudaEnv, index: u64) needs { CudaRuntime } fails { Error } {
+    checked("capture", CudaRuntime.capture(v.handle, narrow(index)?))?
+}
+
+// The mask occupies one uploaded row. Nonzero bytes select environments.
+pub fn VecCudaEnv.restore(v: VecCudaEnv, row: u64, times: u64) needs { CudaRuntime } fails { Error } {
+    checked("restore", CudaRuntime.restore(v.handle, narrow(row)?, narrow(times)?))?
+}
+
+pub fn VecCudaEnv.read(v: VecCudaEnv, index: u64, mut e: gbxcule_core.Env) needs { CudaRuntime } fails { Error } {
+    let wire = encode(e.state)
+    let lines = Vec.filled(e.memory.lines.len()*9, 0u8)
+    checked("read", CudaRuntime.read(v.handle, narrow(index)?, mut wire, mut e.memory.ram,
+        mut e.memory.cart_ram, mut e.memory.serial, mut lines, mut e.obs, mut e.reward,
+        mut e.pix_packed, mut e.frame))?
+    e.state = decode(wire)
+    decode_lines(mut e.memory.lines, lines)
+    for i in 0..e.pix.len() {
+        e.pix[i] = (e.pix_packed[i/4] >> ((i & 3)*2).to_u8()) & 3
+    }
+}

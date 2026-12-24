@@ -112,7 +112,7 @@ Torch integration is zero-copy via `wp.to_torch()`, so the RL training loop neve
 
 ## Quick Start
 
-For the native CPU backend, see [Building and verifying the Blood emulator](blood/README.md).
+For the Blood CPU and GB10 CUDA backends, see [Building and verifying the Blood emulator](blood/README.md).
 
 Requires [uv](https://docs.astral.sh/uv/) and a Game Boy ROM (not included).
 

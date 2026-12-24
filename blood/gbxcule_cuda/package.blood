@@ -1,0 +1,11 @@
+Package {
+    name: "gbxcule_cuda",
+    deps: [Dep { name: "gbxcule_core" }],
+    ffi: Ffi {
+        symbols: ["gb_*"],
+        linux: Link {
+            libs: ["gbxcule_cuda", "cudart", "stdc++"],
+            lib_dirs: ["csrc"],
+        },
+    },
+}

@@ -1,8 +1,9 @@
 namespace gbxcule_cli
 
-const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
+const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--block-size 64|128|256] [--reset] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --backend cpu|cuda --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
 
 struct Options {
+    cuda: bool = false, reset: bool = false, block: u64 = 64,
     rom: str = "", state: str = "", out: str = "bench/roms/out",
     counts: str = "1,8,64,256,1024", count: u64 = 1, steps: u64 = 100,
     warmup: u64 = 10, seed: u64 = 1234, generator: gbxcule_core.Generator = .Noop,
@@ -29,10 +30,15 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
     let o = Options {}
     if args[0] == "verify-trace" { o.schedule.timing = .PyBoy }
     let i: u64 = 1
+    let explicit_timing = false
     let explicit_release = false
     while i < args.len() {
         let k = args[i].clone()
         i += 1
+        if k == "--reset" {
+            o.reset = true
+            continue
+        }
         if k == "--json" {
             o.json = true
             continue
@@ -69,7 +75,17 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
                     _ => fail Invalid { arg: v },
                 }
             },
+            "--block-size" => {
+                o.block = number(v)?
+                if !(o.block is 64 | 128 | 256) { fail Invalid { arg: v } }
+            },
+            "--backend" => {
+                o.cuda = match v {
+                    "cpu" => false, "cuda" => true, _ => fail Invalid { arg: v },
+                }
+            },
             "--timing" => {
+                explicit_timing = true
                 o.schedule.timing = match v {
                     "warp" => .Warp, "pyboy" => .PyBoy, "sm83" => .Sm83,
                     _ => fail Invalid { arg: v },
@@ -91,6 +107,13 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
             _ => fail Invalid { arg: k },
         }
     }
+    if o.cuda {
+        if explicit_timing && o.schedule.timing != .Warp {
+            fail Invalid { arg: "CUDA requires --timing warp" }
+        }
+        o.schedule.timing = .Warp
+    }
+    if o.reset && (!o.cuda || args[0] != "bench") { fail Invalid { arg: "--reset requires bench --backend cuda" } }
     if !explicit_release { o.schedule.release = std.num.min(o.schedule.release, o.schedule.frames) }
     if o.schedule.release > o.schedule.frames { fail Invalid { arg: "--release-after-frames" } }
     if args[0] != "roms" && o.rom == "" { fail Invalid { arg: "--rom" } }
@@ -157,39 +180,102 @@ fn records(v: gbxcule_core.VecCpuEnv, o: Options) -> str {
     row
 }
 
-fn trace(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
-    fails { std.Malformed, std.sys.IoError, Invalid } {
+fn action_rows(o: Options, n: u64, count: u64) -> Vec<u8> {
+    let rows = Vec.filled(count*n, 0u8)
+    for i in 0..count {
+        gbxcule_core.generate(mut rows[i*n..(i+1)*n], o.generator, o.seed, i)
+    }
+    rows
+}
+
+fn cuda_trace(o: Options, mut v: gbxcule_core.VecCpuEnv)
+    needs { std.sys.Stdio, gbxcule_cuda.CudaRuntime } fails { std.sys.IoError, gbxcule_cuda.Error } {
+    let n = o.count
+    let gpu = gbxcule_cuda.VecCudaEnv.new(v.cart, v.envs[0], n, o.block, std.num.max(1u64, o.steps))?
+    defer gbxcule_cuda.VecCudaEnv.close(move gpu)
+    let rows = action_rows(o, n, o.steps)
+    gpu.upload(rows)?
+    for i in 0..o.steps {
+        v.actions.copy_from_slice(0, rows, i*n, n)
+        gpu.step_batch(o.schedule, i, 1)?
+        for j in 0..n { gpu.read(j, mut v.envs[j])? }
+        if i > 0 { std.sys.Stdio.write_out(",")? }
+        std.sys.Stdio.write_out(records(v, o))?
+    }
+}
+
+fn trace(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, gbxcule_cuda.CudaRuntime }
+    fails { std.Malformed, std.sys.IoError, Invalid, gbxcule_cuda.Error } {
     let v = init(o, o.count)?
     let timing = match o.schedule.timing { .Warp => "warp", .PyBoy => "pyboy", .Sm83 => "sm83" }
     std.sys.Stdio.write_out("{\"abi\":7,\"timing\":\"$timing\",\"steps\":[")?
-    for i in 0..o.steps {
-        gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
-        v.step(o.schedule)
-        if i > 0 { std.sys.Stdio.write_out(",")? }
-        std.sys.Stdio.write_out(records(v, o))?
+    if o.cuda { cuda_trace(o, mut v)? }
+    else {
+        for i in 0..o.steps {
+            gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
+            v.step(o.schedule)
+            if i > 0 { std.sys.Stdio.write_out(",")? }
+            std.sys.Stdio.write_out(records(v, o))?
+        }
     }
     std.sys.Stdio.write_out("],\"final\":${records(v, o)}}\n")?
 }
 
-fn bench(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
-    fails { std.Malformed, std.sys.IoError, Invalid } {
+fn cpu_bench(o: Options, mut v: gbxcule_core.VecCpuEnv) -> u64
+    needs { std.tasks.Tasks } fails { Invalid } {
+    let n = v.envs.len()
+    let rows = action_rows(o, n, std.num.max(o.warmup, o.steps))
+    v.step_batch(o.schedule, rows[0..n*o.warmup])
+    let start = std.perf.now_ns()
+    v.step_batch(o.schedule, rows[0..n*o.steps])
+    let ns = std.num.max(1u64, std.perf.now_ns() - start)
+    for e in v.envs {
+        if e.state.cpu.trap { fail Invalid { arg: "trapped opcode at ${e.state.cpu.pc}" } }
+    }
+    ns
+}
+
+fn cuda_bench(o: Options, v: gbxcule_core.VecCpuEnv, n: u64) -> u64
+    needs { gbxcule_cuda.CudaRuntime } fails { Invalid, gbxcule_cuda.Error } {
+    let count = if o.reset { 1u64 } else { std.num.max(1u64, std.num.max(o.warmup, o.steps)) }
+    let gpu = gbxcule_cuda.VecCudaEnv.new(v.cart, v.envs[0], n, o.block, count)?
+    defer gbxcule_cuda.VecCudaEnv.close(move gpu)
+    if o.reset {
+        let mask = Vec.from_fn(n) { i => (i & 1).to_u8() }
+        gpu.upload(mask)?
+        gpu.capture(0)?
+        gpu.restore(0, o.warmup)?
+    } else {
+        let rows = action_rows(o, n, count)
+        gpu.upload(rows)?
+        gpu.step_batch(o.schedule, 0, o.warmup)?
+    }
+    if gpu.sync()? { fail Invalid { arg: "CUDA opcode trap during warmup" } }
+    let start = std.perf.now_ns()
+    if o.reset { gpu.restore(0, o.steps)? }
+    else { gpu.step_batch(o.schedule, 0, o.steps)? }
+    if gpu.sync()? { fail Invalid { arg: "CUDA opcode trap" } }
+    std.num.max(1u64, std.perf.now_ns() - start)
+}
+
+fn bench(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, gbxcule_cuda.CudaRuntime }
+    fails { std.Malformed, std.sys.IoError, Invalid, gbxcule_cuda.Error } {
     let counts = std.text.split(o.counts, ",")
     if o.json { std.sys.Stdio.write_out("[")? }
     for j in 0..counts.len() {
         let n = number(counts[j])?
-        let v = init(o, n)?
-        for i in 0..o.warmup {
-            gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
-            v.step(o.schedule)
-        }
-        let start = std.perf.now_ns()
-        for i in 0..o.steps {
-            gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
-            v.step(o.schedule)
-        }
-        let ns = std.num.max(1u64, std.perf.now_ns() - start)
-        for e in v.envs {
-            if e.state.cpu.trap { fail Invalid { arg: "trapped opcode at ${e.state.cpu.pc}" } }
+        if n == 0 { fail Invalid { arg: "zero environments" } }
+        // CUDA broadcasts just one parsed snapshot, including cartridge RAM.
+        let v = init(o, if o.cuda { 1u64 } else { n })?
+        let ns = if o.cuda { cuda_bench(o, v, n)? } else { cpu_bench(o, mut v)? }
+        if o.reset {
+            let restored = (n / 2) * o.steps
+            let rate = restored.to_f64() * 1000000000.0 / ns.to_f64()
+            if o.json {
+                if j > 0 { std.sys.Stdio.write_out(",")? }
+                std.sys.Stdio.write_out("{\"num_envs\":$n,\"restored\":$restored,\"ns\":$ns,\"restores_per_sec\":$rate}")?
+            } else { std.sys.Stdio.write_out("$n envs  $rate restores/s\n")? }
+            continue
         }
         let frames = n * o.steps * o.schedule.frames
         let fps = frames.to_f64() * 1000000000.0 / ns.to_f64()
@@ -202,7 +288,7 @@ fn bench(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, gbxcule_cuda.CudaRuntime } {
         let args = std.os.args()
         if args.len() == 0 || args[0] == "--help" {
             std.sys.Stdio.write_out("$USAGE\n") ?? return 1
@@ -218,6 +304,10 @@ pub fn main() -> u8 {
             }
             0
         } catch {
+            gbxcule_cuda.Error { op, code } => {
+                std.sys.Stdio.eprintln("CUDA $op failed with code $code")
+                1
+            },
             Invalid { arg } => { std.sys.Stdio.eprintln("Invalid argument $arg\n$USAGE")
                 2 },
             std.Malformed { at } => { std.sys.Stdio.eprintln("Invalid ROM or state at offset $at")

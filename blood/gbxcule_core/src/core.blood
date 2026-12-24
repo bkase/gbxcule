@@ -50,11 +50,13 @@ pub struct Timer {
     delay: u64 = 0,
 }
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Ppu {
     lcdc: u64 = 0, ly: u64 = 0, lyc: u64 = 0, wy: u64 = 0,
     stat: u64 = 0, stat_prev: u64 = 0,
     scanline_cycle: u64 = 0, window_line: u64 = 0,
+    // Zero invalidates the cached mode, including on state import.
+    next_dot: u64 = 0,
 }
 
 @derive(Copy, Eq)

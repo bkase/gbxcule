@@ -1,1 +1,4 @@
-Package { name: "gbxcule_cli", entry: "gbxcule_cli.main", deps: [Dep { name: "gbxcule_core" }] }
+Package {
+    name: "gbxcule_cli", entry: "gbxcule_cli.main",
+    deps: [Dep { name: "gbxcule_core" }, Dep { name: "gbxcule_cuda", allow_ffi: true }],
+}

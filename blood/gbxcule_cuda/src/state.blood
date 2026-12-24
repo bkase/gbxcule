@@ -1,0 +1,99 @@
+namespace gbxcule_cuda
+
+fn bit(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+fn pack(data: [u8; 5]) -> u64 {
+    let word: u64 = 0
+    for i in 0..5 { word |= data[i].to_u64() << (8*i) }
+    word
+}
+
+fn unpack(word: u64) -> [u8; 5] {
+    let bytes = [0u8; 5]
+    for i in 0..5 { bytes[i] = (word >> (8*i)).to_u8() }
+    bytes
+}
+
+fn encode(m: gbxcule_core.Machine) -> Wire {
+    let c: view gbxcule_core.Cpu = m.cpu
+    let t = m.timer
+    let p: view gbxcule_core.Ppu = m.ppu
+    let b: view gbxcule_core.Banks = m.banks
+    Wire {
+        instr_count: c.instr_count, cycle_count: c.cycle_count,
+        live: pack(b.rtc.live), snapshot: pack(b.rtc.snapshot), sub: b.rtc.sub, last: b.rtc.last,
+        pc: c.pc.to_u32(), sp: c.sp.to_u32(), a: c.a.to_u32(), f: c.f.to_u32(),
+        b: c.b.to_u32(), c: c.c.to_u32(), d: c.d.to_u32(), e: c.e.to_u32(),
+        h: c.h.to_u32(), l: c.l.to_u32(), ime: bit(c.ime), ime_delay: bit(c.ime_delay),
+        halted: bit(c.halted), frame_cycle: c.cycle_in_frame.to_u32(), trap: bit(c.trap),
+        trap_opcode: c.trap_opcode.to_u32(), ie: m.ie.to_u32(), irq: m.if_reg.to_u32(),
+        select: m.joyp_select.to_u32(), action: m.action.to_u32(), serial_len: m.serial_len.to_u32(),
+        overflow: bit(m.serial_overflow), div: t.div.to_u32(), tac: t.tac.to_u32(),
+        tima: t.tima.to_u32(), tma: t.tma.to_u32(), delay: t.delay.to_u32(),
+        lcdc: p.lcdc.to_u32(), ly: p.ly.to_u32(), lyc: p.lyc.to_u32(), wy: p.wy.to_u32(),
+        stat: p.stat.to_u32(), prev: p.stat_prev.to_u32(), dot: p.scanline_cycle.to_u32(),
+        window: p.window_line.to_u32(), next_dot: p.next_dot.to_u32(),
+        boot: bit(b.boot), enabled: bit(b.enabled), lo: b.lo.to_u32(), hi: b.hi.to_u32(),
+        bank: b.ram.to_u32(), mode: b.mode.to_u32(), rom0: b.rom0_off.to_u32(),
+        rom1: b.rom1_off.to_u32(), ram_off: b.ram_off.to_u32(),
+        rtc_sel: b.rtc.select.to_u32(), latched: bit(b.rtc.latched),
+    }
+}
+
+fn decode(s: Wire) -> gbxcule_core.Machine {
+    gbxcule_core.Machine {
+        cpu: gbxcule_core.Cpu {
+            pc: s.pc.to_u64(), sp: s.sp.to_u64(), a: s.a.to_u64(), f: s.f.to_u64(),
+            b: s.b.to_u64(), c: s.c.to_u64(), d: s.d.to_u64(), e: s.e.to_u64(),
+            h: s.h.to_u64(), l: s.l.to_u64(), ime: s.ime != 0, ime_delay: s.ime_delay != 0,
+            halted: s.halted != 0, cycle_in_frame: s.frame_cycle.to_u64(), trap: s.trap != 0,
+            trap_opcode: s.trap_opcode.to_u64(), instr_count: s.instr_count, cycle_count: s.cycle_count,
+        },
+        timer: gbxcule_core.Timer {
+            div: s.div.to_u64(), tac: s.tac.to_u64(), tima: s.tima.to_u64(),
+            tma: s.tma.to_u64(), delay: s.delay.to_u64(),
+        },
+        ppu: gbxcule_core.Ppu {
+            lcdc: s.lcdc.to_u64(), ly: s.ly.to_u64(), lyc: s.lyc.to_u64(), wy: s.wy.to_u64(),
+            stat: s.stat.to_u64(), stat_prev: s.prev.to_u64(), scanline_cycle: s.dot.to_u64(),
+            window_line: s.window.to_u64(), next_dot: s.next_dot.to_u64(),
+        },
+        ie: s.ie.to_u64(), if_reg: s.irq.to_u64(), joyp_select: s.select.to_u64(),
+        action: s.action.to_u64(), serial_len: s.serial_len.to_u64(), serial_overflow: s.overflow != 0,
+        banks: gbxcule_core.Banks {
+            boot: s.boot != 0, enabled: s.enabled != 0, lo: s.lo.to_u64(), hi: s.hi.to_u64(),
+            ram: s.bank.to_u64(), mode: s.mode.to_u64(), rom0_off: s.rom0.to_u64(),
+            rom1_off: s.rom1.to_u64(), ram_off: s.ram_off.to_u64(),
+            rtc: gbxcule_core.Rtc {
+                live: unpack(s.live), snapshot: unpack(s.snapshot), sub: s.sub, last: s.last,
+                select: s.rtc_sel.to_u64(), latched: s.latched != 0,
+            },
+        },
+    }
+}
+
+fn encode_lines(lines: [gbxcule_core.Line]) -> Vec<u8> {
+    let data = Vec.with_capacity<u8>(9*lines.len())
+    for l in lines {
+        data.push(l.lcdc)
+        data.push(l.scx)
+        data.push(l.scy)
+        data.push(l.bgp)
+        data.push(l.wx)
+        data.push(l.wy)
+        data.push(l.window_line)
+        data.push(l.obp0)
+        data.push(l.obp1)
+    }
+    data
+}
+
+fn decode_lines(mut lines: [gbxcule_core.Line], data: [u8]) {
+    for y in 0..lines.len() {
+        let j = y*9
+        lines[y] = gbxcule_core.Line {
+            lcdc: data[j], scx: data[j+1], scy: data[j+2], bgp: data[j+3], wx: data[j+4],
+            wy: data[j+5], window_line: data[j+6], obp0: data[j+7], obp1: data[j+8],
+        }
+    }
+}
