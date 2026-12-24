@@ -140,3 +140,31 @@ extern "C" int rl_kanto_fit(cudaStream_t stream, U n, U lanes, const float *obs,
     return fit<Kanto>(stream, n, lanes, obs, a, done, delivered, keys, rows, stats, v, out,
                        discount, sharpness, pickup, delivery);
 }
+
+// Asymmetric training loss only. Read fitted advantages for an observed
+// transition without creating a slot or writing to the empirical critic.
+namespace gb_dyna {
+__global__ void lookup(U n, const float *obs, const Tile *keys, const float *scores, float *out) {
+    U j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n) return;
+    const float *s = obs + size_t(j) * Parcel::width;
+    U key = (U(s[Parcel::stage]) << 24) | (__float2uint_rn(s[0] * 255) << 16) |
+            (__float2uint_rn(s[1] * 255) << 8) | __float2uint_rn(s[2] * 255);
+    U i = ((key ^ (key >> 13)) * 2654435769u) >> Parcel::shift;
+    for (U k = 0; k < Parcel::capacity && keys[i].key && !s[3]; ++k) {
+        if (keys[i].key == key + 1) {
+            U mode = s[38] || s[41] ? 4 : s[40] ? 5 : U(s[32]);
+            for (U a = 0; a < ACTIONS; ++a)
+                out[j * ACTIONS + a] = scores[(i * MODES + mode) * ACTIONS + a];
+            return;
+        }
+        i = (i + 1) & (Parcel::capacity - 1);
+    }
+    for (U a = 0; a < ACTIONS; ++a) out[j * ACTIONS + a] = 0;
+}
+} // namespace gb_dyna
+extern "C" int rl_haunted_q(cudaStream_t stream, U n, const float *obs, const Tile *keys,
+                            const float *scores, float *out) {
+    lookup<<<(n + THREADS - 1) / THREADS, THREADS, 0, stream>>>(n, obs, keys, scores, out);
+    return cudaGetLastError();
+}

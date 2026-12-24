@@ -5,5 +5,5 @@ export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
 cd "$(dirname "$0")/gbxcule_cuda/csrc"
 nvcc -std=c++17 -O3 -arch=sm_121 --maxrregcount="${GBXCULE_REGISTERS:-80}" \
     -DGBXCULE_RL -Xcompiler -fPIC --shared --cudart shared "$@" \
-    gbxcule_cuda.cu gbxcule_rl.cu gbxcule_dyna.cu gbxcule_kanto.cu -o libgbxcule_rl.so.tmp
+    gbxcule_cuda.cu gbxcule_rl.cu gbxcule_dyna.cu gbxcule_kanto.cu gbxcule_haunted.cu -o libgbxcule_rl.so.tmp
 mv libgbxcule_rl.so.tmp libgbxcule_rl.so

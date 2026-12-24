@@ -26,11 +26,12 @@ __device__ bool center(U m) {
 
 __device__ U bit(bool b, U n) { return U(b) << n; }
 
+template<bool generic = false>
 __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
                      Episode *history, B *table, const B *actions, float *out,
-                     float *reward, B *done) {
+                     float *reward, B *done, const B *mask_reset = nullptr) {
     U i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
+    if (i >= n || (mask_reset && !mask_reset[i])) return;
     const B *w = ram + size_t(i) * 16896 + 8192;
     auto at = [=](U addr) { return U(w[addr - 0xc000]); };
     auto be = [=](U addr) { return 256 * at(addr) + at(addr + 1); };
@@ -69,6 +70,7 @@ __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
     story |= bit(event(57), 0) | bit(event(1372), 1) | bit(event(296), 3) |
              bit(event(1406) || event(1407), 7) | bit(event(1504), 8) |
              bit(event(1230), 9) | bit(event(2176), 10) | bit(event(568), 11) | bit(event(984), 12);
+    if constexpr (generic) story &= 1u | (1u << 17); // pickup / delivery only
     U new_story = story & ~e.milestones, new_badges = badges & ~e.badges;
     U fresh_bits = 0;
     // XOR against the reset image counts both polarities, including a
@@ -151,6 +153,12 @@ __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
               100.f * __popc(new_badges) * __popc(e.badges) +
               .01f * min(damage, 256u - min(256u, e.damage)) +
               .5f * (win && e.victories < 8) + 3.f * trainer + .5f * heal;
+    if constexpr (generic) {
+        r = .03f * fresh + .5f * discovery + .2f * fresh_bits + 2.f * gain +
+            15.f * (new_story & 1) + 75.f * ((new_story >> 17) & 1) +
+            100.f * __popc(new_badges) + .01f * min(damage, 256u - min(256u, e.damage)) +
+            .5f * (win && e.victories < 8) + 3.f * trainer;
+    }
     e.heals += heal;
     e.damage += damage;
     e.victories += win;
@@ -217,6 +225,16 @@ extern "C" int rl_kanto(cudaStream_t stream, uint32_t n, uint32_t slots, uint32_
                         float *reward, uint8_t *done) {
     kanto::post<<<(n + 127) / 128, 128, 0, stream>>>(
         n, slots, limit, ram, initial, history, table, actions, out, reward, done);
+    return cudaGetLastError();
+}
+
+// Reuse the critic and event accounting without any other quest or location rewards.
+extern "C" int rl_haunted_post(cudaStream_t stream, uint32_t n, uint32_t slots, uint32_t limit,
+                               const uint8_t *ram, const uint8_t *initial, kanto::Episode *history,
+                               uint8_t *table, const uint8_t *actions, float *out, float *reward,
+                               uint8_t *done, const uint8_t *reset) {
+    kanto::post<true><<<(n + 127) / 128, 128, 0, stream>>>(
+        n, slots, limit, ram, initial, history, table, actions, out, reward, done, reset);
     return cudaGetLastError();
 }
 
