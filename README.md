@@ -24,7 +24,7 @@ No cheating: the GPU executes divergent instruction streams across warp lanes vi
 | **CUDA Warp**     | **17,200** | 16,384    |
 | PyBoy + PufferLib | 5,366      | 64        |
 
-Untuned, on a dev box. Datacenter GPUs will be faster.
+For the separate Blood CPU and CUDA backends, the [GB10 benchmarks](blood/README.md#cuda) report emulated frames per second on Tetris and Pokémon Red with preloaded actions, including packed rendering.
 
 ## How It Works
 

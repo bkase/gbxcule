@@ -26,7 +26,7 @@ test "CUDA batched step, nonuniform masked restore and env0 scanline reconstruct
             let gpu = VecCudaEnv.new(v.cart, v.envs[0], 5, 64, 4)?
             defer VecCudaEnv.close(move gpu)
             let plan = gbxcule_core.Schedule { frames: 2, release: 1, render_bg: true, render_packed: true }
-            let rows = [4u8,5,6,7,1, 3,2,1,5,6, 7,5,6,3,2, 1,0,1,0,2]
+            let rows = [4u8,7,1,5,6, 3,2,1,5,6, 7,5,6,3,2, 1,0,1,0,2]
             gpu.upload(rows)?
             for step in 0..2 {
                 v.actions.copy_from_slice(0, rows, step*5, 5)
@@ -77,14 +77,18 @@ test "CUDA retires all base and CB opcodes at an event boundary" {
         let (_, rom) = gbxcule_core.micro_rom(2)?
         let cart = gbxcule_core.Cartridge.new(move rom)?
         let plan = gbxcule_core.Schedule { frames: 1, release: 1 }
-        for code in 0..512 {
-            cart.rom[512] = if code < 256 { code.to_u8() } else { 0xcbu8 }
-            cart.rom[513] = if code < 256 { 0x86u8 } else { code.to_u8() }
-            cart.rom[514] = 0xc0
+        // Exercise both the three-byte ROM fetch and the bus decoder
+        // when the immediate operand starts in the next ROM bank.
+        for slot in 0..1024 {
+            let pc = if slot < 512 { 512u64 } else { 0x3fffu64 }
+            let code = slot & 511
+            cart.rom[pc] = if code < 256 { code.to_u8() } else { 0xcbu8 }
+            cart.rom[pc+1] = if code < 256 { 0x86u8 } else { code.to_u8() }
+            cart.rom[pc+2] = 0xc0
             let e = gbxcule_core.Env.new(cart, true)
             // The very next retirement ends the step, even for a taken CALL.
             e.state.cpu = gbxcule_core.Cpu {
-                pc: 512, sp: 0xd000, a: 252, f: 48, b: 0xc1, c: 9, d: 0xc2,
+                pc, sp: 0xd000, a: 252, f: 48, b: 0xc1, c: 9, d: 0xc2,
                 e: 1, h: 0xc0, l: 1, cycle_in_frame: 70220,
             }
             e.memory.ram[gbxcule_core.WRAM+1] = 129
@@ -126,5 +130,133 @@ test "masked restore clears only the selected CUDA opcode traps" {
         gpu.restore(2, 1)?
         assert !gpu.sync()?
         compare(gpu, v)?
+    }
+}
+
+fn compare_frame(cart: gbxcule_core.Cartridge, mut e: gbxcule_core.Env)
+    needs { CudaRuntime } fails { Error } {
+    let gpu = VecCudaEnv.new(cart, e, 1, 64, 1)?
+    defer VecCudaEnv.close(move gpu)
+    let plan = gbxcule_core.Schedule { frames: 1, release: 1, render_bg: true, render_packed: true }
+    gpu.upload([2u8])?
+    gpu.step_batch(plan, 0, 1)?
+    let actual = gbxcule_core.Env.new(cart, true)
+    gpu.read(0, mut actual)?
+    e.step(cart, 2, plan)
+    assert !e.state.cpu.trap && actual.state == e.state
+    assert actual.memory.ram == e.memory.ram && actual.memory.lines == e.memory.lines
+    assert actual.memory.cart_ram == e.memory.cart_ram && actual.memory.serial == e.memory.serial
+    assert actual.frame == e.frame && actual.pix_packed == e.pix_packed
+}
+
+test "CUDA countdown and LCD polls stop before IRQ, mode and frame transitions" {
+    provide { CudaRuntime } {
+        let (_, rom) = gbxcule_core.micro_rom(2)?
+        let cart = gbxcule_core.Cartridge.new(move rom)?
+        cart.rom.copy_from_slice(512, [0xf0u8,0x44,0xfe,144,0x20,0xfa,0x18,0xfe], 0, 8)
+        cart.rom.copy_from_slice(528, [0xf0u8,0x41,0xe6,3,0x20,0xfa,0x18,0xfe], 0, 8)
+        for pc in [512u64,528,0xff86] {
+            for left in [17u64,32,33,80,175,460,640,4097] {
+                let e = gbxcule_core.Env.new(cart, true)
+                e.memory.ram.copy_from_slice(gbxcule_core.IO+134, [0x3du8,0x20,0xfd,0x18,0xfe], 0, 5)
+                e.state.cpu = gbxcule_core.Cpu {
+                    pc, sp: 0xd000, f: 16, a: if left == 4097 { 0 } else { 40 },
+                    ime: left == 460, cycle_in_frame: gbxcule_core.CYCLES_PER_FRAME - left,
+                }
+                e.state.ppu = gbxcule_core.Ppu {
+                    lcdc: 177, ly: 143, lyc: 144, stat: 0x7a, next_dot: 80, scanline_cycle: 8,
+                }
+                e.state.ie = 7
+                if left == 175 || left == 640 {
+                    e.state.timer = gbxcule_core.Timer { div: 7, tima: 255, tac: 6, tma: 83 }
+                }
+                compare_frame(cart, mut e)?
+            }
+        }
+    }
+}
+
+test "CUDA descending fills preserve partial vectors, aliases, pending IRQ and I/O" {
+    provide { CudaRuntime } {
+        let (_, rom) = gbxcule_core.micro_rom(2)?
+        let cart = gbxcule_core.Cartridge.new(move rom)?
+        cart.rom.copy_from_slice(512, [0x32u8,5,0x20,0xfc,0x18,0xfe], 0, 6)
+        cart.rom.copy_from_slice(528, [0x3eu8,91,0x32,0x0b,0x78,0xb1,0x20,0xf8,0x18,0xfe], 0, 10)
+        for pc in [512u64,528] {
+            for addr in [0x8012u64,0x9fff,0xc057,0xe013,0xfe15,0xff97] {
+                for left in [65u64,1025,7000] {
+                    let e = gbxcule_core.Env.new(cart, true)
+                    e.state.cpu = gbxcule_core.Cpu {
+                        pc, h: addr >> 8, l: addr & 255, a: 91, b: 0, c: 53, f: 16,
+                        cycle_in_frame: gbxcule_core.CYCLES_PER_FRAME - left,
+                    }
+                    e.state.ie = 1
+                    e.state.if_reg = 1
+                    if left == 65 { e.state.timer = gbxcule_core.Timer { tac: 6, div: 16 } }
+                    compare_frame(cart, mut e)?
+                }
+            }
+        }
+    }
+}
+
+test "CUDA fetch follows the bus at ROM bank, RAM and address space edges" {
+    provide { CudaRuntime } {
+        let (_, rom) = gbxcule_core.micro_rom(2)?
+        let cart = gbxcule_core.Cartridge.new(move rom)?
+        cart.rom[0x3fff] = 1
+        cart.rom[0x4000] = 34
+        cart.rom[0x4001] = 12
+        cart.rom[0x7fff] = 1
+        for pc in [0x3fffu64,0x7fff,0xc000,0xfffe] {
+            let e = gbxcule_core.Env.new(cart, true)
+            e.state.cpu = gbxcule_core.Cpu { pc, cycle_in_frame: 70220 }
+            e.memory.ram[0] = 47
+            e.memory.ram[1] = 137
+            e.memory.ram.copy_from_slice(gbxcule_core.WRAM, [1u8,94,21], 0, 3)
+            e.memory.ram[gbxcule_core.IO+254] = 1
+            e.state.ie = 19
+            compare_frame(cart, mut e)?
+        }
+    }
+}
+
+test "CUDA action grouping preserves logical indices across uploads, blocks and a partial warp" {
+    provide { CudaRuntime, std.tasks.PoolTasks } {
+        let (_, data) = gbxcule_core.micro_rom(10)?
+        let cart = gbxcule_core.Cartridge.new(move data)?
+        let v = gbxcule_core.VecCpuEnv.new(move cart, 67)
+        let gpu = VecCudaEnv.new(v.cart, v.envs[0], 67, 64, 6)?
+        defer VecCudaEnv.close(move gpu)
+        let plan = gbxcule_core.Schedule { frames: 2, release: 1, render_bg: true, render_packed: true }
+        for seed in [5u64,7] {
+            let rows = Vec.from_fn(67*6) { i => ((i*seed + i/13) & 7).to_u8() }
+            gpu.upload(rows)?
+            gpu.step_batch(plan, 1, 5)?
+            v.step_batch(plan, rows[67..67*6])
+            compare(gpu, v)?
+        }
+    }
+}
+
+test "CUDA MBC3 live writes do not modify a latched RTC snapshot" {
+    provide { CudaRuntime } {
+        let (_, rom) = gbxcule_core.micro_rom(14)?
+        rom[0x147] = 16
+        let code = [
+            0x3eu8,1, 0xea,0,0x60,   // Latch just after the second rolls over.
+            0x3e,23, 0xea,0,0xa0,    // Update live seconds.
+            0xfa,0,0xa0, 0xea,0,0xc0,
+            0xaf, 0xea,0,0x60,       // Release latch.
+            0xfa,0,0xa0, 0xea,1,0xc0, 0x76,
+        ]
+        rom.copy_from_slice(512, code, 0, code.len())
+        let cart = gbxcule_core.Cartridge.new(move rom)?
+        let e = gbxcule_core.Env.new(cart, true)
+        e.state.cpu.pc = 512
+        e.state.banks.enabled = true
+        e.state.banks.rtc = gbxcule_core.Rtc { live: [41u8,0,0,0,0], select: 8, sub: 4194300 }
+        compare_frame(cart, mut e)?
+        assert e.memory.ram[gbxcule_core.WRAM] == 42 && e.memory.ram[gbxcule_core.WRAM+1] == 23
     }
 }
