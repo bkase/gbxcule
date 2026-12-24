@@ -20,6 +20,13 @@ from gbxcule.rl.haunted_spec import gumbel_table
 from gbxcule.rl.haunted_training import advance, report
 
 MILESTONES = ("pickup", "parcel", "route_2", "forest", "pewter", "badge")
+COMBAT = {
+    "party_level_sum": 53,
+    "damage": 80,
+    "wins": 81,
+    "trainer_wins": 82,
+    "blackouts": 87,
+}
 
 
 def milestone_hits(at: Tensor, senses: Tensor, map_id: Tensor) -> Tensor:
@@ -141,6 +148,8 @@ def evaluate(args):
     names = MILESTONES
     at = torch.zeros((n, len(names)), dtype=torch.int, device="cuda")
     totals = torch.zeros((n, 4), dtype=torch.int, device="cuda")
+    combat = torch.zeros((n, len(COMBAT)), dtype=torch.int, device="cuda")
+    combat_fields = torch.tensor(list(COMBAT.values()), device="cuda")
     active = torch.ones(n, dtype=torch.bool, device="cuda")
     lease.tick(True)
     print(json.dumps(dict(groups=cohorts, first_seed=args.seed, seeds=args.seeds)))
@@ -168,6 +177,13 @@ def evaluate(args):
         s = env.last
         events = milestone_hits(at, s, m)
         at.masked_fill_(events & (at == 0) & active[:, None], tick)
+        if args.goal == "badge":
+            # Keep per-seed best totals from the uninterrupted physical play.
+            # Only telemetry is sampled. No counters feed back to the actor.
+            current = s.index_select(1, combat_fields).int()
+            combat = torch.where(
+                active[:, None], torch.maximum(combat, current), combat
+            )
         totals += (
             torch.stack(
                 (
@@ -200,6 +216,11 @@ def evaluate(args):
                 holding=int(((at[:, 0] > 0) & active).sum()),
                 latent_positive=int(((h[:, -1] > 0) & active).sum()),
                 battles=int(((s[:, 3] > 0) & active).sum()),
+                **(
+                    {"combat_max": combat.amax(0).tolist()}
+                    if args.goal == "badge"
+                    else {}
+                ),
             )
             if not active.any():
                 break
@@ -209,7 +230,7 @@ def evaluate(args):
         counts = (at[idx] > 0).sum(0).tolist()
         metrics = dict(zip(names, counts, strict=True))
         path = cases[j // len(args.profiles)][0]
-        group = dict(
+        group: dict[str, Any] = dict(
             manifest_sha256=digests[path],
             checkpoint=str(path),
             sampling_scale=scale,
@@ -223,10 +244,15 @@ def evaluate(args):
             sticky_ticks=int(totals[idx, 2].sum()),
             decisions=int(totals[idx, 3].sum()),
         )
+        if args.goal == "badge":
+            group["combat_max"] = dict(
+                zip(COMBAT, combat[idx].amax(0).tolist(), strict=True)
+            )
         print(json.dumps(group))
-        groups.append(
-            dict(**group, first_seen=at[idx].tolist(), inputs=totals[idx].tolist())
-        )
+        group.update(first_seen=at[idx].tolist(), inputs=totals[idx].tolist())
+        if args.goal == "badge":
+            group["combat"] = combat[idx].tolist()
+        groups.append(group)
     result: dict[str, Any] = dict(
         manifest_sha256=digests[args.checkpoint],
         rom_sha256=ROM_SHA,

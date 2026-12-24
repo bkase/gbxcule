@@ -260,6 +260,21 @@ def test_seeded_cartridge_sampling():
         assert list(zip(labels.tolist(), rng.tolist(), strict=True)) == expected
 
 
+def test_native_override_cadence():
+    from itertools import groupby
+
+    from tools.eval_haunted_rom import overrides
+
+    inputs = overrides(7001, 27013)
+    assert len(inputs) == 27013 and inputs == overrides(7001, 27013)
+    assert inputs != overrides(7002, 27013) and max(inputs) <= 7
+    runs = [(human, len(list(ticks))) for human, ticks in groupby(inputs, key=bool)]
+    assert len(runs) > 4 and not runs[0][0]
+    for human, n in runs[:-1]:
+        lo, hi = (10, 40) if human else (100, 300)
+        assert n % 24 == 0 and 24 * lo <= n <= 24 * hi
+
+
 def test_eval_requires_sequential_pickup_delivery_and_first_badge():
     from tools.eval_haunted_cart import MILESTONES, milestone_hits
 
@@ -384,6 +399,8 @@ def test_cuda_online_training_export_and_eval(lease, tmp_path, monkeypatch):
         [
             "eval_haunted_cart.py",
             str(tmp_path / "hard-0002"),
+            "--goal",
+            "badge",
             "--seeds",
             "4",
             "--limit",
@@ -410,3 +427,5 @@ def test_cuda_online_training_export_and_eval(lease, tmp_path, monkeypatch):
         assert group["human_ticks"] == 8 * human
         assert group["releases"] == 4 * human
         assert group["rate"] == 0
+        assert group["combat_max"]["party_level_sum"] == 5
+        assert group["combat_max"]["blackouts"] == 0

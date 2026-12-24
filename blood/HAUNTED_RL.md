@@ -4,7 +4,7 @@ The two actors accept a batch of 138 unsigned bytes and their own recurrent memo
 
 ## Reproduce the runs
 
-Use the English Red ROM and the local post-boot Oak's Lab start state. The environment checks their SHA-256 values. Build outside the GPU lock. Run from the repository root on the GB10.
+Use the English Red ROM and the Oak's Lab save at `states/rl_oak_parcel/start.state`. The environment checks their SHA-256 values. Build outside the GPU lock. Run from the repository root on the GB10.
 
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
@@ -74,6 +74,10 @@ run_haunted_gpu tools/eval_haunted_cart.py "$root/s1/hard-0060" \
 run_haunted_gpu tools/eval_haunted_cart.py "$root/s2/hard-0050" \
     --capture 24 6 --sampling-scale .025 .032 --seed 43761 --seeds 64 \
     --limit 2048 --output "$root/s2/eval.json"
+run_haunted_gpu tools/eval_haunted_cart.py "$root/s1/hard-0060" \
+    --sampling-scale .02 --capture 24 --compare "$root/s2/hard-0050" .032 24 \
+    --compare "$root/s3/hard-0060" .032 6 --seed 49361 --seeds 64 \
+    --limit 3072 --output "$root/holdout.json"
 ```
 
 Evaluation reloads only the binary checkpoint. CUDA produces integer logits, experts and next state. Sampling uses the same eight xorshift16 draws and signed Gumbel table as the SM83 reference. Pass a scale of zero for greedy argmax. A larger positive scale reduces exploration.
@@ -91,6 +95,15 @@ run_haunted_gpu tools/train_haunted_cart.py --goal badge --teacher "$root/one/te
     --critic-counts target/kanto/scout --output "$root/badge" \
     --save-every 40 --retain-snapshots --iterations 120 --limit 5000 --rollout 24 --epochs 3 \
     --batch 2048 --lr .001 --seed 1022
+run_haunted_gpu tools/train_haunted_cart.py --student --goal badge \
+    --teacher "$root/badge/teacher-0080.pt" --experience \
+    "$root/badge/experience-0040.pt" "$root/badge/experience-0080.pt" \
+    --output "$root/s4" --save-every 10 --iterations 60 --rollout 12 \
+    --updates 96 --batch 1536 --lr .0025 --seed 19731 --width 96 \
+    --density .30 --threshold 1.1 --limit 5000
+run_haunted_gpu tools/eval_haunted_cart.py "$root/s4/hard-0060" --goal badge \
+    --seeds 64 --sampling-scale .016 .024 --seed 53301 --profiles clean sabotage \
+    --limit 6144 --interval 256 --output "$root/s4/eval.json"
 ```
 
 The optional archive argument here is the earlier [Kanto RL](KANTO.md) rollout directory. That earlier search used regional priorities. Here it provides a training-only transition prior, so this run measures warm-started online learning. No regional objective is supplied to the new trainer. The trainer treats each segment as independent observations of transitions, stopping the import at the first badge. The recorded run imported 614,400 transitions across 3,805 observed locations. The actor receives no action tape, map coordinates or branch identifiers. It retains the first teacher and learns a continuation and a second screen-based gate. The training labels follow the delivery reward. Use `--goal badge` with the student and evaluator to keep playing after delivery. The evaluator counts Route 2, Viridian Forest, Pewter and badge bit zero only after a confirmed parcel delivery.
@@ -127,3 +140,76 @@ Use `s2/hard-0050/` at scale 0.032 when the cartridge needs sparser projections.
 | 6 | 0.032 | 1/64 | 2/64 | 6/64 |
 
 The early capture has a large accuracy cost. Do not infer native ROM success rates from the frame-24 trials. At frame 24 and scale 0.032, the heavy trials included 6,006 human decisions, 239 releases and 8,054 sticky decisions.
+
+### Compiled SM83 trials
+
+For the sparse cartridge use **S2, capture frame 20, sampling scale 0.032**. The compiler was at commit `6fa166fdc6a3c913e0fe312115bb85bfecb39bfd`. Its integer reference matched the one here byte for byte. The optional native evaluator imports `gbxcule.rl.haunted_sm83` from the compiler checkout. After merging the compiler it can run directly. For a separate compiler checkout, put that checkout's `src` first on `PYTHONPATH`.
+
+```sh
+root=target/haunted_checkpoints
+uv run --no-sync python tools/eval_haunted_rom.py "$root/s2/hard-0050" \
+    --capture-frame 20 --sampling-scale .032 --seed 61001 --seeds 128 \
+    --workers 6 --output "$root/native-holdout.jsonl"
+```
+
+Each trial compiles a separate seed into a temporary ROM, loads the Oak's Lab save and runs PyBoy for up to 73,728 frames. Only SM83 code drives the ghost. The host sends physical button presses and reads the event and bag flags after each frame for scoring. The human profile holds buttons for 240–960 consecutive frames after each gap of 2,400–7,200 frames. It can change a button every six frames. The native tests omit synthetic motor stickiness. These are emulator results. Actual cartridge hardware has yet to be tested.
+
+The first timing comparison used paired seeds 49361–49424. Each file lists the first pickup and delivery frames, override count and human frames per seed. Rerunning the S2 frame-20 case reproduced all 128 records byte for byte.
+
+| File | Policy | Capture | Scale | Clean | Physical overrides |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `native-s1-24.jsonl` | S1 | 24 | 0.020 | 57/64 | 59/64 |
+| `native-s2-16.jsonl` | S2 | 16 | 0.032 | 51/64 | 56/64 |
+| `native-s2-20.jsonl` | S2 | 20 | 0.032 | 61/64 | 58/64 |
+| `native-s2-24.jsonl` | S2 | 24 | 0.032 | 61/64 | 55/64 |
+
+The independent repeat in `native-holdout.jsonl` used seeds 61001–61128 at the selected frame 20. The compiled S2 delivered in 125/128 clean trials (97.66%) and 116/128 physical override trials (90.63%). The latter included 613 takeover bursts and 359,559 human frames. The compiler's separate nine-takeover test at frame 16 and seed 1989 also passed here. PyBoy scored pickup and delivery at frames 7,683 and 14,825. Blood CPU with PyBoy timing scored them at 5,628 and 13,241.
+
+The local demo files are in `s2/rom/`. Load `haunted_red.gb` with the matching `haunted_red.state` in PyBoy. This is the same post-starter save expanded for the ROM's SRAM. The controller was trained from that state and has no verified title-screen or new-game policy. The original `red.gb` remains unchanged. Both generated patches reproduced the local ROM byte for byte. Its SHA-256 is `39544aa11349417249273f21b25c0e3299c1783f498e47c12ce3e99725ce1304`.
+
+```sh
+uv run --no-sync python tools/compile_haunted_rom.py \
+    --checkpoint "$root/s2/hard-0050" --capture-frame 20 --sampling-scale .032 \
+    --seed 1989 --state states/rl_oak_parcel/start.state \
+    --out "$root/s2/rom/haunted_red.gb"
+```
+
+In the demo's separate seed-1989 test, PyBoy delivered at frame 14,591 cleanly and 13,784 with two takeovers totaling 864 human frames. Results are in `s2/rom/pyboy.jsonl`. The compiler used 44 extra banks.
+
+### Independent integer evaluation
+
+After choosing scales on the earlier GPU trials, the evaluator paired all three candidates on fresh seeds 49361–49424, with 3,072 decisions and a shared machine vector. See `holdout.json` for each manifest hash, every seed's first event ticks and intervention counts. The run took 1,769,472 decisions at 7,412 active SPS. Each row used the same seed range for all three profiles.
+
+| Policy | Capture | Scale | Clean | Sticky | Sticky plus hijacks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S1 | 24 | 0.020 | 62/64 | 61/64 | 63/64 |
+| S2 | 24 | 0.032 | 59/64 | 53/64 | 63/64 |
+| S3 | 6 | 0.032 | 9/64 | 16/64 | 39/64 |
+
+S1 reached pickup on every seed in all three profiles. In the human cohort it faced 6,536 human decisions, 265 releases and 8,861 sticky decisions. S2 met the clean and combined targets but fell short in the separate sticky-only control. S3 reached pickup on 61/64 clean seeds and struggled with the return to Oak. Avoid using it for deployment. S3 took 737,280 training decisions at 5,451 active SPS and used 4,320 updates.
+
+### Post-delivery experiment
+
+The continuation teacher trained for 2,949,120 decisions at 9,528 active SPS. Its 1,024 live lanes took 2,880 decisions each, reaching the Forest during training. No badge was earned and the highest recorded party level sum remained five. The student used the 80th teacher checkpoint and the screen histories saved at iterations 40 and 80 to retain the early milestones. S4 has 96 channels, 192 feed-forward units, eight experts and a 30% per-row density budget. It trained for 737,280 decisions and 5,760 updates at 4,434 active SPS.
+
+The experimental checkpoint is `s4/hard-0060/`, manifest SHA-256 `1baa4e84637982673ad51ff3e9c08443a3ee97f2cb4531ac520dde4b96575447`. Its second gate learns from the teacher's delivery activation. Each of the two gates gets half of the slowest MT4 band. A joint fit accounts for embedding entries shared between the gates.
+
+The compiled S4 trials used seeds 53301–53364 and capture 24. For each seed the code records first arrival on Route 2, in Viridian Forest and in Pewter City, plus badge bit zero. All four require prior confirmation of parcel delivery. Only the external evaluator reads the map ID. These experiments have different time limits.
+
+```sh
+uv run --no-sync python tools/eval_haunted_rom.py "$root/s4/hard-0060" \
+    --goal badge --capture-frame 24 --sampling-scale .024 --seed 53301 \
+    --seeds 64 --frames 147456 --workers 8 --output "$root/s4/native.jsonl"
+uv run --no-sync python tools/eval_haunted_rom.py "$root/s4/hard-0060" \
+    --goal badge --capture-frame 24 --sampling-scale .016 --seed 53301 \
+    --seeds 64 --frames 294912 --workers 8 --output "$root/s4/native-long.jsonl"
+```
+
+Two local demonstration ROMs also passed independent checks with the compiler's PyBoy instrumentation. Each row covers the selected seed's physical takeover trajectory. Exact comparisons include the selected expert, raw logits, sampled action, RNG state and all MT4 bytes at every committed decision.
+
+| File | Seed | Frames observed | Decisions matched | Mean full driver M-cycles | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `s2/rom/parity.json` | 1989 | 13,785 | 427/427 | 113,619 | 118,635 |
+| `s4/rom/parity.json` | 53305 | 55,502 | 1,196/1,196 | 198,739 | 206,802 |
+
+The S4 demonstration uses the seed with the earliest paired Forest arrivals among the 0.024 trials. It reached the Forest at frame 48,734 cleanly and 55,501 with human input. It uses 70 additional banks and exceeds the 120,000-cycle driver budget. The patches in `s4/rom/` reproduce `haunted_red.gb` with SHA-256 `ad1984d67fd88ee97ee6a5e6513e7a8d35a7fbf3dda11dd9daf63908837a29d8`.
