@@ -344,3 +344,26 @@ def test_audit_distinguishes_trainer_hash_collisions_and_wild_wins():
     s[-1, 0, FEATURES.index("wins")] += 1
     with pytest.raises(AssertionError):
         trainer_wins(s)
+
+
+def test_floor_novelty_carries_across_stages_and_separates_floors():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import floor_novelty, tiles
+
+    samples = np.zeros((6, SENSES), np.float32)
+    samples[:, :3] = (
+        np.array(
+            [[82, 0, 0], [82, 1, 1], [232, 0, 0], [82, 4, 4], [82, 255, 0], [82, 0, 0]]
+        )
+        / 255
+    )
+    samples[-1, 48] = 1
+    keys = tiles(samples)
+    visits = {keys[0]: 3, keys[2]: 2}
+    priority = floor_novelty(visits)
+    visits[keys[2]] += 1
+    # No wrapping at map borders. A rare arrival isn't familiar terrain
+    # until picked up by a later training segment.
+    assert priority(samples).tolist() == [0, 2, 6, 6, 6, 0]
+    assert floor_novelty(visits)(samples)[2] == 0

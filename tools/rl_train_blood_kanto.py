@@ -825,6 +825,31 @@ class Resupply:
         )
 
 
+def floor_novelty(visits):
+    """Capped distance to the nearest frequently visited cell on each map.
+
+    Multiple disconnected areas can share a map ID. Freeze the exploration
+    field for one experiment so a newly reached area remains attractive
+    while the scout handles the first battle there.
+    """
+    field = np.full((256, 256, 256), 6, dtype=np.uint8)
+    indices = np.array([k for k, v in visits.items() if v >= 3], dtype=np.int64)
+    field.reshape(-1)[indices & 0xFFFFFF] = 0
+    for m in np.unique(indices >> 16 & 255):
+        grid = field[m]
+        for _ in range(6):
+            np.minimum(grid[1:], grid[:-1] + 1, out=grid[1:])
+            np.minimum(grid[:-1], grid[1:] + 1, out=grid[:-1])
+            np.minimum(grid[:, 1:], grid[:, :-1] + 1, out=grid[:, 1:])
+            np.minimum(grid[:, :-1], grid[:, 1:] + 1, out=grid[:, :-1])
+
+    def novelty(s):
+        m, x, y = np.rint(s[:, :3] * 255).astype(int).T
+        return field[m, x, y].astype(float)
+
+    return novelty
+
+
 def in_transition(s):
     """The new map ID can appear while WRAM still has the old coordinates."""
     return np.any(s[-3:-1, :, 0] != s[-1, :, 0], axis=0)
@@ -951,25 +976,14 @@ def train(args):
     spread = None
     if args.spread or args.axial:
         spread = dispersal(path, start, visits if args.axial else None)
-    if args.focus == "maze":
-        # Distance to *any* well-explored tile on each floor in the prior
-        # experiment. A step onto a new floor can otherwise be overvalued
-        # indefinitely if the agent keeps revisiting a dead end.
-        field = np.full((256, 256, 256), 6, dtype=np.uint8)
-        indices = np.array([k for k, v in visits.items() if v >= 3], dtype=np.int64)
-        field.reshape(-1)[indices & 0xFFFFFF] = 0
-        for m in np.unique(indices >> 16 & 255):
-            grid = field[m]
-            for _ in range(6):
-                np.minimum(grid[1:], grid[:-1] + 1, out=grid[1:])
-                np.minimum(grid[:-1], grid[1:] + 1, out=grid[:-1])
-                np.minimum(grid[:, 1:], grid[:, :-1] + 1, out=grid[:, 1:])
-                np.minimum(grid[:, :-1], grid[:, 1:] + 1, out=grid[:, :-1])
+    novelty_field = (
+        floor_novelty(visits) if args.focus == "maze" or args.unexplored else None
+    )
+    if args.focus == "maze" and novelty_field is not None:
 
         def component_novelty(s):
-            m, x, y = np.rint(s[:, :3] * 255).astype(int).T
-            unseen = field[m, x, y].astype(float)
-            return unseen * (1.0 + 2 * (m == 60) + 4 * (m == 61))
+            m = maps(s)
+            return novelty_field(s) * (1.0 + 2 * (m == 60) + 4 * (m == 61))
 
         priority = component_novelty
 
@@ -1032,6 +1046,8 @@ def train(args):
             extra = extra + variety(s)
         if menus is not None:
             extra = extra + menus.score(s)
+        if args.unexplored and novelty_field is not None:
+            extra = extra + args.unexplored * novelty_field(s)
         if args.finish:
             # The unique trainer set can collide. Give branch selection
             # a reason to finish a fight even when its credit is suppressed.
@@ -1302,6 +1318,12 @@ if __name__ == "__main__":
         "--finish",
         action="store_true",
         help="Prioritize completed battles despite trainer hash collisions",
+    )
+    parser.add_argument(
+        "--unexplored",
+        type=float,
+        default=0.0,
+        help="Additional bonus per tile from prior well-explored areas, up to six",
     )
     parser.add_argument(
         "--vitality",

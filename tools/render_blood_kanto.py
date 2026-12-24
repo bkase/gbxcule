@@ -50,6 +50,8 @@ NAMES = {
     72: "Day Care",
     73: "Route 6 Gate",
     74: "South Entrance",
+    81: "Rock Tunnel Center",
+    82: "Rock Tunnel 1F",
     88: "Bill's House",
     89: "Vermilion Center",
     90: "Fan Club",
@@ -68,8 +70,13 @@ NAMES = {
     103: "Cabins 2F",
     104: "Cabins B1F",
     119: "Underground",
+    121: "Underground",
+    133: "Celadon Center",
+    134: "Celadon Gym",
+    141: "Lavender Center",
     163: "Old Rod House",
     196: "Trade House",
+    232: "Rock Tunnel B1F",
 }
 QUEST_EVENTS = {
     152: "cerulean_rival",
@@ -98,6 +105,7 @@ def verify(log):
     first = union = 0
     last = 0
     learned_cut = None
+    trainer_victories = 0
     rows = log["trace"]
     assert len(rows) == log["steps"] + 1
     for t, r in enumerate(rows):
@@ -161,6 +169,19 @@ def verify(log):
         ):
             assert r[key] == list(w[offset : offset + 4]), (t, key)
         assert r["exp"] == int.from_bytes(w[0x1179:0x117C], "big")
+        if t:
+            prev = rows[t - 1]
+            if r["kos"] != prev["kos"]:
+                assert r["kos"] == prev["kos"] + 1
+                assert r["battle"] in (1, 2) and r["enemy_hp"] == 0
+                assert prev["enemy_hp"] > 0
+            if r["wins"] != prev["wins"]:
+                assert r["wins"] == prev["wins"] + 1
+                assert prev["battle"] in (1, 2) and prev["enemy_hp"] == 0
+                assert r["battle"] == 0 and w[0xF0B] == 0
+                trainer_victories += prev["battle"] == 2
+        if "trainer_victories" in r:
+            assert r["trainer_victories"] == trainer_victories
         if learned_cut is None and any(
             15 in w[0x1173 + slot * 44 : 0x1177 + slot * 44]
             for slot in range(min(w[0x1163], 6))
@@ -225,7 +246,10 @@ def verify(log):
                 r["map_id"] == 5 and r["cut_tile"] == 0x3D
                 for r in rows[learned_cut:entered]
             )
-            assert any(r["gym_locks"] == 3 for r in rows[entered:])
+            thunder = next(r["step"] for r in rows if r["mask"] & 4)
+            assert any(
+                r["map_id"] == 92 and r["gym_locks"] == 3 for r in rows[entered:thunder]
+            )
     print("Verified WRAM at", len(rows), "decisions including reset")
 
 
