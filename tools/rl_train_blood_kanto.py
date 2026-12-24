@@ -19,6 +19,7 @@ from gbxcule.rl.blood_kanto_env import (
     Frontier,
     KantoEnv,
     check_bank,
+    restore_buffers,
     share_gpu,
 )
 from gbxcule.rl.blood_kanto_policy import Scout
@@ -576,7 +577,7 @@ def hindsight(
     return priority
 
 
-def walking_distance(path, start, goal, *, cross_maps=False):
+def walking_distance(path, start, goal, *, cross_maps=False, reverse_walks=False):
     """Graph distance from previously observed crossings, for ranking only.
 
     Build a reverse graph from directed one-tile transitions. A wall, NPC,
@@ -598,6 +599,10 @@ def walking_distance(path, start, goal, *, cross_maps=False):
             cells[:-1][walk].tolist(), cells[1:][walk].tolist(), strict=True
         ):
             edges[b].add(a)
+            if reverse_walks:
+                # A return along a previously walked corridor is a training
+                # hypothesis. Ledges can make it wrong.
+                edges[a].add(b)
         changed = (m[1:] == goal) & (m[:-1] != goal)
         for t, lane in zip(*np.where(changed), strict=True):
             # WRAM can change coordinates before the map ID.
@@ -663,13 +668,17 @@ class Resupply:
     its state is sent to either neural network at inference.
     """
 
-    def __init__(self, path, start, center, previous=None, threshold=0.2):
+    def __init__(
+        self, path, start, center, previous=None, threshold=0.2, reverse_walks=False
+    ):
         self.center = center
         self.threshold = threshold
         self.pp = np.zeros(256)
         self.arrive = hindsight(path, start, center, False, stable=True, supply=self.pp)
         self.heal = hindsight(path, start, center, True, interaction=True)
-        self.distance = walking_distance(path, start, center, cross_maps=True)
+        self.distance = walking_distance(
+            path, start, center, cross_maps=True, reverse_walks=reverse_walks
+        )
         self.recovering = False
         self.since = -1
         if previous and previous["center"] == center:
@@ -726,6 +735,11 @@ class Resupply:
         )
 
 
+def in_transition(s):
+    """The new map ID can appear while WRAM still has the old coordinates."""
+    return np.any(s[-3:-1, :, 0] != s[-1, :, 0], axis=0)
+
+
 def train(args):
     torch.manual_seed(7654)
     rng = np.random.default_rng(581)
@@ -745,8 +759,7 @@ def train(args):
         data = torch.load(ROOT / "seed.pt", map_location="cuda", weights_only=True)
         assert data["root"] == START_SHA and data["rom"] == ROM_SHA
         model.pretrain(data["observations"], data["actions"])
-        for k, v in env.buffers().items():
-            v.copy_(data["machines"][k])
+        restore_buffers(env.buffers(), data["machines"])
         init = np.where(env.senses[:, 9].cpu().numpy() > 0)[0][:KEEP]
         if len(init) != KEEP:
             raise RuntimeError("Insufficient deliveries")
@@ -760,11 +773,9 @@ def train(args):
     else:
         state = torch.load(latest, map_location="cuda", weights_only=True)
         check_bank(path, state, seeds=N, keep=KEEP)
-        for k, v in bank.data.items():
-            v.copy_(state["bank"][k])
+        restore_buffers(bank.data, state["bank"])
         bank.ids.copy_(state["ids"])
-        for k, v in env.buffers().items():
-            v[:FIXED].copy_(state["roots"][k])
+        restore_buffers(env.buffers(), state["roots"], slice(FIXED))
         births = state["births"].cpu().numpy()
         visits = state["visits"]
         meta = bank.data["senses"].cpu().numpy()
@@ -784,8 +795,7 @@ def train(args):
         if previous["gen"] > start or previous["gen"] < CAP // KEEP:
             raise ValueError("Expected a full bank from an earlier checkpoint")
         check_bank(path, previous, seeds=N, keep=KEEP)
-        for k, v in bank.data.items():
-            v.copy_(previous["bank"][k])
+        restore_buffers(bank.data, previous["bank"])
         bank.ids.copy_(previous["ids"])
         births = previous["births"].cpu().numpy() + start - previous["gen"]
         meta = bank.data["senses"].cpu().numpy()
@@ -794,7 +804,11 @@ def train(args):
         if args.return_map is None:
             raise ValueError("--graph requires an observed --return-map")
         priority = walking_distance(
-            path, start, args.return_map, cross_maps=args.stable
+            path,
+            start,
+            args.return_map,
+            cross_maps=args.stable,
+            reverse_walks=args.reverse_walks,
         )
     elif (
         args.focus in ("rest", "refuel") or (args.restore_hp and args.stable)
@@ -876,7 +890,26 @@ def train(args):
 
     cycle = None
     if args.resupply is not None:
-        cycle = Resupply(path, start, args.resupply, supply_state, args.pp_threshold)
+        cycle = Resupply(
+            path,
+            start,
+            args.resupply,
+            supply_state,
+            args.pp_threshold,
+            args.reverse_walks,
+        )
+
+    transient = np.zeros(CAP, dtype=bool)
+    if args.settled:
+        current_ids = bank.ids.cpu().numpy()
+        for slot in range(0, CAP, KEEP):
+            first = int(current_ids[slot])
+            if first > N:
+                g = (first - N - 1) // KEEP
+                data = torch.load(
+                    path / f"lineage-{g:05}.pt", map_location="cpu", weights_only=True
+                )
+                transient[slot : slot + KEEP] = in_transition(data["obs"].numpy())
 
     def objective(s):
         if cycle is not None and cycle.recovering:
@@ -910,6 +943,8 @@ def train(args):
         if not allowed.any():
             raise ValueError("No eligible parents in the requested window")
         rank = objective(b) + 3 / (1 + count / 8) - np.log1p(age) * 1.2
+        if args.settled:
+            rank -= 60 * transient[:filled]
         rank[~allowed] = -np.inf
         if args.focus == "explore":
             rank -= 1.8 * b[:, 3]
@@ -980,6 +1015,8 @@ def train(args):
             + 0.06 * s[1:, :, 37].sum(0)
             + rng.gumbel(size=len(f)) * 0.4
         )
+        if args.settled:
+            score -= 60 * in_transition(s)
         if finished:
             # Retain a winning branch even if it ends mid-segment. Do not
             # start another generation or pass a reset edge to Dyna.
@@ -1002,6 +1039,8 @@ def train(args):
         parent_ids = bank.parents[to_gpu(elite + FIXED)].cpu()
         bank.save(to_gpu(slots), to_gpu(elite + FIXED), to_gpu(ids))
         births[slots] = g
+        if args.settled:
+            transient[slots] = in_transition(s)[elite]
         meta[slots] = f[elite]
         torch.save(
             dict(
@@ -1063,6 +1102,16 @@ def train(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--reverse-walks",
+        action="store_true",
+        help="Consider reverse walks in training return priorities",
+    )
+    parser.add_argument(
+        "--settled",
+        action="store_true",
+        help="Downweight endpoints straddling a map transition",
+    )
     parser.add_argument(
         "--pp-threshold",
         type=float,

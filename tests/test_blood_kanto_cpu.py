@@ -5,8 +5,20 @@ from __future__ import annotations
 import pytest
 import torch
 
-from gbxcule.rl.blood_kanto_env import FEATURES, SENSES, check_bank
+from gbxcule.rl.blood_kanto_env import FEATURES, SENSES, check_bank, restore_buffers
 from gbxcule.rl.blood_kanto_policy import Student
+
+
+def test_legacy_checkpoint_initializes_work_only_on_restored_lanes():
+    dst = dict(work=torch.ones(4), ram=torch.zeros(4, 8))
+    ram = torch.arange(16).view(2, 8).float()
+    restore_buffers(dst, {"ram": ram}, slice(2))
+    assert dst["work"].tolist() == [0, 0, 1, 1]
+    assert torch.equal(dst["ram"][:2], ram)
+    restore_buffers(dst, {"ram": ram, "work": torch.tensor([2, 3])}, slice(2))
+    assert dst["work"].tolist() == [2, 3, 1, 1]
+    with pytest.raises(KeyError):
+        restore_buffers(dst, {}, slice(2))
 
 
 def test_revisit_keeps_original_birth_ids(tmp_path):
@@ -183,3 +195,45 @@ def test_cross_map_recovery_uses_prior_warps_and_refills(tmp_path):
     assert cost[0] == 0 < cost[1] < cost[2] < cost[3]
     scores = cycle.score(candidates.numpy())
     assert scores[0] < scores[1] < scores[2] < scores[3]
+
+
+def test_map_handoff_and_reverse_walks_are_only_ranking_signals(tmp_path):
+    from tools.rl_train_blood_kanto import in_transition, walking_distance
+
+    obs = torch.zeros(7, 2, SENSES)
+    obs[:, 0, :3] = (
+        torch.tensor(
+            [
+                [36, 4, 7],
+                [36, 4, 7],
+                [36, 4, 7],
+                [36, 4, 7],
+                [36, 4, 7],
+                [36, 4, 7],
+                [35, 4, 7],
+            ]
+        )
+        / 255
+    )
+    obs[:, 1, :3] = (
+        torch.tensor(
+            [
+                [36, 4, 7],
+                [36, 5, 7],
+                [36, 6, 7],
+                [36, 6, 7],
+                [36, 6, 7],
+                [36, 6, 7],
+                [36, 6, 7],
+            ]
+        )
+        / 255
+    )
+    torch.save({"obs": obs}, tmp_path / "lineage-00000.pt")
+    before = obs.clone()
+    assert in_transition(obs.numpy()).tolist() == [True, False]
+    direct = walking_distance(tmp_path, 1, 35)
+    projected = walking_distance(tmp_path, 1, 35, reverse_walks=True)
+    assert direct(obs[-1].numpy())[1] == 0
+    assert projected(obs[-1].numpy())[1] > 0
+    assert torch.equal(obs, before)

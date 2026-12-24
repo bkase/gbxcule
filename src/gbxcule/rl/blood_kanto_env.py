@@ -163,6 +163,7 @@ class KantoEnv:
 
     def reset(self):
         b = self.base
+        b.keys.zero_()
         self.history.zero_()
         self.snow.zero_()
         self.reward.zero_()
@@ -213,6 +214,9 @@ class KantoEnv:
             cart=v.cart,
             serial=v.serial,
             planes=v.planes.T,
+            # Per-lane work from the last grouped emulation. It must follow
+            # the restored parent rather than the overwritten child lane.
+            work=self.base.keys,
             history=self.history,
             snow=self.snow,
             senses=self.senses,
@@ -220,6 +224,15 @@ class KantoEnv:
             reward=self.reward,
             done=self.done,
         )
+
+
+def restore_buffers(destination, saved, lanes=slice(None)):
+    """Restore pre-scheduler archives with a cold per-lane work estimate."""
+    for key, buf in destination.items():
+        if key == "work" and key not in saved:
+            buf[lanes].zero_()
+        else:
+            buf[lanes].copy_(saved[key])
 
 
 class Frontier:

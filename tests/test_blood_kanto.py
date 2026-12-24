@@ -162,6 +162,7 @@ def test_combat_damage_and_heal_caps(env):
 
 
 def test_archive_includes_physical_machine_and_history(env):
+    env.base.group = True
     net = Student().cuda()
     bank = Frontier(env, 4)
     slots = torch.tensor([1, 2], device="cuda")
@@ -183,6 +184,8 @@ def test_archive_includes_physical_machine_and_history(env):
         torch.cuda.set_sync_debug_mode(prior)
     for k, v in env.buffers().items():
         assert torch.equal(v.index_select(0, dst), saved[k])
+    assert torch.count_nonzero(saved["work"]).item() == 2
+    assert env.base.keys[1].item() == 0
     assert bank.parents.tolist() == [6, 0, 5]
 
 
