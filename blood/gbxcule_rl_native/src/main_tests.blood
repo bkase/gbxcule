@@ -1,10 +1,11 @@
 namespace gbxcule_rl_native
 
 test "PPO defaults and benchmark overrides" {
-    let o = parse(["--isolated","--steps","32","--warmup","2","--lr","0.001"])?
+    let o = parse(["--isolated","--steps","32","--warmup","2","--lr","0.001","--save-weights","out.bin"])?
     assert o.cfg.isolated == 1 && o.cfg.steps == 32 && o.warmup == 2
     assert o.cfg.lr == 0.001f32 && o.cfg.batch == 16384 && o.cfg.epochs == 4
     assert o.cfg.grad_clip == 0.5f32 && o.cfg.limit == 2048
+    assert o.save_weights == "out.bin"
 }
 
 test "reject invalid PPO settings and partial fixtures" {

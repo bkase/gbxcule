@@ -22,13 +22,14 @@ extern service Native {
     fn create(mut handle: u64, config: Config, state: gbxcule_cuda.Wire, rom: [u8],
         ram: [u8], cart: [u8], weights: [u8], snapshot: [u8]) -> i32 = "gb_ppo_create";
     fn iterate(handle: u64, mut result: Metrics) -> i32 = "gb_ppo_iterate";
+    fn save_weights(handle: u64, output: [u8]) -> i32 = "gb_ppo_save_weights";
     fn verify(handle: u64, input: [u8], output: [u8]) -> i32 = "gb_ppo_verify";
     fn destroy(handle: u64) = "gb_ppo_destroy";
 }
 
 struct Options {
     cfg: Config = Config {}, rom: str = "red.gb", state: str = "states/rl_oak_parcel/start.state",
-    weights: str = "", snapshot: str = "", fixture: str = "", dump: str = "",
+    weights: str = "", save_weights: str = "", snapshot: str = "", fixture: str = "", dump: str = "",
     warmup: u32 = 0, iterations: u32 = 1,
 }
 struct Invalid { arg: str }
@@ -73,6 +74,7 @@ fn parse(args: [str]) -> Options fails { Invalid } {
             "--rom" => { o.rom = v },
             "--state" => { o.state = v },
             "--weights" => { o.weights = v },
+            "--save-weights" => { o.save_weights = v },
             "--snapshot" => { o.snapshot = v },
             "--fixture" => { o.fixture = v },
             "--dump" => { o.dump = v },
@@ -157,6 +159,9 @@ fn run(o: Options) needs { Native, std.sys.Fs, std.sys.Stdio }
         row.push(",\"policy\":${m.policy},\"value\":${m.value},\"entropy\":${m.entropy}")
         row.push(",\"clip_fraction\":${m.fraction},\"kl\":${m.kl},\"grad_norm\":${m.norm},\"explained\":${m.explained}}\n")
         std.sys.Stdio.write_out(row)?
+    }
+    if o.save_weights != "" {
+        check(Native.save_weights(trainer.handle, o.save_weights))?
     }
 }
 

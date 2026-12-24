@@ -1,5 +1,17 @@
 # Live Blood PPO for Oak's Parcel
 
+The default PPO trainer for the pooled feed-forward policy is the zero-PyTorch native Blood + CUDA executable `target/gb-ppo` ([native PPO architecture and GB10 benchmarks](NO_PYTORCH.md)). It compiles directly against the PTX-derived `sm_121` emulator kernels, runs without Python or PyTorch, and supports loading/saving raw FP32 parameter files via `--weights` and `--save-weights`.
+
+```sh
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
+blood/build_native_ppo.sh
+GB_PPO_GUARD=1 flock /tmp/t3-gb10-gpu.lock target/gb-ppo \
+    --num-envs 32768 --steps 16 --segment-steps 1 --iterations 1 \
+    --save-weights target/native_ppo_weights.bin
+```
+
+Use the PyTorch trainer (`tools/rl_train_blood_parcel.py`, below) when you specifically need `--dyna`, `--cnn`, or `--sequence` (GRU).
+
 The policy starts in Oak's Lab at (5, 4) with a level 5 starter, an empty bag and zero quest flags. Every 24 emulated frames the network sees the latest image and RAM features and emits eight logits. One sampled action or the argmax drives the same live machine for eight frames, followed by sixteen released frames. All training episodes begin at `states/rl_oak_parcel/start.state`. The other saved states are detector test fixtures only.
 
 ## Verified run on GB10

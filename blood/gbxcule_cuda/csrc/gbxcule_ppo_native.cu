@@ -393,6 +393,14 @@ struct Trainer {
         };
         m.explained = float(1. - var(2) / std::max(1.e-8, var(0)));
     }
+    void save_weights(const std::string &output) {
+        PPO(cudaStreamSynchronize(s));
+        std::vector<float> values(PARAMS);
+        PPO(cudaMemcpy(values.data(), net.opt.param, PARAMS * sizeof(float), cudaMemcpyDeviceToHost));
+        std::ofstream file(output, std::ios::binary);
+        file.exceptions(std::ios::failbit | std::ios::badbit);
+        file.write(reinterpret_cast<const char *>(values.data()), PARAMS * sizeof(float));
+    }
     void verify(const std::string &input, const std::string &output) {
         // Fixed tensors in rollout order. Replay the actual captured update
         // with identity indices, and read out all tensors only afterwards.
@@ -462,6 +470,12 @@ extern "C" int gb_ppo_create(uint64_t *handle, const GbPpoConfig *cfg, const GbS
 extern "C" int gb_ppo_iterate(uint64_t handle, GbPpoMetrics *metrics) {
     if (!handle || !metrics) return -1;
     return native_ppo::guard([&] { reinterpret_cast<native_ppo::Trainer *>(handle)->iterate(*metrics); });
+}
+extern "C" int gb_ppo_save_weights(uint64_t handle, const uint8_t *output, size_t no) {
+    if (!handle || !output || !no) return -1;
+    return native_ppo::guard([&] {
+        reinterpret_cast<native_ppo::Trainer *>(handle)->save_weights(native_ppo::path(output, no));
+    });
 }
 extern "C" int gb_ppo_verify(uint64_t handle, const uint8_t *input, size_t ni,
                              const uint8_t *output, size_t no) {

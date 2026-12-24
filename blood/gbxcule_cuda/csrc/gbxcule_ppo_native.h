@@ -27,6 +27,7 @@ int gb_ppo_create(uint64_t *handle, const GbPpoConfig *, const GbState *,
                   const uint8_t *cart, size_t, const uint8_t *weights, size_t,
                   const uint8_t *snapshot, size_t);
 int gb_ppo_iterate(uint64_t handle, GbPpoMetrics *);
+int gb_ppo_save_weights(uint64_t handle, const uint8_t *output, size_t);
 int gb_ppo_verify(uint64_t handle, const uint8_t *input, size_t, const uint8_t *output, size_t);
 void gb_ppo_destroy(uint64_t handle);
 
