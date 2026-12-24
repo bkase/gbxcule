@@ -67,6 +67,29 @@ class Teacher(nn.Module):
         return logits, torch.cat((latch, memory), dim=1), heads, trigger
 
 
+class BadgeTeacher(Teacher):
+    """Learn a continuation without overwriting the parcel policy.
+
+    The second memory learns to recognize the next reward event from the
+    screen. The initial actor and its private state remain entirely C.1.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.parcel = Teacher().requires_grad_(False)
+
+    def initial(self, n: int) -> Tensor:
+        return self.embed.weight.new_zeros(n, 130)
+
+    def forward(self, obs: Tensor, h: Tensor):
+        before, prior, _, first = self.parcel(obs, h[:, 65:])
+        _, state, heads, trigger = super().forward(obs, h[:, :65])
+        latch = torch.minimum(state[:, :1], prior[:, :1])
+        combined = torch.cat((latch, state[:, 1:], prior), dim=1)
+        gates = torch.cat((trigger, first), dim=1)
+        return torch.lerp(before, heads[:, 0], latch), combined, heads[:, :1], gates
+
+
 class AsymmetricValue(nn.Module):
     """Training-only critic, with no shared parameters or output path to actors."""
 
@@ -208,8 +231,9 @@ class Student(nn.Module):
         self.router = Projection(shapes["router"])
         self.head = Projection(shapes["head"])
         self.register_buffer("fixed", torch.zeros_like(self.embed, dtype=torch.bool))
-        self.register_buffer("feature", torch.zeros(OBS_SIZE))
+        self.register_buffer("feature", torch.zeros(2, OBS_SIZE))
         self.memory_slots = 0
+        self.gates = 0
         self.density = 1.0
 
     def initial(self, n: int):
@@ -253,11 +277,17 @@ class Student(nn.Module):
             return
         self.embed.clamp_(-19 * UNIT, 19 * UNIT)
         self.embed.masked_fill_(self.fixed, 26 * UNIT)
-        self.enc.weight[-1].copy_(self.feature * (1 if self.hard else 1 / 256))
-        self.enc.threshold[-1].fill_(0.5)
-        self.enc.scale[-1].fill_(1 / 256)
         self.state_in.weight[-k:].zero_()
-        self.state_in.weight[-k:, -1].fill_(1 if self.hard else 0.25)
+        for gate in range(self.gates):
+            row = -1 - gate
+            self.enc.weight[row].copy_(
+                self.feature[gate] * (1 if self.hard else 1 / 256)
+            )
+            start = self.cfg.d_model - k + gate * k // self.gates
+            cells = slice(start, start + k // self.gates)
+            self.state_in.weight[cells, row].fill_(1 if self.hard else 0.25)
+        self.enc.threshold[-self.gates :].fill_(0.5)
+        self.enc.scale[-self.gates :].fill_(1 / 256)
         self.state_in.threshold[-k:].fill_(0.5)
         self.state_in.scale[-k:].fill_(4.0)
 

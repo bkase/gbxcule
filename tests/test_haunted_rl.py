@@ -27,7 +27,7 @@ from gbxcule.rl.haunted_spec import (
     HauntedConfig,
     dummy_checkpoint,
     extract_obs,
-    forward,
+    forward_logits,
     gumbel_table,
     load_checkpoint,
     sample_action,
@@ -107,8 +107,10 @@ def test_qat_portable_hardening(tmp_path):
     obs = torch.randint(256, (9, 138), dtype=torch.uint8)
     logits, new, routes, aux = net(obs, h.float() * UNIT)
     for i in range(len(h)):
-        a, experts, state = forward(cfg, weights, obs[i], h[i])
-        assert int(logits[i].argmax()) == a
+        raw, experts, state = forward_logits(cfg, weights, obs[i], h[i])
+        assert np.array_equal(
+            (logits[i].detach() / (UNIT * 2.5 / 8)).round().numpy(), raw
+        )
         assert tuple(routes[i].tolist()) == experts
         assert np.array_equal((new[i].detach() / UNIT).round().numpy(), state)
     (logits.square().mean() + aux).backward()
@@ -156,6 +158,11 @@ def test_cuda_obs_bit_exact_and_wram_invariant(lease):
     obs = observe(ram, prev, release)
     assert np.array_equal(obs.cpu().numpy(), expected)
     ram[:, 8192:16384].bitwise_not_()
+    ram[:, :0x1800].bitwise_not_()
+    ram[:, 16387:16544:4].bitwise_not_()
+    ram[:, 16544:16640].bitwise_not_()
+    other = [16640 + i for i in range(256) if i not in (64, 66, 67, 74, 75)]
+    ram[:, other] = ~ram[:, other]
     assert torch.equal(obs, observe(ram, prev, release))
     lease.tick()
 
@@ -220,9 +227,11 @@ def test_cuda_integer_abi(lease, tmp_path, cfg):
         logits, new, experts = policy(
             torch.from_numpy(obs).cuda(), torch.from_numpy(state).cuda()
         )
-        expected = [forward(cfg, w, x, h) for x, h in zip(obs, state, strict=True)]
-        act, route, next_state = zip(*expected, strict=True)
-        assert np.array_equal(logits.argmax(1).cpu().numpy(), act)
+        expected = [
+            forward_logits(cfg, w, x, h) for x, h in zip(obs, state, strict=True)
+        ]
+        raw, route, next_state = zip(*expected, strict=True)
+        assert np.array_equal(logits.cpu().numpy(), raw)
         assert np.array_equal(experts.cpu().numpy(), route)
         assert np.array_equal(new.cpu().numpy(), next_state)
         state = new.cpu().numpy()
@@ -249,3 +258,155 @@ def test_seeded_cartridge_sampling():
         ]
         labels, rng = integer_sample(raw, rng, table)
         assert list(zip(labels.tolist(), rng.tolist(), strict=True)) == expected
+
+
+def test_eval_requires_sequential_pickup_delivery_and_first_badge():
+    from tools.eval_haunted_cart import MILESTONES, milestone_hits
+
+    at = torch.zeros(4, len(MILESTONES), dtype=torch.int32)
+    telemetry = torch.zeros(4, 160)
+    maps = torch.tensor([13, 51, 2, 2])
+    telemetry[:, 49] = torch.tensor([0, 2, 1, 1])
+    telemetry[:, 9:11] = 1
+    # Completed flags or a free-floating badge alone cannot pass the trial.
+    assert not milestone_hits(at, telemetry, maps).any()
+    telemetry[:, 8] = 1
+    telemetry[3, 10] = 0
+    at[milestone_hits(at, telemetry, maps)] = 1
+    assert at[:, 0].tolist() == [1, 1, 1, 0]
+    assert not milestone_hits(at, telemetry, maps)[:, 1:].any()
+    telemetry[:, 8] = 0
+    telemetry[3, 10] = 1
+    at[milestone_hits(at, telemetry, maps)] = 2
+    assert at[:, 1].tolist() == [2, 2, 2, 0]
+    assert milestone_hits(at, telemetry, maps)[:, 2:].int().tolist() == [
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 1, 1],
+        [0, 0, 0, 0],
+    ]
+
+
+def test_two_milestone_teacher_and_slow_bands():
+    from gbxcule.rl.haunted_model import BadgeTeacher
+
+    actor = BadgeTeacher()
+    x = torch.zeros((30, 138), dtype=torch.uint8)
+    x[:10, 15:20] = 22
+    x[10:20, 45:50] = 27
+    logits, memory, heads, signals = actor(x, actor.initial(30))
+    assert logits.shape == (30, 8) and memory.shape == (30, 130)
+    assert heads.shape == (30, 1, 8) and signals.shape == (30, 2)
+    assert all(not p.requires_grad for p in actor.parcel.parameters())
+    active = torch.full((30, 2), -4.0)
+    active[:10, 0] = 1
+    active[10:20, 1] = 1
+    net = Student()
+    assert fit_memory(net, x, active, memory.detach()[:, ::65]) == [0, 1]
+    net.calibrate()
+    _, delta = net.encode(x)
+    assert (delta[:10, -16:-8] > 0).all() and not delta[:10, -8:].any()
+    assert not delta[10:20, -16:-8].any() and (delta[10:20, -8:] > 0).all()
+    assert not delta[20:, -16:].any()
+    active[:, 0] = 0
+    assert fit_memory(Student(), x, active) == [1]
+
+
+def test_cuda_capture_pipeline_preserves_machine(lease):
+    if not Path("red.gb").exists():
+        pytest.skip("local ROM required")
+    noise = Noise(0.0, (2, 2), (2, 2))
+    early = HauntedEnv(16, seed=44, noise=noise, capture=6)
+    regular = HauntedEnv(16, seed=44, noise=noise)
+    early.capture_at_end[:8] = True
+    cmd = torch.arange(16, device="cuda").remainder(8).byte()
+    for tick in range(5):
+        early.step(cmd)
+        regular.step(cmd)
+        assert torch.equal(early.machine.live.ram, regular.machine.live.ram)
+        assert torch.equal(early.machine.live.planes, regular.machine.live.planes)
+        assert torch.equal(early.latest, regular.obs)
+        assert torch.equal(early.obs[:8], regular.obs[:8])
+        if tick == 3:
+            assert early.obs[:, 135].all() and torch.equal(early.obs, regular.obs)
+        lease.tick()
+
+
+def test_cuda_online_training_export_and_eval(lease, tmp_path, monkeypatch):
+    """Exercise the CLI handoff from a cold critic through a binary-only reload."""
+    from tools import eval_haunted_cart, train_haunted_cart
+
+    if not Path("red.gb").exists():
+        pytest.skip("local ROM required")
+    lease.tick(True)
+    train = [
+        "train_haunted_cart.py",
+        "--envs",
+        "8",
+        "--batch",
+        "16",
+        "--limit",
+        "5",
+        "--iterations",
+        "2",
+        "--save-every",
+        "1",
+        "--epochs",
+        "1",
+        "--rollout",
+        "3",
+        "--output",
+        str(tmp_path),
+    ]
+    monkeypatch.setattr("sys.argv", [*train, "--retain-snapshots"])
+    train_haunted_cart.main()
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            *train,
+            "--student",
+            "--updates",
+            "2",
+            "--teacher",
+            str(tmp_path / "teacher.pt"),
+            "--experience",
+            str(tmp_path / "experience-0001.pt"),
+            str(tmp_path / "experience-0002.pt"),
+            "--mentor-lanes",
+            "4",
+            "--capture",
+            "6",
+        ],
+    )
+    train_haunted_cart.main()
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "eval_haunted_cart.py",
+            str(tmp_path / "hard-0002"),
+            "--seeds",
+            "4",
+            "--limit",
+            "5",
+            "--gap",
+            "2",
+            "2",
+            "--length",
+            "2",
+            "2",
+            "--capture",
+            "24",
+            "--compare",
+            str(tmp_path / "hard-0002"),
+            "0.02",
+            "6",
+        ],
+    )
+    result = eval_haunted_cart.evaluate(eval_haunted_cart.arguments())
+    assert result["steps"] == 120 and len(result["groups"]) == 6
+    assert result["capture"] == [24, 6]
+    for group in result["groups"]:
+        human = group["profile"] == "sabotage"
+        assert group["human_ticks"] == 8 * human
+        assert group["releases"] == 4 * human
+        assert group["rate"] == 0

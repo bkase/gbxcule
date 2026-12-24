@@ -17,6 +17,7 @@ from gbxcule.rl.blood_haunted_env import GpuLease, HauntedEnv, lane_rng
 from gbxcule.rl.haunted_model import (
     UNIT,
     AsymmetricValue,
+    BadgeTeacher,
     IntegerPolicy,
     Student,
     Teacher,
@@ -27,7 +28,8 @@ from gbxcule.rl.haunted_spec import HauntedConfig
 class EmpiricalCritic:
     """Dyna backups of actual transitions. No inferred edges or terrain model."""
 
-    def __init__(self, counts: Path | None):
+    def __init__(self, counts: Path | None, lease: GpuLease, *, badge: bool = False):
+        self.badge = badge
         self.keys = torch.zeros(CAPACITY, 2, device="cuda", dtype=torch.int)
         self.rows = torch.zeros(
             CAPACITY, MODES, 8, OUTCOMES, 2, device="cuda", dtype=torch.int
@@ -35,14 +37,58 @@ class EmpiricalCritic:
         self.stats = torch.zeros(2, device="cuda", dtype=torch.int)
         self.values = torch.zeros(2, CAPACITY, MODES, device="cuda")
         self.scores = torch.zeros(CAPACITY, MODES, 8, device="cuda")
-        if counts:
+        if counts and badge:
+            self._load_branches(counts, lease)
+        elif counts:
             # Optional experience from an earlier Blood PPO run. Discard its
             # model, optimizer, and value predictions. Recompute all Q values.
             archive = torch.load(counts, weights_only=True, map_location="cpu")["fit"]
             self.keys.copy_(archive["keys"])
             self.rows.copy_(archive["rows"])
 
-    def update(self, senses: Tensor, actions: Tensor, done: Tensor, delivered: Tensor):
+    def _load_branches(self, archive: Path, lease: GpuLease):
+        """Initialize Q from independent, observed contiguous RL rollout segments."""
+        with lease.offline():
+            states, actions = [], []
+            for path in sorted(archive.glob("lineage-*.pt")):
+                data = torch.load(path, weights_only=True, map_location="cpu")
+                obs, a = data["obs"], data["actions"]
+                if (
+                    obs.shape != (a.shape[0] + 1, a.shape[1], 160)
+                    or a.dtype != torch.uint8
+                    or obs.dtype != torch.float32
+                    or not torch.equal(obs[1:, :, 16:24].argmax(2), a.long())
+                ):
+                    raise ValueError(f"Invalid Kanto segment {path}")
+                states.append(obs[:, :, :50].clone())
+                actions.append(a)
+                if (obs[:, :, 49].int() & 1).any():
+                    break
+            if not actions:
+                raise ValueError("Expected lineage-*.pt segments from Kanto RL")
+            history = torch.cat(states, 1)
+            actual = torch.cat(actions, 1)
+        states_gpu, a_gpu = history.cuda(), actual.cuda()
+        terminal = (states_gpu[1:, :, 49].int() & 1) != 0
+        # Stack segments across lanes. Never connect a branch target to its
+        # replacement. No actions are exposed to either live policy.
+        self._fit(states_gpu[:, :, :48].contiguous(), a_gpu, terminal, terminal)
+        print(
+            json.dumps(
+                dict(
+                    critic_transitions=actual.numel(),
+                    locations=int((self.keys[:, 0] > 0).sum()),
+                )
+            ),
+            flush=True,
+        )
+
+    def _fit(self, senses: Tensor, actions: Tensor, done: Tensor, delivered: Tensor):
+        if self.badge:
+            # Before the delivery reward only the frozen first actor drives.
+            # Its older transitions must not count against the badge value.
+            done = done | (senses[:-1, :, 9] == 0)
+            senses[:, :, 39] = 0
         launch(
             "fit",
             actions.numel(),
@@ -63,11 +109,14 @@ class EmpiricalCritic:
         )
         if self.stats[0].item():
             raise RuntimeError("Empirical critic location table full")
+
+    def update(self, senses: Tensor, actions: Tensor, done: Tensor, delivered: Tensor):
+        self._fit(senses, actions, done, delivered)
         # Train both screen-only heads wherever there is supporting experience.
         # These targets never enter the live policy forward call.
         features = senses[:-1].reshape(-1, 48).clone()
         scores = []
-        for stage in (0, 1):
+        for stage in range(1 if self.badge else 2):
             features[:, 39] = stage
             q = features.new_empty((len(features), 8))
             launch("haunted_q", len(features), features, self.keys, self.scores, q)
@@ -106,13 +155,25 @@ def report(env: HauntedEnv, lease: GpuLease, steps: int, **metrics):
 def train_teacher(args, env: HauntedEnv, lease: GpuLease):
     n, t = env.n, args.rollout
     torch.set_float32_matmul_precision("high")
-    teacher = Teacher().cuda()
+    badge = env.goal == "badge" and args.teacher is not None
+    teacher = (BadgeTeacher() if badge else Teacher()).cuda()
     value = AsymmetricValue().cuda()
     if args.teacher:
         ckpt = torch.load(args.teacher, map_location="cpu", weights_only=True)
-        teacher.load_state_dict(ckpt["actor"])
+        actor = ckpt["actor"]
+        if isinstance(teacher, BadgeTeacher) and "parcel.offset" not in actor:
+            teacher.parcel.load_state_dict(actor)
+            teacher.load_state_dict(actor, strict=False)
+            teacher.gate.reset_parameters()
+            torch.nn.init.constant_(teacher.gate.bias, -5.0)
+        else:
+            teacher.load_state_dict(actor)
         value.load_state_dict(ckpt["critic"])
-    dyna = EmpiricalCritic(args.critic_counts) if env.goal == "parcel" else None
+    dyna = (
+        EmpiricalCritic(args.critic_counts, lease, badge=badge)
+        if env.goal == "parcel" or badge
+        else None
+    )
     lease.tick(True)
     params = list(teacher.parameters()) + list(value.parameters())
     opt = torch.optim.AdamW(params, lr=args.lr, fused=True)
@@ -141,16 +202,28 @@ def train_teacher(args, env: HauntedEnv, lease: GpuLease):
                         env.done.clone(),
                         env.noise.action.clone(),
                         (env.noise.human | env.noise.sticky) == 0,
-                        env.last[:, 9] > 0,
+                        env.last[:, 9] > s[:, 9],
                         env.last[:, 39] > s[:, 39],
+                        (env.last[:, 49].int() & 1) != 0,
                     )
                 )
                 h = advance(h, hn, env)
                 lease.tick()
             steps += n * t
-            obs, hidden, critic, action, logp, r, done, actual, active, won, got = (
-                torch.stack(items) for items in zip(*rollout, strict=True)
-            )
+            (
+                obs,
+                hidden,
+                critic,
+                action,
+                logp,
+                r,
+                done,
+                actual,
+                active,
+                won,
+                got,
+                badge_won,
+            ) = (torch.stack(items) for items in zip(*rollout, strict=True))
             v = value(critic)
             adv, ret = fused_gae(
                 r * 0.1,
@@ -163,16 +236,20 @@ def train_teacher(args, env: HauntedEnv, lease: GpuLease):
             q = None
             if dyna:
                 states = torch.cat((critic, env.critic[None, :, :48]))
-                q = dyna.update(states, actual, done, won)
+                q = dyna.update(states, actual, done, badge_won if badge else won)
             # The auxiliary event label is positive for a few ghost ticks
             # around the pickup reward. Never infer it from a map or coordinate.
-            labels = got.float().clone()
+            labels = (won if badge else got).float().clone()
             for _ in range(3):
                 labels[:-1] = torch.maximum(labels[:-1], labels[1:] * (~done[:-1]))
             batch = (obs.flatten(0, 1), hidden.flatten(0, 1), labels.flatten())
             if q is not None:
-                replay.append((*batch, q))
-                replay = replay[-args.replay :]
+                if badge and len(replay) >= args.replay:
+                    # Rehearse early screens as well as recent recovery states.
+                    replay[random.randrange(len(replay))] = (*batch, q)
+                else:
+                    replay.append((*batch, q))
+                    replay = replay[-args.replay :]
         lease.tick()
         loss = entropy = h.new_zeros(())
         for _ in range(args.epochs):
@@ -220,7 +297,9 @@ def train_teacher(args, env: HauntedEnv, lease: GpuLease):
             steps,
             iteration=it + 1,
             picked=int(got.sum()),
-            delivered=int((won & done).sum()),
+            delivered=int(won.sum()),
+            badge=int((badge_won & done).sum()),
+            max_level=int(env.last[:, 53].max()),
             episodes=int(done.sum()),
             holding=int(env.critic[:, 39].sum()),
             latched=int((h[:, 0] > 0.5).sum()),
@@ -234,51 +313,101 @@ def train_teacher(args, env: HauntedEnv, lease: GpuLease):
             loss=round(float(loss.detach()), 3),
         )
         if (it + 1) % args.save_every == 0 or it == args.iterations - 1:
-            torch.save(
-                dict(
-                    actor=teacher.state_dict(), critic=value.state_dict(), steps=steps
-                ),
-                args.output / "teacher.pt",
+            # Serialize off the GPU lock. Replace each completed file atomically.
+            payload = dict(
+                actor={k: v.cpu() for k, v in teacher.state_dict().items()},
+                critic={k: v.cpu() for k, v in value.state_dict().items()},
+                steps=steps,
             )
-            if replay:
-                torch.save(
-                    [batch[:2] for batch in replay], args.output / "experience.pt"
-                )
-            lease.tick()
+            history = [(b[0].cpu(), b[1].cpu()) for b in replay]
+            with lease.offline():
+                for name, data in (("teacher", payload), ("experience", history)):
+                    if data:
+                        latest = args.output / f"{name}.pt"
+                        tmp = latest.with_suffix(".tmp")
+                        torch.save(data, tmp)
+                        tmp.replace(latest)
+                        if args.retain_snapshots:
+                            snapshot = args.output / f"{name}-{it + 1:04}.pt"
+                            snapshot.unlink(missing_ok=True)
+                            snapshot.hardlink_to(latest)
+
+
+def _shared_inputs(
+    x: Tensor,
+    index: Tensor,
+    fixed: Tensor,
+    positive: Tensor,
+    negative: Tensor,
+) -> Tensor:
+    """Fit a conjunction while accounting for embedding entries shared by gates."""
+    # Prefer precision when several milestones use the same embedding.
+    # A false write can persist until the end of an episode.
+    selected = []
+    used = torch.zeros_like(index, dtype=torch.bool)
+    base = x == index
+    prevalence = base.float().mean(0)
+    consistent = torch.ones_like(positive)
+    for _ in range(5):
+        match = (base | fixed[x]) & consistent[:, None]
+        tp = (match & positive[:, None]).sum(0)
+        fp = (match & negative[:, None]).sum(0)
+        score = tp / (0.1 * positive.sum() + fp) - 0.001 * prevalence
+        winner = score.masked_fill(used, -1).argmax()
+        used[winner] = True
+        selected.append(winner)
+        fixed[index[winner]] = True
+        consistent = fixed[x[:, used]].all(1)
+    return torch.stack(selected)
 
 
 @torch.no_grad()
-def fit_memory(student: Student, obs: Tensor, acts: Tensor) -> None:
+def fit_memory(
+    student: Student, obs: Tensor, acts: Tensor, prior: Tensor | None = None
+) -> list[int]:
     """Distil the teacher's recurrent write gate into one sparse encoder row.
 
     Select five projections by class-conditional separation. Tying positive
     embeddings to 26 grid steps and bounding the rest by 19 leaves a margin
     around the half-tick of the Q8.8 projection. Integer MT4 then preserves
     small nonzero writes (round(8 * 240/256) = 8) even over long horizons.
-    No tile IDs, coordinates, actions or event bits are supplied.
+    No tile IDs, coordinates, actions or event bits are supplied. Return
+    indices into teacher state so a missing milestone cannot shift labels.
     """
-    positive = acts > 0
-    if positive.sum() < 5 or (~positive).sum() < 5:
-        return
     obs = obs.to(torch.long)
-    ids = obs[positive].mode(0).values
-    hits = obs == ids
-    score = hits[positive].float().mean(0) - hits[~positive].float().mean(0)
-    # Prefer rare values in the shared table to limit interference.
-    index = student.offset + ids
-    hist = torch.bincount((obs + student.offset).flatten(), minlength=8 * 256)
-    score -= 0.01 * (hist[index].float() / len(acts)).log1p()
-    selected = score.topk(5).indices
-    student.fixed.view(-1)[index[selected]] = True
-    student.feature[selected] = 1
-    student.memory_slots = student.cfg.d_model // 4
-    student.constrain()
+    x = obs + student.offset
+    hist = torch.bincount(x.flatten(), minlength=8 * 256)
+    indices = []
+    for j, column in enumerate(acts.reshape(len(obs), -1).unbind(1)):
+        positive = column > 0
+        if positive.sum() < 5 or (~positive).sum() < 5:
+            continue
+        ids = obs[positive].mode(0).values
+        index = student.offset + ids
+        fixed = student.fixed.view(-1)
+        if prior is not None and prior.size(1) > 1:
+            negative = (column < -1) & (prior[:, j] < 0.5)
+            selected = _shared_inputs(x, index, fixed, positive, negative)
+        else:
+            hits = obs == ids
+            score = hits[positive].float().mean(0) - hits[~positive].float().mean(0)
+            # Prefer rare values in the shared table to limit interference.
+            score -= 0.01 * (hist[index].float() / len(acts)).log1p()
+            selected = score.topk(5).indices
+            fixed[index[selected]] = True
+        student.feature[student.gates, selected] = 1
+        student.gates += 1
+        indices.append(j)
+    if indices:
+        student.memory_slots = student.cfg.d_model // 4
+        student.constrain()
+    return indices
 
 
 def schedule(step: int, total: int, peak: float):
     """gbtrain Off -> Hard schedule, including cosine decay and teacher mix."""
     start = round(0.4 * total)
-    progress = max(0.0, (step - start) / max(1, total - start))
+    progress = min(1.0, max(0.0, (step - start) / max(1, total - start)))
     lr = peak * (
         min(1.0, (step + 1) / 200)
         if step < start
@@ -288,38 +417,48 @@ def schedule(step: int, total: int, peak: float):
 
 
 @torch.no_grad()
-def mentor_data(teacher: Teacher, student: Student, path: Path, lease: GpuLease):
+def mentor_data(teacher: Teacher, student: Student, paths: list[Path], lease: GpuLease):
     """Initialize DAgger from on-policy teacher screens and recurrent contexts."""
-    data = torch.load(path, map_location="cpu", weights_only=True)
-    lease.tick()
+    with lease.offline():
+        data = [
+            pair
+            for path in paths
+            for pair in torch.load(path, map_location="cpu", weights_only=True)
+        ]
+        x_cpu = torch.cat([batch[0] for batch in data])
+        memory_cpu = torch.cat([batch[1] for batch in data])
     # Only OBS_V1 and the teacher's private recurrent state are replayed.
-    x = torch.cat([batch[0] for batch in data]).cuda()
-    memory = torch.cat([batch[1] for batch in data]).cuda()
+    x, memory = x_cpu.cuda(), memory_cpu.cuda()
+    if x.shape != (len(x), 138) or memory.shape != teacher.initial(len(x)).shape:
+        raise ValueError("Screen replay must match the teacher checkpoint")
     lease.tick()
     logits = []
     trigger = []
     for chunk, state in zip(x.split(8192), memory.split(8192), strict=True):
         output, _, _, gate = teacher(chunk, state)
         logits.append(output)
-        trigger.append(gate[:, 0])
+        trigger.append(gate)
         lease.tick()
-    fit_memory(student, x[::4], torch.cat(trigger)[::4])
+    stride = max(4, math.ceil(len(x) / 131072))
+    indices = fit_memory(
+        student, x[::stride], torch.cat(trigger)[::stride], memory[::stride, ::65]
+    )
     # Transfer the slow component at truncated replay boundaries. Live
     # trajectories always start from zero and use the student's own MT4.
     h = student.initial(len(x))
     k = student.memory_slots
     if k:
-        h[:, -k:] = (memory[:, :1] >= 0.5).float() * (8 * UNIT)
+        for j, part in zip(indices, h[:, -k:].chunk(student.gates, dim=1), strict=True):
+            part.copy_((memory[:, 65 * j : 65 * j + 1] >= 0.5).float() * (8 * UNIT))
     return x, h, torch.cat(logits)
 
 
 def train_student(args, env: HauntedEnv, lease: GpuLease):
     if not args.teacher:
         raise ValueError("DAgger requires --teacher")
-    teacher = Teacher().cuda().eval()
-    teacher.load_state_dict(
-        torch.load(args.teacher, map_location="cpu", weights_only=True)["actor"]
-    )
+    actor = torch.load(args.teacher, map_location="cpu", weights_only=True)["actor"]
+    teacher = (BadgeTeacher() if "parcel.offset" in actor else Teacher()).cuda().eval()
+    teacher.load_state_dict(actor)
     cfg = HauntedConfig(args.width, 2 * args.width, args.experts)
     student = Student(cfg).cuda()
     student.density = args.density
@@ -345,7 +484,10 @@ def train_student(args, env: HauntedEnv, lease: GpuLease):
             integer = IntegerPolicy(cfg, student.tensors()) if student.hard else None
             for _ in range(args.rollout):
                 obs = env.obs
-                target, tn, _, _ = teacher(obs, th)
+                # A pipelined actor must predict the next command from an
+                # earlier sample. Its labels use the teacher's fresh OBS_V1
+                # at commit, never privileged state or simulated lookahead.
+                target, tn, _, _ = teacher(env.latest, th)
                 examples.append((obs, h, target))
                 if integer:
                     il, ih, _ = integer(obs, (h / UNIT).round().to(torch.int8))
@@ -353,11 +495,15 @@ def train_student(args, env: HauntedEnv, lease: GpuLease):
                     hn = ih.float() * UNIT
                 else:
                     logits, hn, _, _ = student(obs, h)
+                # Optional extra lanes gather paired early/late examples
+                # beside the student-driven trajectories. No blending at eval.
+                if args.mentor_lanes:
+                    logits[: args.mentor_lanes] = target[: args.mentor_lanes]
                 action, _ = sample(logits, rng)
-                before = env.critic[:, 39].clone()
+                before = env.critic[:, [39, 9]]
                 env.step(action)
-                picked += int((env.last[:, 39] > before).sum())
-                delivered += int((env.done & (env.last[:, 9] > 0)).sum())
+                picked += int((env.last[:, 39] > before[:, 0]).sum())
+                delivered += int((env.last[:, 9] > before[:, 1]).sum())
                 done += int(env.done.sum())
                 h, th = advance(h, hn, env), advance(th, tn, env)
                 lease.tick()
@@ -372,7 +518,11 @@ def train_student(args, env: HauntedEnv, lease: GpuLease):
                 opt.state.clear()
             opt.param_groups[0]["lr"] = lr
             data = replay[-1] if update % 2 else random.choice(replay)
-            if seed_data is not None and update % 3 != 0:
+            warm_start = update % 3 != 0
+            if env.capture != 24 and hard:
+                # Emphasize live, time-aligned pairs after calibration.
+                warm_start = update % 6 == 1
+            if seed_data is not None and warm_start:
                 data = seed_data
             idx = torch.randint(len(data[0]), (args.batch,), device="cuda")
             x, state, labels = (v[idx] for v in data)
@@ -398,6 +548,7 @@ def train_student(args, env: HauntedEnv, lease: GpuLease):
             iteration=it + 1,
             updates=grad_steps,
             hard=student.hard,
+            mentor_lanes=args.mentor_lanes,
             picked=picked,
             delivered=delivered,
             episodes=done,
@@ -413,6 +564,7 @@ def train_student(args, env: HauntedEnv, lease: GpuLease):
                     steps=steps,
                     updates=grad_steps,
                     memory_slots=student.memory_slots,
+                    gates=student.gates,
                 ),
                 args.output / "student.pt",
             )

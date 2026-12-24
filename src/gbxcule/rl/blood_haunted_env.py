@@ -5,13 +5,14 @@ from __future__ import annotations
 import ctypes as ct
 import random
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
 
 from gbxcule.rl.blood_cuda import check, launch
-from gbxcule.rl.blood_kanto_env import KantoEnv, share_gpu
+from gbxcule.rl.blood_kanto_env import KantoEnv, cpu_phase, share_gpu
 from gbxcule.rl.haunted_spec import OBS_SIZE
 
 
@@ -32,6 +33,15 @@ class GpuLease:
             share_gpu()
             self.acquired = time.monotonic()
             self.wait += self.acquired - now
+
+    @contextmanager
+    def offline(self):
+        self.tick()
+        start = time.monotonic()
+        with cpu_phase():
+            yield
+        self.acquired = time.monotonic()
+        self.wait += self.acquired - start
 
     @property
     def seconds(self):
@@ -144,16 +154,21 @@ class HauntedEnv:
         goal: str = "parcel",
         auto_reset: bool = True,
         rom: str = "red.gb",
+        capture: int = 24,
     ):
+        if not 1 <= capture <= 24:
+            raise ValueError("Capture frame must be in [1,24]")
+        self.capture = capture
         if goal not in ("parcel", "badge", "open"):
             raise ValueError("Invalid goal")
         self.goal, self.auto_reset, self.n = goal, auto_reset, n
         self.machine = m = KantoEnv(n, max_steps=limit, rom=rom)
         self.noise = Injector(n, noise, seed)
         self.first = torch.ones_like(m.done)
+        self.capture_at_end = torch.zeros_like(m.done)
         self.done, self.reward, self.critic = m.done, m.reward, m.senses
         self.last = torch.empty_like(self.critic)
-        self.obs = self._obs()
+        self.obs = self.latest = self._obs()
 
     def _obs(self) -> Tensor:
         return observe(self.machine.live.ram, self.noise.prev, self.noise.released)
@@ -179,7 +194,29 @@ class HauntedEnv:
     def step(self, proposed: Tensor):
         m, c = self.machine, self.noise
         action = c.apply(proposed, self.first)
-        m.base._emulate(action)
+        early = None
+        if self.capture < 24:
+            # Approximate the pipelined ROM scheduler. Continue holding the
+            # same physical input across the split through frame eight.
+            launch(
+                "emulate",
+                m.live.handle,
+                action,
+                None,
+                self.capture,
+                min(self.capture, 8),
+            )
+            early = self._obs()
+            launch(
+                "emulate",
+                m.live.handle,
+                action,
+                None,
+                24 - self.capture,
+                max(0, 8 - self.capture),
+            )
+        else:
+            m.base._emulate(action)
         self._post(action)
         self.last.copy_(m.senses)
         if self.goal == "parcel":
@@ -203,4 +240,8 @@ class HauntedEnv:
             self._post(None, m.done)
         else:
             self.first.zero_()
-        self.obs = self._obs()
+        self.obs = self.latest = self._obs()
+        if early is not None:
+            # Human release and initial states bypass the pipelined sample.
+            fresh = self.first | c.released.bool() | self.capture_at_end
+            self.obs = torch.where(fresh[:, None], self.obs, early)

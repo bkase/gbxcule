@@ -265,7 +265,9 @@ def gumbel_table(scale: float) -> tuple[int, ...]:
     """Quantiles of standard Gumbel noise in raw head-score units."""
     if not 0.001 <= scale <= 10:
         raise ValueError("sampling scale must be in [0.001, 10]")
-    return tuple(round(-math.log(-math.log((i + 0.5) / 256)) / scale) for i in range(256))
+    return tuple(
+        round(-math.log(-math.log((i + 0.5) / 256)) / scale) for i in range(256)
+    )
 
 
 def sample_action(logits: ArrayLike, seed: int, scale: float = 0.02) -> tuple[int, int]:
