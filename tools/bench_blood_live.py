@@ -8,6 +8,7 @@ recipe and the corresponding segmented, end-to-end PPO profile.
 from __future__ import annotations
 
 import argparse
+import ctypes as ct
 import json
 from pathlib import Path
 
@@ -100,20 +101,63 @@ def describe(env: BloodPokeredParcelEnv):
     )
 
 
-def measure(args, gpu: SharedGPU):
+def machines(args, gpu: SharedGPU):
     n = args.num_envs
     env = vector(n)
-    if args.case == "diverged":
+    if args.case in ("diverged", "compare"):
         snapshot = torch.load(args.snapshot, weights_only=True, mmap=True)
         for name, dest in tensors(env).items():
             data = snapshot[name][:n]
             if data.shape != dest.shape or data.dtype != dest.dtype:
                 raise ValueError(f"Invalid {name} in {args.snapshot} for {n} lanes")
-            dest.copy_(data)
+            # Direct CUDA copies from a large file mapping can spend over
+            # ten seconds faulting in pages on GB10. Stage small CPU buffers.
+            for src, dst in zip(data.split(1024), dest.split(1024), strict=True):
+                dst.copy_(src.clone())
         describe(env)
+        gpu.pause()
     actions = torch.from_numpy(
         np.random.default_rng(1234).integers(0, 8, (args.steps, n), dtype=np.uint8)
     ).cuda()
+    return env, actions
+
+
+def compare(args, gpu: SharedGPU):
+    """Check each live decision against a separately built ABI v7 library."""
+    env, actions = machines(args, gpu)
+    ref = vector(args.num_envs)
+    for name, dst in tensors(ref).items():
+        dst.copy_(tensors(env)[name])
+    lib = ct.CDLL(str(args.reference.resolve()))
+    ptr = ct.c_void_p
+    lib.rl_emulate.argtypes = [ptr, ptr, ptr, ptr, ct.c_uint, ct.c_uint]
+    lib.rl_render.argtypes = [ptr, ptr, ptr]
+    stream = torch.cuda.current_stream().cuda_stream
+    pixels = torch.empty((args.num_envs, *PIXELS), dtype=torch.uint8, device="cuda")
+    expected = torch.empty_like(pixels)
+    actual = dict(tensors(env), pixels=pixels, trapped=env.live.trapped)
+    baseline = dict(tensors(ref), pixels=expected, trapped=ref.live.trapped)
+    for step, action in enumerate(actions, 1):
+        if (step - 1) % min(2, args.segment_steps) == 0:
+            gpu.pause()
+        # The reference runs in logical order without scheduling feedback.
+        status = lib.rl_emulate(
+            stream, ref.live.handle, action.data_ptr(), None, env.frames, env.release
+        )
+        if status or lib.rl_render(stream, ref.live.handle, expected.data_ptr()):
+            raise RuntimeError(f"Reference launch failed at decision {step}")
+        env._emulate(action)
+        launch("render", env.live.handle, pixels)
+        for name, value in actual.items():
+            if not torch.equal(value, baseline[name]):
+                raise AssertionError(f"{name} mismatch at decision {step}")
+        checked(env)
+    print(f"{len(actions)} decisions matched across {args.num_envs} machines")
+
+
+def measure(args, gpu: SharedGPU):
+    n = args.num_envs
+    env, actions = machines(args, gpu)
     # Initialize the sort without stepping the machines.
     torch.argsort(env.keys.zero_(), stable=True).int()
     samples = []
@@ -150,14 +194,17 @@ def measure(args, gpu: SharedGPU):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", choices=("prepare", "fresh", "diverged", "ppo"))
+    p.add_argument("case", choices=("prepare", "fresh", "diverged", "ppo", "compare"))
     p.add_argument("--num-envs", type=int, choices=(16384, 32768), default=32768)
     p.add_argument("--steps", type=int, default=16)
     p.add_argument("--segment-steps", type=int, default=4)
     p.add_argument("--snapshot", type=Path, default=Path("target/blood_diverged.pt"))
+    p.add_argument("--reference", type=Path, help="ABI v7 libgbxcule_rl.so for compare")
     args = p.parse_args()
     if args.steps < 1 or not 1 <= args.segment_steps <= 4:
         p.error("Expected positive --steps and --segment-steps in 1..4")
+    if (args.case == "compare") != (args.reference is not None):
+        p.error("Use --reference with compare only")
     if args.case == "ppo":
         config = parse_args(
             [
@@ -176,7 +223,12 @@ def main():
             run(config)
     else:
         gpu = SharedGPU()
-        (prepare if args.case == "prepare" else measure)(args, gpu)
+        if args.case == "prepare":
+            prepare(args, gpu)
+        elif args.case == "compare":
+            compare(args, gpu)
+        else:
+            measure(args, gpu)
 
 
 if __name__ == "__main__":

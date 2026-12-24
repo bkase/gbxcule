@@ -275,6 +275,93 @@ def test_live_vblank_rejoin_with_halted_and_trapped_lanes():
         assert torch.equal(env.ram, reference.ram[lanes])
 
 
+def test_live_guarded_loop_boundaries():
+    # Scanline capture must execute the guest loop for every line. Use
+    # that path as a reference for the live backward-branch shortcut.
+    env = BloodPokeredParcelEnv("red.gb", START, 1, frames=1, release=1, group=False)
+    pixels, senses, _, _ = buffers(1)
+    frame = torch.empty((1, 144, 160), dtype=torch.uint8, device="cuda")
+    action = torch.zeros(1, dtype=torch.uint8, device="cuda")
+    env.rom[0x40:0x68:8] = 0xD9  # RETI
+    env.rom[0x300] = 0xC9  # RET
+    cases = [
+        # CALL, a temporary HRAM write and a bank switch, then restore.
+        ("cd0003 3e02 e088 ea0020 3e01 e088 ea0020", {}),
+        ("00", {"ly": 142, "ie": 1}),  # VBlank during the wait
+        ("00", {"frame_cycle": 70224 - 557}),  # short final trip
+        ("cd0003", {"sp": 0xC006}),  # too little WRAM below SP
+        ("cd0003", {"sp": 0xE000}),
+        ("0424af", {"b": 0, "h": 0}),  # colliding B/H tags, unequal state
+        ("34af", {}),  # changed WRAM byte, identical registers
+        ("f004e088af", {}),  # DIV is observable
+        ("f044e088af", {}),  # LY is observable
+        ("3ec0e046", {}),  # OAM DMA
+        ("00", {"tac": 5, "tima": 255, "ie": 4, "delay": 4}),
+        ("00", {"stat": 0x78, "ie": 2}),
+        ("00", {"ime": 0, "ime_delay": 1, "irq": 1, "ie": 1}),
+    ]
+    for body, changes in cases:
+        code = bytearray.fromhex(body)
+        code.extend([0x18, 254 - len(code)])  # JR to the start of the loop
+        env.rom[0x200 : 0x200 + len(code)] = torch.frombuffer(code, dtype=torch.uint8)
+        state = _State(
+            pc=0x200,
+            sp=0xDFF1,
+            h=0xC0,
+            l=1,
+            ime=1,
+            lcdc=0x91,
+            next_dot=80,
+            lo=1,
+            rom1=0x4000,
+            instr_count=0xFFFFFFF0,
+            cycle_count=0xFFFFFF00,
+        )
+        for name, value in changes.items():
+            setattr(state, name, value)
+        env.start.planes[:, 0].copy_(
+            torch.frombuffer(bytearray(state), dtype=torch.int32)
+        )
+        env.reset(pixels, senses)
+        env._emulate(action)
+        expected = env.live.planes.clone(), env.ram.clone()
+        env.reset(pixels, senses)
+        env.start_recording()
+        env._record(action, frame)
+        assert not env.live.trapped.item()
+        assert torch.equal(expected[0], env.live.planes), (body, changes)
+        assert torch.equal(expected[1], env.ram), (body, changes)
+
+
+def test_live_diverged_recording_baseline():
+    # Mix three real save states. Each reference owns scanline latches,
+    # while the vector uses work sorting and the live loop shortcuts.
+    names = ("start", "after_mart", "after_deliver")
+    env = BloodPokeredParcelEnv("red.gb", START, len(names))
+    env.reset(*buffers(len(names))[:2])
+    refs = []
+    frame = torch.empty((1, 144, 160), dtype=torch.uint8, device="cuda")
+    for i, name in enumerate(names):
+        ref = BloodPokeredParcelEnv("red.gb", DIR / f"{name}.state", 1)
+        ref.reset(*buffers(1)[:2])
+        ref.start_recording()
+        refs.append(ref)
+        env.live.planes[:, i].copy_(ref.live.planes[:, 0])
+        for field in ("ram", "cart", "serial"):
+            getattr(env.live, field)[i].copy_(getattr(ref.live, field)[0])
+    for t in range(6):
+        actions = (torch.arange(3, device="cuda", dtype=torch.uint8) * 3 + t) % 8
+        env._emulate(actions)
+        for i, ref in enumerate(refs):
+            ref._record(actions[i : i + 1], frame)
+            assert torch.equal(env.live.planes[:, i], ref.live.planes[:, 0])
+            for field in ("ram", "cart", "serial"):
+                assert torch.equal(
+                    getattr(env.live, field)[i], getattr(ref.live, field)[0]
+                )
+        assert not env.live.trapped.item()
+
+
 @pytest.mark.parametrize("segment_steps", [None, 3])
 def test_one_iteration_matches_eager(segment_steps):
     with torch.cuda.stream(torch.cuda.Stream()):

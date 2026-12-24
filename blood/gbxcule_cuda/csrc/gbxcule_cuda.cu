@@ -47,8 +47,13 @@ D U relative(U pc, U d) {
 // Preserve the flat wire format for capture, reset and readback. Only the
 // fields used on the instruction path live across the loop in registers.
 struct Hot {
+    // A nonzero trial_sp marks a live loop check. The tag only filters
+    // candidates. undo holds one additional RAM offset and its old byte.
+    U tag = 0, trial_sp = 0, undo = 0;
     Wide instr_count, cycle_count;
-    U pc, sp, a, f, b, c, d, e, h, l, frame_cycle, div, dot, window, next_dot, rom0, rom1;
+    // Keep BC in the low half and DE in the high half. HL is also
+    // used as an address, so keep that pair directly accessible.
+    U pc, sp, a, f, bcde, hl, frame_cycle, div, dot, window, next_dot, rom0, rom1;
     U ie : 8, irq : 8, action : 8, boot : 1, ime : 1, ime_delay : 1, halted : 1;
     U tac : 8, tima : 8, tma : 8, delay : 8;
     U lcdc : 8, lyc : 8, wy : 8, ly : 8;
@@ -84,7 +89,19 @@ struct Planes {
     else                                                                                                     \
         s.name = at(offsetof(State, name))
         // clang-format off
-        FIELD(pc); FIELD(sp); FIELD(a); FIELD(f); FIELD(b); FIELD(c); FIELD(d); FIELD(e); FIELD(h); FIELD(l);
+        FIELD(pc); FIELD(sp); FIELD(a); FIELD(f);
+        if constexpr (store) {
+            at(offsetof(State, b)) = lo(s.bcde >> 8);
+            at(offsetof(State, c)) = lo(s.bcde);
+            at(offsetof(State, d)) = s.bcde >> 24;
+            at(offsetof(State, e)) = lo(s.bcde >> 16);
+            at(offsetof(State, h)) = s.hl >> 8;
+            at(offsetof(State, l)) = lo(s.hl);
+        } else {
+            s.bcde = at(offsetof(State, c)) | (at(offsetof(State, b)) << 8) |
+                     (at(offsetof(State, e)) << 16) | (at(offsetof(State, d)) << 24);
+            s.hl = at(offsetof(State, l)) | (at(offsetof(State, h)) << 8);
+        }
         FIELD(ime); FIELD(ime_delay); FIELD(halted); FIELD(frame_cycle);
         FIELD(ie); FIELD(irq); FIELD(select); FIELD(action);
         FIELD(div); FIELD(tac); FIELD(tima); FIELD(tma); FIELD(delay);
@@ -283,26 +300,34 @@ D U joyp(U action, U select) {
     return 0xcf ^ ((row >> (action * 4)) & 15);
 }
 
-struct Bus {
+template <bool live> struct Bus {
     Device v;
     B *ram, *cart, *serial;
     Planes cold;
 
+    D const B *rom(const Hot &s, U a) const {
+        U base = live ? 0 : s.rom0;
+        return v.rom + (a < 0x4000 ? base : s.rom1) + (a & 16383);
+    }
     D U read(Hot &s, U a) const {
         a = word(a);
         if (a >= 0xc000 && a < 0xfe00) return ram[WRAM + (a & 8191)];
         if (a >= 0xff80 && a < 0xffff) return ram[IO + (a & 255)];
         if (a < 0x8000) {
-            if (a < 256 && s.boot) return __ldg(v.boot + a);
-            return __ldg(v.rom + (a < 0x4000 ? s.rom0 : s.rom1) + (a & 16383));
+            if constexpr (!live) {
+                if (a < 256 && s.boot) return __ldg(v.boot + a);
+            }
+            return __ldg(rom(s, a));
         }
         if (a < 0xa000) return ram[a & 8191];
+        // Never extrapolate a loop that can observe time or device state.
+        if constexpr (live) s.trial_sp = 0;
         if (a < 0xc000) {
             if (!cold.at(offsetof(State, enabled)) || !v.cart_size) return 255;
             U sel = cold.at(offsetof(State, rtc_sel));
             if (sel >= 8 && sel <= 12) {
                 Wide bits = cold.at(offsetof(State, latched)) ? cold.load64(offsetof(State, snapshot))
-                            : v.has_rtc                       ? rtc_tick(cold, s.cycle_count)
+                            : !live && v.has_rtc              ? rtc_tick(cold, s.cycle_count)
                                                               : cold.load64(offsetof(State, live));
                 return lo(bits >> (8 * (sel - 8)));
             }
@@ -341,10 +366,19 @@ struct Bus {
     D U instruction(Hot &s) const {
         U pc = s.pc;
         s.pc = word(pc + 1);
-        if (pc < 0x8000 && (pc & 16383) <= 16381 && (pc >= 256 || !s.boot)) {
-            const B *p = v.rom + (pc < 0x4000 ? s.rom0 : s.rom1) + (pc & 16383);
+        if (pc < 0x8000 && (pc & 16383) <= 16381 && (live || pc >= 256 || !s.boot)) {
+            const B *p = rom(s, pc);
+            if constexpr (live) {
+                // Only offsets 2 and 3 span words. The bank guard above
+                // guarantees the second aligned load is in bounds.
+                U offset = pc & 3;
+                const U *words = reinterpret_cast<const U *>(p - offset);
+                U first = __ldg(words), second = offset >= 2 ? __ldg(words + 1) : 0;
+                return __funnelshift_r(first, second, offset * 8) & 0xffffff;
+            }
             return __ldg(p) | (__ldg(p + 1) << 8) | (__ldg(p + 2) << 16);
         }
+        if constexpr (live) s.trial_sp = 0;
         if (pc >= 0xff80 && pc <= 0xfffc) {
             const B *p = ram + IO + lo(pc);
             return p[0] | (p[1] << 8) | (p[2] << 16);
@@ -368,6 +402,27 @@ struct Bus {
     D void write(Hot &s, U a, U x) const {
         a = word(a);
         x = lo(x);
+        if constexpr (live) {
+            // The eight bytes below SP are compared in full, as is the
+            // MBC3 low bank. Elsewhere allow one changed plain RAM byte
+            // provided it returns to its old value. Reject all device writes.
+            if (s.trial_sp && !(a >= 0x2000 && a < 0x4000) && !(a >= s.trial_sp - 8 && a < s.trial_sp)) {
+                U pos = a >= 0xc000 && a < 0xe000 ? WRAM + (a & 8191)
+                        : a >= 0xff80 && a < 0xffff ? IO + lo(a)
+                                                   : 0;
+                if (!pos)
+                    s.trial_sp = 0;
+                else if (pos != word(s.undo)) {
+                    U old = ram[pos];
+                    if (old != x) {
+                        if (s.undo)
+                            s.trial_sp = 0;
+                        else
+                            s.undo = pos | (old << 16);
+                    }
+                }
+            }
+        }
         if (a >= 0xc000 && a < 0xfe00) {
             ram[WRAM + (a & 8191)] = x;
             return;
@@ -388,9 +443,10 @@ struct Bus {
             if (!cold.at(offsetof(State, enabled)) || !v.cart_size) return;
             U sel = cold.at(offsetof(State, rtc_sel));
             if (sel >= 8 && sel <= 12) {
-                Wide live = v.has_rtc ? rtc_tick(cold, s.cycle_count) : cold.load64(offsetof(State, live));
+                Wide bits = !live && v.has_rtc ? rtc_tick(cold, s.cycle_count)
+                                                : cold.load64(offsetof(State, live));
                 U shift = 8 * (sel - 8);
-                cold.store64(offsetof(State, live), (live & ~(Wide(255) << shift)) | (Wide(x) << shift));
+                cold.store64(offsetof(State, live), (bits & ~(Wide(255) << shift)) | (Wide(x) << shift));
             } else
                 cart[cold.at(offsetof(State, ram_off)) + (a & 8191)] = x;
             return;
@@ -471,67 +527,116 @@ struct Bus {
     }
 };
 
+// A backward JR can be a wait for an interrupt, even across calls and
+// bank switches. Execute the proposed period normally, then compare the
+// entire state that the code could observe. No ROM-specific PCs or bytes.
+D U stack_word(const B *p) {
+    return p[0] | (U(p[1]) << 8) | (U(p[2]) << 16) | (U(p[3]) << 24);
+}
+D U repeat_trip(Hot &s, const Bus<true> &bus) {
+    U afhl = (s.a << 24) | (s.f << 16) | s.hl;
+    U tag = afhl ^ s.bcde ^ s.pc ^ (s.sp << 16);
+    U prev = s.tag;
+    s.tag = tag;
+    if (tag != prev || !s.ime || s.ime_delay || (s.ie & s.irq & 31) || !(s.lcdc & 128) ||
+        (s.stat & 120) || (s.tac & 4) || s.delay || !s.next_dot || bus.v.lines ||
+        s.pc >= 0x8000 || s.sp < 0xc008 || s.sp > 0xe000) {
+        s.trial_sp = 0;
+        return 0;
+    }
+    // The current branch still owes 12 ticks. Only probe if at least
+    // 512 further ticks are available to amortize the snapshot.
+    U left = min(FRAME - s.frame_cycle, until_vblank(s));
+    if (left <= 524) {
+        s.trial_sp = 0;
+        return 0;
+    }
+    // The lane owns its hot planes until hot<true> writes them back.
+    // Leave the original instruction count intact for scheduling feedback.
+    Planes scratch = bus.cold;
+    const B *p = bus.ram + WRAM + (s.sp - 0xc008);
+    U a = stack_word(p), b = stack_word(p + 4);
+    U low = scratch.at(offsetof(State, lo)), offset = scratch.at(offsetof(State, ram_off));
+#define SAVED(field) scratch.at(offsetof(State, field))
+    if (s.trial_sp == s.sp && SAVED(pc) == s.pc && SAVED(a) == afhl && SAVED(b) == s.bcde &&
+        SAVED(c) == s.rom1 && SAVED(d) == low && SAVED(e) == offset && SAVED(h) == a &&
+        SAVED(l) == b && SAVED(irq) == s.irq && (!s.undo || bus.ram[word(s.undo)] == (s.undo >> 16))) {
+        U dt = s.frame_cycle - SAVED(frame_cycle);
+        U count = U(s.instr_count) - SAVED(sp);
+        if (dt && count <= 192) {
+            U trips = (left - 13) / dt;
+            if (trips) {
+                s.instr_count += trips * count;
+                s.trial_sp = 0;
+                return trips * dt;
+            }
+        }
+    }
+    SAVED(pc) = s.pc;
+    SAVED(a) = afhl;
+    SAVED(b) = s.bcde;
+    SAVED(c) = s.rom1;
+    SAVED(d) = low;
+    SAVED(e) = offset;
+    SAVED(h) = a;
+    SAVED(l) = b;
+    SAVED(irq) = s.irq;
+    SAVED(frame_cycle) = s.frame_cycle;
+    SAVED(sp) = U(s.instr_count);
+#undef SAVED
+    s.trial_sp = s.sp;
+    s.undo = 0;
+    return 0;
+}
+
 D U hl(const Hot &s) {
-    return (s.h << 8) | s.l;
+    return s.hl;
 }
 D U pair(const Hot &s, U id, bool af = false) {
-    return id == 0   ? (s.b << 8) | s.c
-           : id == 1 ? (s.d << 8) | s.e
-           : id == 2 ? hl(s)
-           : af      ? (s.a << 8) | s.f
-                     : s.sp;
+    U p = id & 1 ? s.bcde >> 16 : word(s.bcde);
+    U last = af ? (s.a << 8) | s.f : s.sp;
+    return id < 2 ? p : id == 2 ? s.hl : last;
 }
 D void set_pair(Hot &s, U id, U v, bool af = false) {
-    U high = lo(v >> 8), low = lo(v);
-    if (!id) {
-        s.b = high;
-        s.c = low;
-    } else if (id == 1) {
-        s.d = high;
-        s.e = low;
-    } else if (id == 2) {
-        s.h = high;
-        s.l = low;
-    } else if (af) {
-        s.a = high;
-        s.f = low & 240;
+    v = word(v);
+    U shift = (id & 1) << 4;
+    U merged = (s.bcde & ~(65535u << shift)) | (v << shift);
+    s.bcde = id < 2 ? merged : s.bcde;
+    s.hl = id == 2 ? v : s.hl;
+    if (af) {
+        s.a = id == 3 ? v >> 8 : s.a;
+        s.f = id == 3 ? v & 240 : s.f;
     } else
-        s.sp = word(v);
+        s.sp = id == 3 ? v : s.sp;
 }
 D bool condition(const Hot &s, U id) {
     return bool(s.f & (id < 2 ? Z : C)) == bool(id & 1);
 }
 D U get(const Hot &s, U reg) {
-    return reg == 0   ? s.b
-           : reg == 1 ? s.c
-           : reg == 2 ? s.d
-           : reg == 3 ? s.e
-           : reg == 4 ? s.h
-           : reg == 5 ? s.l
-                      : s.a;
+    // Encoding order B,C,D,E,H,L,(HL),A. Flip the low bit to select
+    // the high byte first in each pair. Code 6 uses the bus instead.
+    U src = reg < 4 ? s.bcde : s.hl | (s.a << 16);
+    return lo(src >> (((reg ^ 1) & 3) * 8));
 }
 D void put(Hot &s, U reg, U v) {
-    if (reg == 0) s.b = v;
-    if (reg == 1) s.c = v;
-    if (reg == 2) s.d = v;
-    if (reg == 3) s.e = v;
-    if (reg == 4) s.h = v;
-    if (reg == 5) s.l = v;
-    if (reg == 7) s.a = v;
+    U shift = ((reg ^ 1) & 3) * 8;
+    U mask = ~(255u << shift);
+    s.bcde = reg < 4 ? (s.bcde & mask) | (v << shift) : s.bcde;
+    s.hl = (reg & 6) == 4 ? (s.hl & mask) | (v << shift) : s.hl;
+    s.a = reg == 7 ? v : s.a;
 }
 D void alu(Hot &s, U op, U v) {
-    U a = s.a, carry = (op == 1 || op == 3) ? (s.f >> 4) & 1 : 0;
-    U value = op < 2              ? a + v + carry
-              : op < 4 || op == 7 ? a - v - carry
-              : op == 4           ? a & v
-              : op == 5           ? a ^ v
-                                  : a | v;
-    s.f = zflag(lo(value));
-    if (op < 4 || op == 7)
-        s.f |= (op >= 2 ? N : 0) | (((a ^ v ^ value) & 16) << 1) | ((value & 256) >> 4);
-    else if (op == 4)
-        s.f |= H;
-    if (op != 7) s.a = lo(value);
+    U a = s.a;
+    // Only ADC and SBC consume carry. CP shares the subtraction flags.
+    U carry = (op & 5) == 1 ? (s.f & C) >> 4 : 0;
+    bool subtract = op >= 2;
+    U sum = subtract ? a - v - carry : a + v + carry;
+    U logical = op == 4 ? a & v : op == 5 ? a ^ v : a | v;
+    U flags = (subtract ? N : 0) | (((a ^ v ^ sum) & 16) << 1) | ((sum & 256) >> 4);
+    bool math = op < 4 || op == 7;
+    U result = math ? lo(sum) : logical;
+    s.f = zflag(result) | (math ? flags : op == 4 ? H : 0);
+    s.a = op == 7 ? a : result;
 }
 D U rotate(Hot &s, U op, U v) {
     U old = (s.f >> 4) & 1, low = v & 1, high = v >> 7;
@@ -581,7 +686,7 @@ struct Store {
         count = 2;
         step = ~0u;
     }
-    D void commit(Hot &s, const Bus &bus) {
+    template <bool live> D void commit(Hot &s, const Bus<live> &bus) {
 #pragma unroll 1
         while (count) {
             bus.write(s, addr, data);
@@ -630,16 +735,16 @@ D U countdown(Hot &s, U reg) {
 // After a taken JR NZ in immutable ROM, recognize two descending fills.
 // Every destination must belong to a single plain, contiguous RAM region.
 // Keep the final untaken trip scalar so flags and exit timing stay exact.
-D U fill(Hot &s, const Bus &bus, U off) {
+template <bool live> D U fill(Hot &s, const Bus<live> &bus, U off) {
     bool small = off == 0xfc;
     if ((!small && off != 0xf8) || s.pc < 256 || s.pc >= 0x8000 || (s.pc & 16383) + (256 - off) > 16384)
         return 0;
-    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    const B *p = bus.rom(s, s.pc);
     U count, value;
     if (small) {
         // LD (HL-),A / DEC B / JR NZ
         if (__ldg(p) != 0x32 || __ldg(p + 1) != 0x05) return 0;
-        count = lo(s.b - 1);
+        count = lo(get(s, 0) - 1);
         value = s.a;
     } else {
         // LD A,d8 / LD (HL-),A / DEC BC / LD A,B / OR C / JR NZ
@@ -683,13 +788,13 @@ D U fill(Hot &s, const Bus &bus, U off) {
     while (first < end) bus.ram[first++] = value;
     set_pair(s, 2, addr - count);
     if (small) {
-        s.b = lo(s.b - count);
-        dec_flags(s, s.b);
+        put(s, 0, lo(get(s, 0) - count));
+        dec_flags(s, get(s, 0));
         s.instr_count += 3 * count;
         return 24 * count;
     }
     set_pair(s, 0, pair(s, 0) - count);
-    s.a = s.b | s.c;
+    s.a = get(s, 0) | get(s, 1);
     s.f = 0;
     s.instr_count += 6 * count;
     return 44 * count;
@@ -697,9 +802,9 @@ D U fill(Hot &s, const Bus &bus, U off) {
 
 // LDH A,(LY) / CP d8 or LDH A,(STAT) / AND d8, then JR NZ,-6.
 // LY and STAT are stable until the next LCD boundary.
-D U lcd_poll(Hot &s, const Bus &bus, U port) {
+template <bool live> D U lcd_poll(Hot &s, const Bus<live> &bus, U port) {
     if (s.pc < 258 || s.pc >= 0x8000 || (s.pc & 16383) < 2 || (s.pc & 16383) > 16380 || !s.next_dot) return 0;
-    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    const B *p = bus.rom(s, s.pc);
     if (__ldg(p) != (port == 68 ? 0xfe : 0xe6) || __ldg(p + 2) != 0x20 || __ldg(p + 3) != 0xfa) return 0;
     U x = __ldg(p + 1);
     if (port == 68 ? s.a == x : !(s.a & x)) return 0;
@@ -723,12 +828,12 @@ D U poll_window(const Hot &s) {
 
 // Skip complete, side-effect-free HRAM polling trips only. A trip that
 // could retire an interrupt, timer edge or frame is decoded normally.
-D U poll(Hot &s, const Bus &bus, U port) {
+template <bool live> D U poll(Hot &s, const Bus<live> &bus, U port) {
     if (port == 68 || port == 65) return lcd_poll(s, bus, port);
     if (port < 128 || port == 255 || s.pc < 258 || s.pc >= 0x8000 || (s.pc & 16383) < 2 ||
         (s.pc & 16383) > 16381 || (s.stat & 120) || s.delay || s.ime_delay || (s.ie & s.irq & 31))
         return 0;
-    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    const B *p = bus.rom(s, s.pc);
     U test = __ldg(p), branch = __ldg(p + 1);
     if ((test != 0xa7 && test != 0xb7) || (branch != 0x20 && branch != 0x28) || __ldg(p + 2) != 0xfb ||
         (s.a == 0) != (branch == 0x28))
@@ -744,14 +849,14 @@ D U poll(Hot &s, const Bus &bus, U port) {
 // LD HL,d16 / XOR A / (OR (HL) or INC HL)... / JR NZ back.
 // A trip reinitializes A and HL. The only reads are from plain WRAM,
 // which is stable until an interrupt. The taken JR still costs 12 ticks.
-D U wram_poll(Hot &s, const Bus &bus, U off) {
+template <bool live> D U wram_poll(Hot &s, const Bus<live> &bus, U off) {
     // Six fixed bytes and one to sixteen one-byte operations. Require
     // the entire loop, including the taken branch, in one immutable bank.
     U length = 256 - off;
     if (length < 7 || length > 22 || s.pc < 256 || s.pc >= 0x8000 || (s.pc & 16383) + length > 16384 ||
         (s.stat & 120) || s.delay || s.ime_delay || (s.ie & s.irq & 31))
         return 0;
-    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    const B *p = bus.rom(s, s.pc);
     if (__ldg(p) != 0x21 || __ldg(p + 3) != 0xaf) return 0;
     U n = length - 6, cost = 28 + n * 8;
     U left = poll_window(s);
@@ -783,14 +888,14 @@ D U wram_poll(Hot &s, const Bus &bus, U off) {
 // Like Blood's repeat_arithmetic, fold a straight-line INC/DEC/ADD/SUB
 // loop. Packed byte deltas avoid a dynamically indexed local register file.
 // Leave a complete trip before the next event to publish the final flags.
-D U arithmetic(Hot &s, const Bus &bus, U off) {
+template <bool live> D U arithmetic(Hot &s, const Bus<live> &bus, U off) {
     if (off < 238 || off >= 254 || s.pc < 256 || s.pc >= 0x8000 || (s.lcdc & 128) || (s.tac & 4) || s.delay ||
         s.ime_delay || (s.ie & s.irq & 31))
         return 0;
     U len = 254 - off, cost = 4 * len + 12;
     U budget = FRAME - s.frame_cycle;
     if ((s.pc & 16383) + len + 2 > 16384 || budget <= 12 + 2 * cost) return 0;
-    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    const B *p = bus.rom(s, s.pc);
     Wide delta = 0, weight = 0;
     U inc = 0;
 #pragma unroll 1
@@ -827,9 +932,34 @@ D U arithmetic(Hot &s, const Bus &bus, U off) {
     return n * cost;
 }
 
+// Route data loads through one copy of the bus decoder. Fetch both
+// stack bytes in order, and never read memory on HALT or an untaken RET.
+// In the generic emulator even a discarded read can advance the RTC.
+D U pre_read(Hot &s, const Bus<true> &bus, U op, U imm) {
+    U addr, count = 1;
+    if ((op >= 0x40 && op < 0xc0 && (op & 7) == 6 && op != 0x76) ||
+        (op & 0xfe) == 0x34 || (op == 0xcb && (imm & 7) == 6))
+        addr = hl(s);
+    else if ((op & 0xcf) == 0x0a) {
+        U p = op >> 4;
+        addr = p < 2 ? pair(s, p) : hl(s);
+    } else if ((op & 0xcf) == 0xc1 || (op & 0xef) == 0xc9 ||
+               ((op & 0xe7) == 0xc0 && condition(s, (op >> 3) & 3))) {
+        addr = s.sp;
+        count = 2;
+    } else if (op == 0xf0 || op == 0xf2 || op == 0xfa)
+        addr = op == 0xfa ? imm : 0xff00 + (op == 0xf0 ? lo(imm) : get(s, 1));
+    else
+        return 0;
+    U data = 0;
+#pragma unroll 1
+    for (U i = 0; i < count; ++i) data |= bus.read(s, addr + i) << (i * 8);
+    return data;
+}
+
 // SM83 x/y/z decode. Read operands only when the instruction calls for
 // them, since banked reads can themselves materialize the emulated RTC.
-D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
+template <bool live> D U execute(Hot &s, const Bus<live> &bus, U op, U imm, Store &store) {
     // The opcode fetch advanced PC by one. Only consume the operand
     // bytes required by this encoding.
     auto byte = [&]() {
@@ -841,12 +971,19 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
         return imm;
     };
     U y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    U data = 0;
+    if constexpr (live) data = pre_read(s, bus, op, imm);
+    auto read = [&](U addr) {
+        if constexpr (live) return data;
+        return bus.read(s, addr);
+    };
     if (op >= 0x40 && op < 0xc0) {
         if (op == 0x76) {
+            if constexpr (live) s.trial_sp = 0;
             s.halted = 1;
             return 4;
         }
-        U v = z == 6 ? bus.read(s, hl(s)) : get(s, z);
+        U v = z == 6 ? read(hl(s)) : get(s, z);
         if (op >= 128)
             alu(s, y, v);
         else if (y == 6)
@@ -867,11 +1004,19 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
             U off = byte();
             if (y != 3 && !condition(s, y & 3)) return 8;
             s.pc = relative(s.pc, off);
+            U extra = 0;
             if (y == 4) {
-                U extra = fill(s, bus, off);
-                return 12 + (extra ? extra : wram_poll(s, bus, off));
+                if constexpr (!live) extra = fill(s, bus, off);
+                if (!extra) extra = wram_poll(s, bus, off);
+            } else if (y == 3)
+                extra = arithmetic(s, bus, off);
+            if constexpr (live) {
+                if (extra)
+                    s.trial_sp = 0;
+                else if (off & 128)
+                    extra = repeat_trip(s, bus);
             }
-            return 12 + (y == 3 ? arithmetic(s, bus, off) : 0);
+            return 12 + extra;
         }
         case 1: {
             if (!q) {
@@ -886,7 +1031,7 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
         case 2: {
             U addr = p < 2 ? pair(s, p) : hl(s);
             if (q)
-                s.a = bus.read(s, addr);
+                s.a = read(addr);
             else
                 store.byte(addr, s.a);
             if (p >= 2) set_pair(s, 2, p == 2 ? addr + 1 : addr - 1);
@@ -906,7 +1051,7 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
             if (z == 6)
                 value = byte();
             else {
-                U v = y == 6 ? bus.read(s, hl(s)) : get(s, y);
+                U v = y == 6 ? read(hl(s)) : get(s, y);
                 value = lo(z == 5 ? v - 1 : v + 1);
                 s.f = (s.f & C) | (z == 5 ? N : 0) | (((v ^ value) & 16) << 1) | zflag(value);
             }
@@ -923,15 +1068,18 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
     }
     if ((z == 0 && y < 4) || (z == 1 && (!q || p < 2))) {
         if (!z && !condition(s, y)) return 8;
-        U v = bus.read(s, s.sp);
-        v |= bus.read(s, s.sp + 1) << 8;
+        U v = read(s.sp);
+        if constexpr (!live) v |= bus.read(s, s.sp + 1) << 8;
         s.sp = word(s.sp + 2);
         if (z && !q) {
             set_pair(s, p, v, true);
             return 12;
         }
         s.pc = v;
-        if (op == 0xd9) s.ime = 1;
+        if (op == 0xd9) {
+            if constexpr (live) s.trial_sp = 0;
+            s.ime = 1;
+        }
         return z ? 16 : 20;
     }
     if (op == 0xc3 || (z == 2 && y < 4) || (z == 4 && y < 4) || op == 0xcd) {
@@ -943,14 +1091,16 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
         return call ? 24 : 16;
     }
     if ((z == 0 && !q) || z == 2) {
-        U addr = z == 0 ? 0xff00 + byte() : q ? half() : 0xff00 + s.c;
+        U addr = z == 0 ? 0xff00 + byte() : q ? half() : 0xff00 + get(s, 1);
         if (p == 2)
             store.byte(addr, s.a);
         else {
-            s.a = bus.read(s, addr);
-            if (op == 0xf0) {
-                U skipped = poll(s, bus, lo(addr));
-                if (skipped) return skipped;
+            s.a = read(addr);
+            if constexpr (!live) {
+                if (op == 0xf0) {
+                    U skipped = poll(s, bus, lo(addr));
+                    if (skipped) return skipped;
+                }
             }
         }
         return !z ? 12 : q ? 16 : 8;
@@ -976,13 +1126,14 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
         return 8;
     case 3: {
         if (y == 6 || y == 7) {
+            if constexpr (live) s.trial_sp = 0;
             s.ime = y == 7;
             s.ime_delay = 0;
             return 4;
         }
         if (y != 1) return 0;
         U cb = byte(), reg = cb & 7, bit = (cb >> 3) & 7;
-        U v = reg == 6 ? bus.read(s, hl(s)) : get(s, reg);
+        U v = reg == 6 ? read(hl(s)) : get(s, reg);
         if (cb < 64)
             v = rotate(s, bit, v);
         else if (cb < 128) {
@@ -1021,20 +1172,20 @@ D void observe(const Hot &s, const B *w, float *out, GbSchedule plan) {
         out[1] = float(s.sp) / 65535.f;
         out[2] = norm(s.a);
         out[3] = norm(s.f & 240);
-        out[4] = norm(s.b);
-        out[5] = norm(s.c);
-        out[6] = norm(s.d);
-        out[7] = norm(s.e);
-        out[8] = norm(s.h);
-        out[9] = norm(s.l);
+        out[4] = norm(get(s, 0));
+        out[5] = norm(get(s, 1));
+        out[6] = norm(get(s, 2));
+        out[7] = norm(get(s, 3));
+        out[8] = norm(get(s, 4));
+        out[9] = norm(get(s, 5));
 #pragma unroll
         for (int j = 0; j < 16; ++j) out[j + 10] = norm(w[j]);
         out[26] = norm(w[0] ^ w[1]);
         out[27] = norm(w[2] + w[3] * 5);
         out[28] = norm(w[4] ^ s.a);
-        out[29] = norm(w[5] + s.b);
-        out[30] = norm(w[6] ^ s.c);
-        out[31] = norm(w[7] + s.d);
+        out[29] = norm(w[5] + get(s, 0));
+        out[30] = norm(w[6] ^ get(s, 1));
+        out[31] = norm(w[7] + get(s, 2));
     }
     if (plan.reward) out[32] = norm((w[0] + w[1] * 3) ^ s.a);
 }
@@ -1063,7 +1214,7 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
         s.boot = 0;
         s.rom0 = 0;
     }
-    Bus bus{v, v.ram + size_t(id) * RAM, v.cart_size ? v.cart + size_t(id) * v.cart_size : nullptr,
+    Bus<live> bus{v, v.ram + size_t(id) * RAM, v.cart_size ? v.cart + size_t(id) * v.cart_size : nullptr,
             v.serial + size_t(id) * SERIAL, cold};
     Line *lines = id == 0 && plan.bg ? v.lines : nullptr;
     s.action = plan.release ? actions[live ? id : order[id]] : 0;
@@ -1117,6 +1268,7 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
             if (pending) {
                 s.halted = 0;
                 if (s.ime) {
+                    if constexpr (live) s.trial_sp = s.tag = 0;
                     U bit = pending & -pending;
                     s.irq ^= bit;
                     s.ime = 0;
@@ -1144,6 +1296,7 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
                 if (vblank) break;
                 continue;
             }
+            if constexpr (live) s.trial_sp = s.tag = 0;
             if (++done == plan.release) s.action = 0;
             if (vblank || done == plan.frames) break;
         }
