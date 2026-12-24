@@ -319,7 +319,7 @@ class BloodPokeredParcelEnv:
         self.snow = torch.empty((n, snow_size), dtype=torch.int16, device="cuda")
         self.stats = torch.zeros(25, device="cuda", dtype=torch.int32)
         self.total_reward = torch.zeros(2, device="cuda", dtype=torch.float64)
-        self.keys = torch.empty(n, device="cuda", dtype=torch.int32)
+        self.keys = torch.zeros(n, device="cuda", dtype=torch.int32)
         self._ready = False
 
     def clear_stats(self) -> None:
@@ -359,13 +359,26 @@ class BloodPokeredParcelEnv:
         self._ready = True
 
     def _emulate(self, actions: Tensor) -> None:
-        order = None
-        if self.group:
+        if not self.group:
             launch(
-                "keys", self.num_envs, self.live.planes, self.ram, actions, self.keys
+                "emulate", self.live.handle, actions, None, self.frames, self.release
             )
-            order = torch.argsort(self.keys, stable=True).int()
-        launch("emulate", self.live.handle, actions, order, self.frames, self.release)
+            return
+        # Stream order lets the emulator overwrite the keys with per-lane
+        # work measurements as soon as the sort has consumed them.
+        launch(
+            "work_keys", self.num_envs, self.live.planes, self.ram, actions, self.keys
+        )
+        order = torch.argsort(self.keys, stable=True).int()
+        launch(
+            "emulate_grouped",
+            self.live.handle,
+            actions,
+            order,
+            self.frames,
+            self.release,
+            self.keys,
+        )
 
     def start_recording(self) -> Tensor:
         """Initialize the native PPU latches after reset and return the first frame."""

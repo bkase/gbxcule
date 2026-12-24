@@ -176,6 +176,41 @@ test "CUDA countdown and LCD polls stop before IRQ, mode and frame transitions" 
     }
 }
 
+test "CUDA WRAM flag polls preserve OR flags, HL, counters and event boundaries" {
+    provide { CudaRuntime } {
+        let (_, rom) = gbxcule_core.micro_rom(2)?
+        let code = [
+            0x21u8,0xfe,0xc1, 0xaf, 0xb6,0x23,0xb6,0x23,0x23,0xb6, 0x20,0xf4, 0x18,0xfe,
+        ]
+        rom.copy_from_slice(512, code, 0, code.len())
+        let cart = gbxcule_core.Cartridge.new(move rom)?
+        // Also enter directly at JR NZ. The preceding instructions need
+        // not have run, and the sampled bytes can all be zero.
+        for pc in [512u64,522] {
+            for left in [88u64,89,152,153,461,2049,5000,70224] {
+                let e = gbxcule_core.Env.new(cart, true)
+                e.state.cpu = gbxcule_core.Cpu {
+                    pc, sp: 0xd000, a: 123, f: 16, ime: left == 5000,
+                    cycle_in_frame: gbxcule_core.CYCLES_PER_FRAME - left,
+                }
+                e.memory.ram[gbxcule_core.WRAM+512] = 255 // Not selected by the loop.
+                if left != 461 {
+                    e.memory.ram[gbxcule_core.WRAM+510] = 2
+                    e.memory.ram[gbxcule_core.WRAM+513] = 64
+                }
+                e.state.ppu = gbxcule_core.Ppu {
+                    lcdc: 177, ly: 143, lyc: 144, next_dot: 80, scanline_cycle: 8,
+                }
+                e.state.ie = 7
+                if left == 2049 {
+                    e.state.timer = gbxcule_core.Timer { div: 7, tima: 255, tac: 7, tma: 83 }
+                }
+                compare_frame(cart, mut e)?
+            }
+        }
+    }
+}
+
 test "CUDA descending fills preserve partial vectors, aliases, pending IRQ and I/O" {
     provide { CudaRuntime } {
         let (_, rom) = gbxcule_core.micro_rom(2)?

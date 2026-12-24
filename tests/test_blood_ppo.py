@@ -21,6 +21,7 @@ from gbxcule.rl.blood_parcel_env import (
     SENSES,
     BloodPokeredParcelEnv,
     Rewards,
+    _State,
 )
 from gbxcule.rl.blood_ppo import PPO, BloodPPO, FastDualLobeActorCritic
 from gbxcule.rl.packed_pixels import unpack_2bpp_u8
@@ -240,15 +241,42 @@ def test_live_scheduling_non_multiple():
     lanes = torch.arange(n, device="cuda") % 8
     for t in range(3):
         actions = ((lanes + t) % 8).byte()
+        count = env.live.planes[_State.instr_count.offset // 4]
+        previous = count.clone()
         env.step(actions, *large)
         ref.step(actions[:8], *small)
+        # Feedback is written in logical lane order, even after sorting.
+        assert torch.equal(env.keys & 255, ((count - previous) >> 10).clamp(max=255))
         assert torch.equal(env.live.planes, ref.live.planes[:, lanes])
         assert torch.equal(env.ram, ref.ram[lanes])
         for actual, expected in zip(large, small, strict=True):
             assert torch.equal(actual, expected[lanes])
 
 
-def test_one_iteration_matches_eager():
+def test_live_vblank_rejoin_with_halted_and_trapped_lanes():
+    # One active lane per reference warp, five per test warp, partial tail.
+    n = 4097
+    reference = BloodPokeredParcelEnv(
+        "red.gb", START, 5, frames=3, release=1, group=False
+    )
+    env = BloodPokeredParcelEnv("red.gb", START, n, frames=3, release=1, group=False)
+    for vector in (reference, env):
+        vector.reset(*buffers(vector.num_envs)[:2])
+        planes = vector.live.planes
+        planes[_State.ie.offset // 4, 1::5] = 0
+        planes[_State.halted.offset // 4, 1::5] = 1
+        planes[_State.trap.offset // 4, 2::5] = 1
+    lanes = torch.arange(n, device="cuda") % 5
+    for t in range(2):
+        actions = ((lanes + t) % 8).byte()
+        env._emulate(actions)
+        reference._emulate(actions[:5])
+        assert torch.equal(env.live.planes, reference.live.planes[:, lanes])
+        assert torch.equal(env.ram, reference.ram[lanes])
+
+
+@pytest.mark.parametrize("segment_steps", [None, 3])
+def test_one_iteration_matches_eager(segment_steps):
     with torch.cuda.stream(torch.cuda.Stream()):
         cfg = PPO(steps=4, minibatch=128, epochs=2)
         runs = []
@@ -259,9 +287,13 @@ def test_one_iteration_matches_eager():
             )
             trainer = BloodPPO(env, cfg)
             if graph:
-                trainer.capture()
+                trainer.capture(segment_steps=segment_steps)
             torch.manual_seed(151)
-            metrics = trainer.iteration()
+            pauses = []
+            metrics = trainer.iteration(
+                between_segments=lambda seen=pauses: seen.append(True)
+            )
+            assert len(pauses) == int(graph and segment_steps is not None)
             runs.append((trainer, metrics))
         (eager, a), (replay, b) = runs
         for key in ("pixels", "senses", "actions", "dones", "logp", "returns"):

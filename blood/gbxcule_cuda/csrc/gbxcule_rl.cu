@@ -171,15 +171,19 @@ __global__ void post(Config c, const B *ram, const B *start, Episode *episodes, 
     initial.write(dst, 0.f, -1, 0.f, false, e.picked);
 }
 
-// Group work, never RAM. Emulators at similar program, map, menu and
-// input states are more likely to follow the same branches for one frame.
-__global__ void keys(U n, const U *planes, const B *ram, const B *actions, U *out) {
+// Reuse the sort buffer for the previous decision's work in logical lane
+// order. The fresh/reset key needs no history. Once lanes diverge, HALTs
+// and retired instructions distinguish busy loops from idle machines even
+// when both are executing the same interrupt handler at the frame boundary.
+__global__ void keys(U n, const U *planes, const B *ram, const B *actions, U *out, bool history) {
     U i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     auto at = [=](U offset) { return planes[(offset / 4) * n + i]; };
     auto read = [=](U addr) { return U(ram[size_t(i) * RAM + WRAM + (addr - 0xc000)]); };
     U pc = at(offsetof(GbState, pc)), sp = at(offsetof(GbState, sp));
-    out[i] = (read(0xd35e) << 24) | ((sp & 255) << 16) | ((pc & 8191) << 3) | (actions[i] & 7);
+    U work = history && at(offsetof(GbState, instr_count)) ? out[i] : 0;
+    U group = work ? (work << 8) | (pc & 255) : ((sp & 255) << 13) | (pc & 8191);
+    out[i] = (read(0xd35e) << 24) | (group << 3) | (actions[i] & 7);
 }
 
 template <bool pool, bool patches = false> __global__ void unpack(const U *packed, BF *dst, U n) {
@@ -347,7 +351,11 @@ extern "C" int rl_post(cudaStream_t stream, const Config *c, const B *ram, const
     return cudaGetLastError();
 }
 extern "C" int rl_keys(cudaStream_t stream, U n, const U *planes, const B *ram, const B *actions, U *out) {
-    keys<<<blocks(n), THREADS, 0, stream>>>(n, planes, ram, actions, out);
+    keys<<<blocks(n), THREADS, 0, stream>>>(n, planes, ram, actions, out, false);
+    return cudaGetLastError();
+}
+extern "C" int rl_work_keys(cudaStream_t stream, U n, const U *planes, const B *ram, const B *actions, U *scratch) {
+    keys<<<blocks(n), THREADS, 0, stream>>>(n, planes, ram, actions, scratch, true);
     return cudaGetLastError();
 }
 extern "C" int rl_unpack(cudaStream_t stream, U n, const U *packed, BF *dst, U layout) {

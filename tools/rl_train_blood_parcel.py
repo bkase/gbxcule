@@ -9,6 +9,7 @@ Build once with blood/build_rl.sh. For a short run on the shared GB10:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import struct
 import time
@@ -22,7 +23,40 @@ from gbxcule.rl.blood_ppo import PPO, BloodPPO
 from gbxcule.rl.ppo_timing import Timings
 
 
-def parse_args():
+class SharedGPU:
+    """Keep CUDA state resident while returning the inherited flock to the queue."""
+
+    def __init__(self):
+        lock = Path("/tmp/t3-gb10-gpu.lock")
+        for fd in Path("/proc/self/fd").iterdir():
+            if lock.exists() and fd.exists() and fd.samefile(lock):
+                self.fd = int(fd.name)
+                break
+        else:
+            raise RuntimeError(f"Run with flock {lock} uv run --no-sync python ...")
+        self.wait = 0.0
+
+    def pause(self):
+        # Wait for all work before relinquishing the lock. Only this explicit
+        # profiling boundary is allowed to synchronize in --debug-sync mode.
+        mode = torch.cuda.get_sync_debug_mode()
+        try:
+            if mode:
+                torch.cuda.set_sync_debug_mode(0)
+            torch.cuda.synchronize()
+        finally:
+            if mode:
+                torch.cuda.set_sync_debug_mode(mode)
+        start = time.perf_counter()
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        try:
+            time.sleep(0.02)
+        finally:
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        self.wait += time.perf_counter() - start
+
+
+def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--rom", default="red.gb")
     p.add_argument("--state", default="states/rl_oak_parcel/start.state")
@@ -78,19 +112,29 @@ def parse_args():
     p.add_argument("--debug-sync", action="store_true")
     p.add_argument("--profile", action="store_true")
     p.add_argument(
+        "--profile-segment-steps",
+        type=int,
+        help="Yield the shared GB10 lock between rollout graph segments",
+    )
+    p.add_argument(
         "--checkpoint", type=Path, help="Save model and optimizer to this path"
     )
     p.add_argument("--checkpoint-every", type=int, default=10)
     p.add_argument(
         "--resume", type=Path, help="Restore weights and Adam, restart episodes"
     )
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.iterations <= 0 or args.checkpoint_every < 1:
         p.error("iterations and checkpoint-every must be positive")
+    if args.profile_segment_steps is not None and (
+        args.profile_segment_steps < 1 or not args.profile or args.no_graphs
+    ):
+        p.error("--profile-segment-steps needs --profile, graphs and a positive value")
     return args
 
 
 def run(args) -> None:
+    shared = SharedGPU() if args.profile_segment_steps else None
     torch.manual_seed(args.seed)
     torch.set_float32_matmul_precision("high")
     cfg = PPO(
@@ -146,7 +190,7 @@ def run(args) -> None:
         steps = ckpt["env_steps"]
     profile = Timings() if args.profile else None
     if not args.no_graphs:
-        train.capture(profile)
+        train.capture(profile, segment_steps=args.profile_segment_steps)
     torch.cuda.synchronize()
     settings = {
         "ppo": asdict(cfg),
@@ -162,11 +206,16 @@ def run(args) -> None:
         "stagger": args.stagger,
         "end_on_faint": args.end_on_faint,
     }
+    if shared:
+        settings["profile_segment_steps"] = args.profile_segment_steps
     print(json.dumps(settings), flush=True)
     batch = env.num_envs * cfg.steps
     for it in range(1, args.iterations + 1):
         if profile and args.no_graphs:
             profile.events.clear()
+        if shared:
+            shared.pause()
+            shared.wait = 0.0
         start = time.perf_counter()
         if profile:
             profile.start.record()
@@ -174,7 +223,9 @@ def run(args) -> None:
         if args.debug_sync:
             torch.cuda.set_sync_debug_mode("error")
         try:
-            metrics = train.iteration(profile)
+            metrics = train.iteration(
+                profile, between_segments=shared.pause if shared else None
+            )
         finally:
             if args.debug_sync:
                 torch.cuda.set_sync_debug_mode(previous)
@@ -204,7 +255,7 @@ def run(args) -> None:
             dropped,
             traps,
         ) = metrics.cpu().tolist()
-        elapsed = time.perf_counter() - start
+        elapsed = time.perf_counter() - start - (shared.wait if shared else 0)
         if overflow:
             raise RuntimeError("Dyna location table full")
         if traps:
@@ -252,7 +303,9 @@ def run(args) -> None:
             "dropped_outcomes": int(dropped),
         }
         if profile:
-            result["ms_by_stage"] = profile.result()
+            stages = profile.result()
+            stages.pop("between_segments", None)
+            result["ms_by_stage"] = stages
         print(json.dumps(result), flush=True)
         if args.checkpoint and (
             it % args.checkpoint_every == 0 or it == args.iterations

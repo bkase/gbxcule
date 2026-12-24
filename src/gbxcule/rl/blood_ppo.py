@@ -183,6 +183,7 @@ class BloodPPO:
         )
         self.offsets = torch.arange(config.sequence, device="cuda")[:, None] * n
         self.rollout_graph: torch.cuda.CUDAGraph | None = None
+        self._rollout_tail: list[torch.cuda.CUDAGraph] = []
         self.update_graph: torch.cuda.CUDAGraph | None = None
         self.env.reset(self.pixels[0], self.senses[0])
 
@@ -208,9 +209,13 @@ class BloodPPO:
             self.hidden[t + 1].copy_(h.masked_fill_(self.dones[t, :, None], 0))
 
     @torch.no_grad()
-    def _rollout(self, mark: Callable | None = None) -> None:
-        for t in range(self.cfg.steps):
+    def _rollout(
+        self, mark: Callable | None = None, start: int = 0, stop: int | None = None
+    ) -> None:
+        for t in range(start, self.cfg.steps if stop is None else stop):
             self._step(t, mark)
+        if stop is not None and stop < self.cfg.steps:
+            return
         hidden = self.hidden[-1] if self.hidden is not None else None
         head, _ = self.model(self.pixels[-1], self.senses[-1], hidden)
         if mark:
@@ -264,10 +269,14 @@ class BloodPPO:
         self._backward()
         self.optimizer.step()
 
-    def capture(self, mark: Callable | None = None) -> None:
+    def capture(
+        self, mark: Callable | None = None, *, segment_steps: int | None = None
+    ) -> None:
         """Capture before training, after optional model/optimizer restore."""
         if self.rollout_graph is not None:
             raise RuntimeError("Graphs already captured")
+        if segment_steps is not None and segment_steps < 1:
+            raise ValueError("segment_steps must be positive")
         # Exercise lazy kernels and initialize Adam buffers outside capture.
         # Zero gradients with zero decay leave parameters and moments unchanged.
         self.batch.zero_()
@@ -290,21 +299,36 @@ class BloodPPO:
             self.optimizer.zero_grad(set_to_none=True)
         self.rollout_graph = torch.cuda.CUDAGraph()
         self.update_graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.rollout_graph):
-            self._rollout(mark)
+        # Profiling on a shared GPU can yield between graph launches. Keep
+        # bootstrap, GAE and all updates at the end of the full rollout.
+        width = segment_steps or self.cfg.steps
+        for start in range(0, self.cfg.steps, width):
+            graph = self.rollout_graph if not start else torch.cuda.CUDAGraph()
+            if start:
+                self._rollout_tail.append(graph)
+            with torch.cuda.graph(graph):
+                if start and mark:
+                    mark("between_segments")
+                self._rollout(mark, start, min(self.cfg.steps, start + width))
         with torch.cuda.graph(self.update_graph):
             self._update()
         if self.fit:
             self.fit.capture(self.senses, self.actions, self.dones, self.delivered)
 
-    def iteration(self, mark: Callable | None = None) -> Tensor:
-        """One complete training iteration. No host read or sync in this method."""
+    def iteration(
+        self, mark: Callable | None = None, *, between_segments: Callable | None = None
+    ) -> Tensor:
+        """Run one iteration asynchronously unless a profiling callback yields."""
         self.env.clear_stats()
         self.losses.zero_()
         if self.rollout_graph is None:
             self._rollout(mark)
         else:
             self.rollout_graph.replay()
+            for graph in self._rollout_tail:
+                if between_segments:
+                    between_segments()
+                graph.replay()
         cfg = self.cfg
         for _ in range(cfg.epochs):
             order = torch.randperm(self.n * cfg.steps // cfg.sequence, device="cuda")

@@ -25,6 +25,9 @@ struct Device {
     B *ram, *cart, *serial, *packed, *frame;
     Line *lines;
     float *out;
+#ifdef GBXCULE_RL
+    U *history = nullptr;
+#endif
 };
 
 #define D __device__ __forceinline__
@@ -709,6 +712,15 @@ D U lcd_poll(Hot &s, const Bus &bus, U port) {
     return 32 * trips;
 }
 
+// With STAT sources off, plain RAM reads can span complete scanlines.
+// Stop before the first timer edge, VBlank or frame boundary.
+D U poll_window(const Hot &s) {
+    U wait = FRAME - s.frame_cycle;
+    if (s.lcdc & 128) wait = min(wait, until_vblank(s));
+    if (s.tac & 4) wait = min(wait, edge(s));
+    return wait;
+}
+
 // Skip complete, side-effect-free HRAM polling trips only. A trip that
 // could retire an interrupt, timer edge or frame is decoded normally.
 D U poll(Hot &s, const Bus &bus, U port) {
@@ -721,15 +733,51 @@ D U poll(Hot &s, const Bus &bus, U port) {
     if ((test != 0xa7 && test != 0xb7) || (branch != 0x20 && branch != 0x28) || __ldg(p + 2) != 0xfb ||
         (s.a == 0) != (branch == 0x28))
         return 0;
-    U wait = FRAME - s.frame_cycle;
-    if (s.lcdc & 128) wait = min(wait, until_vblank(s));
-    if (s.tac & 4) wait = min(wait, edge(s));
-    U trips = (wait - 1) / 28;
+    U trips = (poll_window(s) - 1) / 28;
     if (!trips) return 0;
     s.f = zflag(s.a) | (test == 0xa7 ? H : 0);
     s.instr_count += 3 * trips - 1;
     s.pc -= 2;
     return 28 * trips;
+}
+
+// LD HL,d16 / XOR A / (OR (HL) or INC HL)... / JR NZ back.
+// A trip reinitializes A and HL. The only reads are from plain WRAM,
+// which is stable until an interrupt. The taken JR still costs 12 ticks.
+D U wram_poll(Hot &s, const Bus &bus, U off) {
+    // Six fixed bytes and one to sixteen one-byte operations. Require
+    // the entire loop, including the taken branch, in one immutable bank.
+    U length = 256 - off;
+    if (length < 7 || length > 22 || s.pc < 256 || s.pc >= 0x8000 || (s.pc & 16383) + length > 16384 ||
+        (s.stat & 120) || s.delay || s.ime_delay || (s.ie & s.irq & 31))
+        return 0;
+    const B *p = bus.v.rom + (s.pc < 0x4000 ? s.rom0 : s.rom1) + (s.pc & 16383);
+    if (__ldg(p) != 0x21 || __ldg(p + 3) != 0xaf) return 0;
+    U n = length - 6, cost = 28 + n * 8;
+    U left = poll_window(s);
+    if (left <= 12 + cost) return 0;
+    U addr = __ldg(p + 1) | (__ldg(p + 2) << 8), value = 0;
+    if (addr < 0xc000 || addr + n > 0xe000) return 0;
+#pragma unroll 1
+    for (U i = 0; i < n; ++i) {
+        U op = __ldg(p + 4 + i);
+        if (op == 0xb6)
+            value |= bus.ram[WRAM + (addr & 8191)];
+        else if (op == 0x23)
+            ++addr;
+        else
+            return 0;
+    }
+    // The caller can jump straight to JR NZ with arbitrary A and F.
+    // Recompute the OR instead of assuming the body ran. A nonzero OR
+    // clears all flags and any trailing INC HL leaves them unchanged.
+    if (!value) return 0;
+    U trips = (left - 13) / cost;
+    set_pair(s, 2, addr);
+    s.a = value;
+    s.f = 0;
+    s.instr_count += trips * (3 + n);
+    return trips * cost;
 }
 
 // Like Blood's repeat_arithmetic, fold a straight-line INC/DEC/ADD/SUB
@@ -819,7 +867,10 @@ D U execute(Hot &s, const Bus &bus, U op, U imm, Store &store) {
             U off = byte();
             if (y != 3 && !condition(s, y & 3)) return 8;
             s.pc = relative(s.pc, off);
-            if (y == 4) return 12 + fill(s, bus, off);
+            if (y == 4) {
+                U extra = fill(s, bus, off);
+                return 12 + (extra ? extra : wram_poll(s, bus, off));
+            }
             return 12 + (y == 3 ? arithmetic(s, bus, off) : 0);
         }
         case 1: {
@@ -1016,76 +1067,100 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
             v.serial + size_t(id) * SERIAL, cold};
     Line *lines = id == 0 && plan.bg ? v.lines : nullptr;
     s.action = plan.release ? actions[live ? id : order[id]] : 0;
-    U done = 0;
+    U done = 0, halts = 0;
     if (cold.at(offsetof(State, trap))) done = plan.frames;
+    // A frame boundary may cut across unrelated instructions. Resume a
+    // live warp together at the VBlank vector instead, after retiring the
+    // interrupt and any simultaneous frame boundary. Synchronization is
+    // only a scheduling hint: partial warps, traps and machines that never
+    // take VBlank need not visit the same number of interrupt handlers.
     while (done < plan.frames) {
-        U on = s.lcdc & 128, was_halted = s.halted, op = 0, cycles;
-        if (was_halted)
-            cycles = sleep_ticks(s);
-        else {
-            U code = bus.instruction(s);
-            op = lo(code);
-            Store store;
-            cycles = execute(s, bus, op, code >> 8, store);
-            if (!cycles) {
-                s.pc = word(s.pc - 1);
-                cold.at(offsetof(State, trap)) = 1;
-                cold.at(offsetof(State, trap_opcode)) = op;
-                atomicAdd(v.trapped, 1u);
-                break;
+        if constexpr (live) __syncwarp(__activemask());
+        for (;;) {
+            U on = s.lcdc & 128, was_halted = s.halted, op = 0, cycles;
+            if (was_halted)
+                cycles = sleep_ticks(s);
+            else {
+                U code = bus.instruction(s);
+                op = lo(code);
+                if constexpr (live) halts += op == 0x76;
+                Store store;
+                cycles = execute(s, bus, op, code >> 8, store);
+                if (!cycles) {
+                    s.pc = word(s.pc - 1);
+                    done = plan.frames;
+                    cold.at(offsetof(State, trap)) = 1;
+                    cold.at(offsetof(State, trap_opcode)) = op;
+                    atomicAdd(v.trapped, 1u);
+                    break;
+                }
+                store.commit(s, bus);
+                if (s.ime_delay) {
+                    s.ime = 1;
+                    s.ime_delay = 0;
+                }
+                ++s.instr_count;
             }
-            store.commit(s, bus);
-            if (s.ime_delay) {
-                s.ime = 1;
-                s.ime_delay = 0;
+            // Inside the current LCD mode with the timer stopped, no event
+            // can occur. FF40/FF41/FF45 writes invalidate next_dot.
+            if (!(s.tac & 4) && !s.delay && on && (s.lcdc & 128) && s.dot + cycles < s.next_dot &&
+                s.frame_cycle + cycles < FRAME && !(s.ie & s.irq & 31)) {
+                s.div = word(s.div + cycles);
+                s.dot += cycles;
+                s.frame_cycle += cycles;
+                s.cycle_count += cycles;
+                continue;
             }
-            ++s.instr_count;
-        }
-        // Inside the current LCD mode with the timer stopped, no event
-        // can occur. FF40/FF41/FF45 writes invalidate next_dot.
-        if (!(s.tac & 4) && !s.delay && on && (s.lcdc & 128) && s.dot + cycles < s.next_dot &&
-            s.frame_cycle + cycles < FRAME && !(s.ie & s.irq & 31)) {
-            s.div = word(s.div + cycles);
-            s.dot += cycles;
-            s.frame_cycle += cycles;
+            tick(s, cycles, bus.ram, lines);
+            bool vblank = false;
+            U pending = s.ie & s.irq & 31;
+            if (pending) {
+                s.halted = 0;
+                if (s.ime) {
+                    U bit = pending & -pending;
+                    s.irq ^= bit;
+                    s.ime = 0;
+                    Store irq;
+                    irq.push(s, s.pc);
+                    irq.commit(s, bus);
+                    s.pc = 0x40 + 8 * (__ffs(bit) - 1);
+                    tick(s, 20, bus.ram, lines);
+                    cycles += 20;
+                    if constexpr (live) vblank = bit == 1;
+                } else if (was_halted)
+                    s.pc = word(s.pc + 1);
+            }
             s.cycle_count += cycles;
-            continue;
+            s.frame_cycle += cycles;
+            if (on != (s.lcdc & 128)) {
+                if (!on) {
+                    s.ly = s.dot = s.window = s.frame_cycle = 0;
+                    status(s, 2);
+                } else
+                    s.frame_cycle = was_halted ? 0 : op == 0xe0 ? cycles - 4 : cycles;
+            } else if (s.frame_cycle >= FRAME)
+                s.frame_cycle -= FRAME;
+            else {
+                if (vblank) break;
+                continue;
+            }
+            if (++done == plan.release) s.action = 0;
+            if (vblank || done == plan.frames) break;
         }
-        tick(s, cycles, bus.ram, lines);
-        U pending = s.ie & s.irq & 31;
-        if (pending) {
-            s.halted = 0;
-            if (s.ime) {
-                U bit = pending & -pending;
-                s.irq ^= bit;
-                s.ime = 0;
-                Store irq;
-                irq.push(s, s.pc);
-                irq.commit(s, bus);
-                s.pc = 0x40 + 8 * (__ffs(bit) - 1);
-                tick(s, 20, bus.ram, lines);
-                cycles += 20;
-            } else if (was_halted)
-                s.pc = word(s.pc + 1);
-        }
-        s.cycle_count += cycles;
-        s.frame_cycle += cycles;
-        if (on != (s.lcdc & 128)) {
-            if (!on) {
-                s.ly = s.dot = s.window = s.frame_cycle = 0;
-                status(s, 2);
-            } else
-                s.frame_cycle = was_halted ? 0 : op == 0xe0 ? cycles - 4 : cycles;
-        } else if (s.frame_cycle >= FRAME)
-            s.frame_cycle -= FRAME;
-        else
-            continue;
-        if (++done == plan.release) s.action = 0;
-        // Regroup lanes at every emulated frame after divergent branches.
-        if constexpr (live) __syncwarp();
     }
     if (v.has_rtc) rtc_tick(cold, s.cycle_count);
     sync_io(s, bus.ram);
+#ifdef GBXCULE_RL
+    if constexpr (live) {
+        if (v.history) {
+            // The old counter is still in the planes. Its low word suffices
+            // for the delta, including across a 32-bit wrap. These saturated
+            // bins only guide scheduling and never enter the machine image.
+            U work = U(s.instr_count) - cold.at(offsetof(State, instr_count));
+            v.history[id] = (min(halts, 31u) << 8) | min(work >> 10, 255u);
+        }
+    }
+#endif
     cold.hot<true>(s);
     if constexpr (!live) observe(s, bus.ram + WRAM, v.out + id * 33, plan);
 }
@@ -1451,15 +1526,21 @@ struct RlMachine {
     }
 };
 
-extern "C" int rl_emulate(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
-                          U frames, U release) {
+extern "C" int rl_emulate_grouped(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
+                                  U frames, U release, U *history) {
     GbSchedule plan{frames, release, 0, 0, 0, 0};
     // Small batches otherwise leave most of the GB10 idle while divergent
     // machines wait for the slowest lane. Aim for ~1024 independent warps.
     U lanes = std::min(32u, (m->count + 1023) / 1024);
     U blocks = (m->count + 2 * lanes - 1) / (2 * lanes);
-    emulate<true><<<blocks, 64, 0, stream>>>(m->view(), actions, plan, order, lanes);
+    Device v = m->view();
+    v.history = history;
+    emulate<true><<<blocks, 64, 0, stream>>>(v, actions, plan, order, lanes);
     return cudaGetLastError();
+}
+extern "C" int rl_emulate(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
+                          U frames, U release) {
+    return rl_emulate_grouped(stream, m, actions, order, frames, release, nullptr);
 }
 extern "C" int rl_render(cudaStream_t stream, const RlMachine *m, B *pixels) {
     render<true><<<18 * m->count, 128, 0, stream>>>(m->view(pixels));
