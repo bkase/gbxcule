@@ -10,7 +10,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gbxcule.core.state_io import load_pyboy_state
 from gbxcule.rl.blood_kanto_env import FEATURES, ROM_SHA, START_SHA, STORY
+from gbxcule.rl.blood_parcel_eval import START
 
 METRICS = (
     "stage",
@@ -39,10 +41,44 @@ def check_segment(obs, actions):
     assert np.array_equal(obs[1:, :, 16:24].argmax(-1), actions)
 
 
+def check_snapshots(bank, ids, initial: bytes):
+    """Check live memory and the entire changed-event set in occupied slots."""
+    valid = ids > 0
+    ram = bank["ram"].numpy()[valid, 8192:16384]
+    history = bank["history"].numpy()[valid]
+    s = bank["senses"].numpy()[valid]
+    observed = np.rint(s[:, :3] * 255).astype(int)
+    assert np.array_equal(observed, ram[:, [0x135E, 0x1362, 0x1361]])
+    badges = ram[:, 0x1356]
+    assert np.array_equal(badges, s[:, 49])
+    assert np.array_equal(np.unpackbits(badges[:, None], axis=1).sum(1), s[:, 50])
+    assert np.array_equal(ram[:, 0x118C], s[:, 157])
+    assert np.array_equal(ram[:, 0x15A2], s[:, 141])
+    assert np.array_equal(history[:, 88], s[:, 85])
+    seen = np.unpackbits(history[:, :80].view(np.uint8), axis=1, bitorder="little")
+    assert np.array_equal(seen.sum(1), s[:, 51])
+    # Record actual flags separately. A flag that was set at the root, or
+    # later cleared, need not have the same value as its changed-event bit.
+    flags = np.unpackbits(ram[:, 0x1747:0x1887], axis=1, bitorder="little")
+    initial_flags = np.unpackbits(
+        np.frombuffer(initial[0x1747:0x1887], dtype=np.uint8), bitorder="little"
+    )
+    assert np.all((initial_flags ^ flags) <= seen)
+    return dict(
+        wram_sha256=hashlib.sha256(ram.tobytes()).hexdigest(),
+        slots=len(s),
+        changed_event_ids=np.flatnonzero(seen.any(0)).tolist(),
+        flags_set_in_every_slot=np.flatnonzero(flags.all(0)).tolist(),
+        slot_ids=ids[valid].tolist(),
+    )
+
+
 def audit(path: Path):
     seed = load(path.parent / "seed.pt")
     ckpt = load(path / "frontier.pt")
     assert seed["root"] == START_SHA and seed["rom"] == ROM_SHA
+    assert hashlib.sha256(Path(START).read_bytes()).hexdigest() == START_SHA
+    initial = load_pyboy_state(START, expected_cart_ram_size=32768).wram
     n = seed["actions"].shape[1]
     roots = seed["observations"].numpy()
     check_segment(roots, seed["actions"].numpy())
@@ -99,6 +135,7 @@ def audit(path: Path):
         decisions=log[total - 1]["steps"],
         nodes=len(parent) - 1,
         active_slots=int(valid.sum()),
+        snapshots=check_snapshots(ckpt["bank"], active, initial),
         maps=sorted(seen_maps),
         endpoint_maps=np.unique(locations[:, 0]).tolist(),
         # Histograms cover all 384 branch endpoints before selection. They
@@ -128,4 +165,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     result = audit(args.path)
     args.output.write_text(json.dumps(result) + "\n")
-    print({k: v for k, v in result.items() if k != "parents"})
+    print({k: v for k, v in result.items() if k not in ("parents", "snapshots")})

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 import numpy as np
@@ -144,6 +144,28 @@ def fitness(s, focus):
         - s[:, 87] * 15
         + region
     )
+    if focus in ("venture", "survey", "reserve"):
+        # Shared campaign objective. The region bonus is applied separately.
+        # Conserve scarce PP in reserve mode. Never reject a battle because
+        # of depleted PP, which can also be stale during introductions.
+        combat = focus != "survey"
+        pp = np.log1p(s[:, 76:80]).sum(1)
+        return (
+            score
+            - region
+            + 60 * s[:, 48]
+            + 3 * s[:, 51]
+            + 20 * s[:, 82]
+            + 0.85 * damage * combat
+            + (16 if combat else -8) * (s[:, 56] == 2)
+            - 6 * (s[:, 56] == 1)
+            + 8 * healthy
+            + 0.65 * s[:, 38]
+            + (3 * pp if focus == "reserve" else 0)
+            - 6 * (s[:, 146] != 0)
+            - 70 * (hp == 0)
+            - 60 * s[:, 87]
+        )
     if focus == "cascade":
         return (
             score
@@ -451,6 +473,9 @@ def log_row(g, s, elite, ids) -> dict:
             *(f[j, 1:3] * 255).round().astype(int).tolist(),
             *f[j, [56, 54, 57, 58, 157, 158, 85]].astype(int).tolist(),
         ],
+        moves=f[j, 72:76].astype(int).tolist(),
+        pp=f[j, 76:80].astype(int).tolist(),
+        active_hp=int(f[j, 60]) if f[j, 3] else None,
     )
 
 
@@ -461,6 +486,8 @@ def hindsight(
     healing: bool,
     stable: bool = False,
     transfer_map: int | None = None,
+    interaction: bool = False,
+    supply=None,
 ):
     """Priority for branching near previously discovered inter-map transitions.
 
@@ -469,6 +496,8 @@ def hindsight(
     updates can straddle the decision boundary.
     """
     entries = Counter()
+    contexts = Counter()
+    predecessors = defaultdict(set)
     if goal is not None:
         for g in reversed(range(start)):
             data = torch.load(
@@ -476,6 +505,16 @@ def hindsight(
             )
             obs = data["obs"].numpy()
             m = maps(obs)
+            if supply is not None:
+                # Estimate resources after prior successful recoveries. This
+                # still works across runs that resume in a depleted battle.
+                restored = (m == goal) & (obs[:, :, 156] == 1) & (obs[:, :, 3] == 0)
+                if restored.any():
+                    peers = obs[restored]
+                    np.maximum.at(supply, peers[:, 72:76].astype(int), peers[:, 76:80])
+                warped = m[:-1] != m[1:]
+                for a, b in zip(m[:-1][warped], m[1:][warped], strict=True):
+                    predecessors[int(b)].add(int(a))
             changes = (m[1:] == goal) & (m[:-1] != goal)
             if healing:
                 # Discover healing interactions from prior HP/PP restoration.
@@ -486,7 +525,9 @@ def hindsight(
                 )
             for t, lane in zip(*np.where(changes), strict=True):
                 for i in range(max(0, t - 2), t + 1):
-                    entries[tuple(np.rint(obs[i, lane, :3] * 255).astype(int))] += 1
+                    key = tuple(np.rint(obs[i, lane, :3] * 255).astype(int))
+                    entries[key] += 1
+                    contexts[key, tuple(obs[i, lane, [32, 38, 40, 67]])] += 1
             if not stable and len(entries) >= 5:
                 break
     if stable:
@@ -497,26 +538,93 @@ def hindsight(
             modes.setdefault(key[0], key)
         entries = Counter(modes.values())
     print("Learned warp contexts", len(entries), flush=True)
+    modes_by_tile = {}
+    for (entry, context), _ in contexts.most_common():
+        modes_by_tile.setdefault(entry, context)
+    hops = np.full(256, 256)
+    if goal is not None and supply is not None:
+        hops[goal] = 0
+        queue = deque([goal])
+        while queue:
+            target = queue.popleft()
+            for source in predecessors[target]:
+                if hops[source] == 256:
+                    hops[source] = hops[target] + 1
+                    queue.append(source)
 
     def priority(s):
         if goal is None or not entries:
-            return 0
+            return np.zeros(len(s))
         m, x, y = np.rint(s[:, :3] * 255).astype(int).T
         value = np.zeros_like(x) if healing else (m == goal) * 14.0
-        for source, px, py in entries:
+        for key in entries:
+            source, px, py = key
             if healing and transfer_map is not None:
                 # Test whether a prior self-discovered healing context also
                 # predicts an interaction in another Center.
                 source = transfer_map
             distance = abs(x - px) + abs(y - py)
-            value = np.maximum(
-                value,
-                (m == source)
-                * np.maximum(0, 11.0 - distance * (2.0 if healing else 0.45)),
-            )
-        return value
+            scores = np.maximum(0, 11.0 - distance * (2.0 if healing else 0.45))
+            if interaction:
+                # Distinguish a dialogue with the nurse from the pause menu
+                # at the same tile. Derive all four fields from prior heals.
+                matches = s[:, [32, 38, 40, 67]] == modes_by_tile[key]
+                scores += (distance == 0) * (matches @ np.array([4, 1, 3, 5]))
+            value = np.maximum(value, (m == source) * scores)
+        return value + np.maximum(0, 32 - 8 * hops[m])
 
     return priority
+
+
+def walking_distance(path, start, goal, *, cross_maps=False):
+    """Graph distance from previously observed crossings, for ranking only.
+
+    Build a reverse graph from directed one-tile transitions. A wall, NPC,
+    or one-way ledge can make Manhattan distance a poor guide to revisits.
+    """
+    edges = defaultdict(set)
+    entries = set()
+    for g in range(start):
+        data = torch.load(
+            path / f"lineage-{g:05}.pt", map_location="cpu", weights_only=True
+        )
+        obs = data["obs"].numpy()
+        m, x, y = np.moveaxis(np.rint(obs[:, :, :3] * 255).astype(int), 2, 0)
+        cells = (m << 16) | (x << 8) | y
+        walk = (m[1:] == m[:-1]) & (
+            np.abs(np.diff(x, axis=0)) + np.abs(np.diff(y, axis=0)) == 1
+        )
+        for a, b in zip(
+            cells[:-1][walk].tolist(), cells[1:][walk].tolist(), strict=True
+        ):
+            edges[b].add(a)
+        changed = (m[1:] == goal) & (m[:-1] != goal)
+        for t, lane in zip(*np.where(changed), strict=True):
+            # WRAM can change coordinates before the map ID.
+            entries.update(cells[max(0, t - 2) : t + 1, lane].tolist())
+        if cross_maps:
+            for t, lane in zip(*np.where(m[:-1] != m[1:]), strict=True):
+                # Bridge the transition only when the arrival map persists.
+                if t >= 2 and t + 4 < len(m) and m[t + 1, lane] == m[t + 4, lane]:
+                    edges[int(cells[t + 4, lane])].add(int(cells[t - 2, lane]))
+    distance = dict.fromkeys(entries, 0)
+    queue = deque(entries)
+    while queue:
+        target = queue.popleft()
+        for source in edges[target]:
+            if source not in distance:
+                distance[source] = distance[target] + 1
+                queue.append(source)
+    print("Empirical return graph", len(distance), "reachable tiles", flush=True)
+
+    def score(s):
+        cells = tiles(s) & 0xFFFFFF
+        steps = np.array([distance.get(k, 256) for k in cells.tolist()])
+        if cross_maps:
+            return np.where(maps(s) == goal, 45, np.maximum(0, 42 - 0.4 * steps))
+        return np.where(maps(s) == goal, 24, np.maximum(0, 22 - 0.45 * steps))
+
+    return score
 
 
 def dispersal(path, start):
@@ -547,10 +655,82 @@ def dispersal(path, start):
     return score
 
 
+class Resupply:
+    """Switch the parent selection objective after fights deplete resources.
+
+    Learn PP maxima per move from the population. Observe both the approach
+    and the actual recovery from earlier visits. Neither the objective nor
+    its state is sent to either neural network at inference.
+    """
+
+    def __init__(self, path, start, center, previous=None, threshold=0.2):
+        self.center = center
+        self.threshold = threshold
+        self.pp = np.zeros(256)
+        self.arrive = hindsight(path, start, center, False, stable=True, supply=self.pp)
+        self.heal = hindsight(path, start, center, True, interaction=True)
+        self.distance = walking_distance(path, start, center, cross_maps=True)
+        self.recovering = False
+        self.since = -1
+        if previous and previous["center"] == center:
+            np.maximum(self.pp, previous["pp"], out=self.pp)
+            self.recovering = previous["recovering"]
+            self.since = previous["since"]
+
+    def snapshot(self):
+        return dict(
+            center=self.center,
+            pp=self.pp.tolist(),
+            recovering=self.recovering,
+            since=self.since,
+        )
+
+    def select(self, s, births, g, eligible):
+        moves = s[:, 72:76].astype(int)
+        pp = s[:, 76:80]
+        explore = eligible & (births >= self.since)
+        walking = explore & (s[:, 3] == 0) & (s[:, 54] > 0)
+        if not walking.any():
+            self.recovering = False
+            return explore
+        np.maximum.at(self.pp, moves[walking], pp[walking])
+        # Compare reserves among peers who have won the same fights.
+        stage = walking & (s[:, 48] == s[walking, 48].max())
+        leaders = stage & (s[:, 82] == s[stage, 82].max())
+        limits = self.pp[moves]
+        ready = ((pp > self.threshold * limits) | (limits == 0)).all(1)
+        ready &= s[:, 156] > 0.35
+        if self.recovering:
+            full = leaders & (maps(s) == self.center) & (s[:, 156] == 1)
+            full &= (pp >= limits).all(1)
+            if full.any():
+                # Leave from a real recovery. From the next generation
+                # onward all descendants must have a recovered parent.
+                self.recovering = False
+                self.since = g
+                return full
+        elif not (ready & leaders).any():
+            self.recovering = True
+        return leaders if self.recovering else explore
+
+    def score(self, s):
+        near = self.arrive(s)
+        return (
+            fitness(s, "survey")
+            + near
+            + self.heal(s)
+            + self.distance(s)
+            + 25 * (near > 0)
+            + 15 * (maps(s) == self.center)
+            + 0.3 * s[:, 76:80].sum(1)
+        )
+
+
 def train(args):
     torch.manual_seed(7654)
     rng = np.random.default_rng(581)
     env = KantoEnv(N)
+    env.base.group = args.group
     bank = Frontier(env, CAP)
     model = Scout().cuda()
     opt = torch.optim.AdamW(model.parameters(), lr=0.0005, fused=True)
@@ -560,6 +740,7 @@ def train(args):
     path = ROOT / args.name
     path.mkdir(exist_ok=True, parents=True)
     latest = path / "frontier.pt"
+    supply_state = None
     if not latest.exists():
         data = torch.load(ROOT / "seed.pt", map_location="cuda", weights_only=True)
         assert data["root"] == START_SHA and data["rom"] == ROM_SHA
@@ -590,6 +771,8 @@ def train(args):
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["opt"])
         start = state["gen"]
+        if not args.revisit:
+            supply_state = state.get("resupply")
         torch.cuda.set_rng_state(state["rng"].cpu())
         rng.bit_generator.state = state["numpy"]
         step_rng.copy_(state["step_rng"])
@@ -607,26 +790,49 @@ def train(args):
         births = previous["births"].cpu().numpy() + start - previous["gen"]
         meta = bank.data["senses"].cpu().numpy()
         del previous
-    priority = hindsight(
-        path, start, args.return_map, args.restore_hp, args.stable, args.transfer_map
-    )
-    if args.focus in ("rest", "refuel") and args.return_map is not None:
+    if args.graph:
+        if args.return_map is None:
+            raise ValueError("--graph requires an observed --return-map")
+        priority = walking_distance(
+            path, start, args.return_map, cross_maps=args.stable
+        )
+    elif (
+        args.focus in ("rest", "refuel") or (args.restore_hp and args.stable)
+    ) and args.return_map is not None:
         arrival = hindsight(path, start, args.return_map, False, args.stable)
-        heal = hindsight(path, start, args.return_map, True)
+        heal = hindsight(
+            path,
+            start,
+            args.return_map,
+            True,
+            transfer_map=args.transfer_map,
+            interaction=args.interaction,
+        )
 
         def rest_priority(s):
             return arrival(s) + heal(s)
 
         priority = rest_priority
+    else:
+        priority = hindsight(
+            path,
+            start,
+            args.return_map,
+            args.restore_hp,
+            args.stable,
+            args.transfer_map,
+            args.interaction,
+        )
 
     dyna = KantoDyna() if args.dyna else None
     # Encourage trying more than one move against resistant opponents.
     # Discover the PP baseline by move ID from this bank, independent of slot.
-    if args.focus in ("tactics", "sustain", "pressure"):
+    variety = None
+    if args.focus in ("tactics", "sustain", "pressure") or args.variety:
         base_pp = np.zeros(256, dtype=np.float32)
         np.maximum.at(base_pp, meta[:, 72:76].astype(int), meta[:, 76:80])
 
-        def priority(s):
+        def move_diversity(s):
             pp = s[:, 76:80]
             spent = np.maximum(base_pp[s[:, 72:76].astype(int)] - pp, 0)
             diversity = 4.5 * (spent > 0).sum(1) - 0.2 * spent.sum(1)
@@ -636,8 +842,9 @@ def train(args):
                 diversity += 3.2 * np.log1p(pp).sum(1)
             return diversity
 
-    if args.spread:
-        priority = dispersal(path, start)
+        variety = move_diversity
+
+    spread = dispersal(path, start) if args.spread else None
     if args.focus == "maze":
         # Distance to *any* well-explored tile on each floor in the prior
         # experiment. A step onto a new floor can otherwise be overvalued
@@ -660,6 +867,34 @@ def train(args):
 
         priority = component_novelty
 
+    regions = np.zeros(256)
+    for pair in args.region:
+        location, bonus = pair.split("=")
+        if not 0 <= int(location) < 256 or not np.isfinite(float(bonus)):
+            raise ValueError(f"Invalid region bonus {pair}")
+        regions[int(location)] = float(bonus)
+
+    cycle = None
+    if args.resupply is not None:
+        cycle = Resupply(path, start, args.resupply, supply_state, args.pp_threshold)
+
+    def objective(s):
+        if cycle is not None and cycle.recovering:
+            return cycle.score(s)
+        m = maps(s)
+        extra = priority(s)
+        if args.graph and args.stable:
+            # Don't give a higher-priority region a reason to turn back.
+            extra = np.where(regions[m] > regions[args.return_map], 45, extra)
+        if spread is not None:
+            if args.graph:
+                extra = extra + (m == args.return_map) * spread(s)
+            else:
+                extra = spread(s)
+        if variety is not None:
+            extra = extra + variety(s)
+        return fitness(s, args.focus) + extra + regions[m]
+
     terminal = torch.zeros(T, N, dtype=torch.bool, device="cuda")
     obs = torch.empty((T + 1, N, 160), device="cuda")
     act = torch.empty((T, N), device="cuda", dtype=torch.uint8)
@@ -669,12 +904,13 @@ def train(args):
         b = meta[:filled]
         count = np.array([visits.get(int(k), 0) for k in tiles(b)])
         age = g - births[:filled]
-        rank = (
-            fitness(b, args.focus)
-            + priority(b)
-            + 3 / (1 + count / 8)
-            - np.log1p(age) * 1.2
-        )
+        allowed = (age <= args.max_age) if args.max_age else np.ones(filled, bool)
+        if cycle is not None:
+            allowed = cycle.select(b, births[:filled], g, allowed)
+        if not allowed.any():
+            raise ValueError("No eligible parents in the requested window")
+        rank = objective(b) + 3 / (1 + count / 8) - np.log1p(age) * 1.2
+        rank[~allowed] = -np.inf
         if args.focus == "explore":
             rank -= 1.8 * b[:, 3]
         else:
@@ -703,6 +939,9 @@ def train(args):
                     "pressure",
                     "rest",
                     "refuel",
+                    "survey",
+                    "venture",
+                    "reserve",
                 ):
                     logits = logits * 0.58
                 if args.focus in ("gym", "duel", "leader"):
@@ -736,8 +975,7 @@ def train(args):
         key = tiles(f)
         novelty = np.array([visits.get(int(k), 0) for k in key])
         score = (
-            fitness(f, args.focus)
-            + priority(f)
+            objective(f)
             + 4 / (1 + novelty / 4)
             + 0.06 * s[1:, :, 37].sum(0)
             + rng.gumbel(size=len(f)) * 0.4
@@ -776,6 +1014,8 @@ def train(args):
         )
         row = log_row(g, s, elite, ids)
         row["focus"] = args.focus
+        if cycle is not None:
+            row["recovering"] = cycle.recovering
         if g == start:
             row["settings"] = {
                 k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
@@ -796,6 +1036,7 @@ def train(args):
                     roots={k: v[:FIXED].clone() for k, v in env.buffers().items()},
                     births=torch.from_numpy(births),
                     visits=visits,
+                    resupply=cycle.snapshot() if cycle else None,
                     model=model.state_dict(),
                     opt=opt.state_dict(),
                     rng=torch.cuda.get_rng_state(),
@@ -823,6 +1064,51 @@ def train(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--pp-threshold",
+        type=float,
+        default=0.2,
+        help="Request a return when reserves fall to this fraction",
+    )
+    parser.add_argument(
+        "--graph",
+        action="store_true",
+        help="Rank revisits by empirical walking distance to --return-map",
+    )
+    parser.add_argument(
+        "--resupply",
+        type=int,
+        metavar="CENTER",
+        help="Prioritize an observed Center when HP or PP runs low",
+    )
+    parser.add_argument(
+        "--max-age",
+        type=int,
+        default=0,
+        help="Restrict parents to the last N generations (zero uses the full bank)",
+    )
+    parser.add_argument(
+        "--variety",
+        action="store_true",
+        help="Prefer diverse observed move use during combat",
+    )
+    parser.add_argument(
+        "--group",
+        action="store_true",
+        help="Sort lanes by emulation key for each decision",
+    )
+    parser.add_argument(
+        "--region",
+        nargs="+",
+        default=[],
+        metavar="ID=BONUS",
+        help="Training-only parent and offspring map bonuses",
+    )
+    parser.add_argument(
+        "--interaction",
+        action="store_true",
+        help="Include facing and menu state in observed return contexts",
+    )
+    parser.add_argument(
         "--spread",
         action="store_true",
         help="Favor distance from the first observed map entry",
@@ -830,7 +1116,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--stable",
         action="store_true",
-        help="Use modal transition contexts across the archive",
+        help="Use modal transition contexts, or connect stable warps with --graph",
     )
     parser.add_argument(
         "--restore-hp",
@@ -886,6 +1172,9 @@ if __name__ == "__main__":
             "exit",
             "daylight",
             "cascade",
+            "survey",
+            "venture",
+            "reserve",
         ),
     )
     parser.add_argument(

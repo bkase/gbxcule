@@ -17,11 +17,16 @@ from render_blood_parcel_video import MAPS, PALETTE, font
 
 NAMES = {
     **MAPS,
+    **{11 + i: f"Route {i}" for i in range(1, 26)},
     2: "Pewter City",
     3: "Cerulean City",
-    13: "Route 2",
-    14: "Route 3",
-    15: "Route 4",
+    4: "Lavender Town",
+    5: "Vermilion City",
+    6: "Celadon City",
+    7: "Fuchsia City",
+    8: "Cinnabar Island",
+    9: "Indigo Plateau",
+    10: "Saffron City",
     47: "Forest North Gate",
     50: "Forest South Gate",
     51: "Viridian Forest",
@@ -33,9 +38,46 @@ NAMES = {
     59: "Mt. Moon 1F",
     60: "Mt. Moon B1F",
     61: "Mt. Moon B2F",
+    62: "Trashed House",
+    63: "Trade House",
     64: "Cerulean Center",
     65: "Cerulean Gym",
+    66: "Bike Shop",
+    67: "Cerulean Mart",
     68: "Mt. Moon Center",
+    70: "Route 5 Gate",
+    71: "North Entrance",
+    72: "Day Care",
+    73: "Route 6 Gate",
+    74: "South Entrance",
+    88: "Bill's House",
+    89: "Vermilion Center",
+    90: "Fan Club",
+    91: "Vermilion Mart",
+    92: "Vermilion Gym",
+    94: "Vermilion Dock",
+    95: "S.S. Anne 1F",
+    96: "S.S. Anne 2F",
+    97: "S.S. Anne 3F",
+    98: "S.S. Anne B1F",
+    99: "S.S. Anne Bow",
+    100: "Ship Kitchen",
+    101: "Captain's Room",
+    102: "Cabins 1F",
+    103: "Cabins 2F",
+    104: "Cabins B1F",
+    119: "Underground",
+}
+QUEST_EVENTS = {
+    152: "cerulean_rival",
+    1344: "nugget",
+    1345: "bridge_rocket",
+    1360: "met_bill",
+    1371: "cell_separator",
+    1372: "ss_ticket",
+    1504: "hm01",
+    353: "first_switch",
+    352: "second_switch",
 }
 SIZE = (640, 800)
 INK = "#0e2229"
@@ -99,6 +141,7 @@ def verify(log):
     for bit, gym, trainer, event, roster in [
         (1, 54, 34, 119, ((169, 12), (34, 14))),
         (2, 65, 35, 191, ((27, 18), (152, 21))),
+        (4, 92, 36, 359, ((6, 21), (84, 18), (85, 24))),
     ]:
         if not last & bit:
             continue
@@ -119,6 +162,12 @@ def verify(log):
     if "fossil" in rows[-1]["milestones"]:
         assert any(1401 in r["new_event_ids"] for r in rows)
         assert any({0x29, 0x2A}.intersection(r["bag"]) for r in rows)
+    if "ticket" in rows[-1]["milestones"]:
+        assert all(union >> i & 1 for i in (152, 1345, 1371, 1372))
+        assert any(r["map_id"] == 88 and 0x3F in r["bag"] for r in rows)
+    if "hm01" in rows[-1]["milestones"]:
+        assert union >> 1504 & 1
+        assert any(r["map_id"] == 101 and 0xC4 in r["bag"] for r in rows)
     print("Verified WRAM at", len(rows), "decisions including reset")
 
 
@@ -152,13 +201,25 @@ def compose(shades, r, total):
         )
     )
     if r["badges"] and not r["hof"]:
-        phase = {1: "BOULDER", 3: "CASCADE"}.get(r["mask"], f"{r['badges']} BADGES")
+        phase = {1: "BOULDER", 3: "CASCADE", 7: "THUNDER"}.get(
+            r["mask"], f"{r['badges']} BADGES"
+        )
         if "fossil" in r["milestones"] and r["mask"] == 1:
             phase = "FOSSIL"
+        if r["mask"] == 3:
+            for key, label in (("ticket", "TICKET"), ("hm01", "HM01"), ("cut", "CUT")):
+                if key in r["milestones"]:
+                    phase = label
     if r["battle"]:
         phase = "TRAINER" if r["battle"] == 2 else "WILD BATTLE"
         if r["battle"] == 2:
-            phase = {30: "ROCKET", 34: "BROCK", 35: "MISTY"}.get(r["trainer"], phase)
+            phase = {
+                25: "RIVAL",
+                30: "ROCKET",
+                34: "BROCK",
+                35: "MISTY",
+                36: "SURGE",
+            }.get(r["trainer"], phase)
     d.rounded_rectangle((360, 592, 619, 626), 7, fill=GOLD if r["battle"] else ACCENT)
     text(490, 610, f"STAGE {r['stage']:02d}   /   {phase}", 16, INK, False, "mm")
     d.line((20, 638, 620, 638), BORDER)
@@ -230,6 +291,11 @@ def milestones(rows, frames, stride):
             yield t, "mt_moon_fossil"
         if 1401 in r["new_event_ids"]:
             yield t, "mt_moon_super_nerd"
+        for event in r["new_event_ids"]:
+            if event in QUEST_EVENTS:
+                yield t, QUEST_EVENTS[event]
+        if "cut" in r["milestones"] and "cut" not in prev["milestones"]:
+            yield t, "learned_cut"
         if 117 in r["moves"] and 117 not in prev["moves"]:
             yield t, "bide"
         if r["battle"] == 2:
@@ -239,6 +305,9 @@ def milestones(rows, frames, stride):
                 (34, 34): "brock_onix",
                 (35, 27): "misty_staryu",
                 (35, 152): "misty_starmie",
+                (36, 6): "surge_voltorb",
+                (36, 84): "surge_pikachu",
+                (36, 85): "surge_raichu",
             }
             if (
                 enemy in labels
@@ -258,7 +327,7 @@ def milestones(rows, frames, stride):
         if (
             r["hp"] == r["max_hp"]
             and r["hp"] > prev["hp"]
-            and r["map_id"] in (41, 58, 64, 68)
+            and r["map_id"] in (41, 58, 64, 68, 81, 89, 133, 141, 154, 171, 174, 182)
         ):
             yield t, "center_heal"
         if r["hof"] > prev["hof"]:
@@ -291,6 +360,15 @@ def render(args):
         "misty_staryu": "Misty · Staryu",
         "misty_starmie": "Misty · Starmie",
         "badge_2": "Cascade Badge",
+        "cerulean_rival": "Cerulean rival",
+        "nugget": "Nugget Bridge",
+        "bridge_rocket": "Bridge Rocket",
+        "cell_separator": "Cell Separator",
+        "ss_ticket": "S.S. Ticket",
+        "hm01": "HM01",
+        "learned_cut": "Learned Cut",
+        "surge_raichu": "Lt. Surge · Raichu",
+        "badge_3": "Thunder Badge",
     }
     chapters = {0: name(rows[0])}
     index = []
@@ -338,6 +416,15 @@ def render(args):
             "Mt. Moon B2F",
             "Cerulean City",
             "Cerulean Gym",
+            "Route 24",
+            "Route 25",
+            "Bill's House",
+            "Route 5",
+            "Route 6",
+            "Vermilion City",
+            "S.S. Anne 1F",
+            "Captain's Room",
+            "Vermilion Gym",
         }:
             chapters[tick] = label
     args.output.with_suffix(".milestones.json").write_text(
