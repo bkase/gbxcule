@@ -7,8 +7,15 @@ using B = uint8_t;
 using U = uint32_t;
 constexpr U RAM = 16896, OAM = 16384, IO = 16640, WIDTH = 138;
 
+// Same order as HUD_V2C. The grid and OAM offsets are shared between ABIs.
+__constant__ uchar2 hud[20] = {
+    {0,2}, {0,3}, {0,4}, {0,5}, {11,5}, {13,5}, {14,5}, {15,5}, {16,5}, {14,6},
+    {16,6}, {14,9}, {14,15}, {16,9}, {16,15}, {14,10}, {16,10}, {14,1}, {14,2}, {16,1}
+};
+
 // One warp owns a machine. The only addressing paths into memory here are
 // the two hardware tile maps, sprite attributes and five PPU registers.
+template<bool compact>
 __global__ void observe(U n, const B *ram, const B *prev, const B *released, B *observations) {
     U i = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     if (i >= n) return;
@@ -19,6 +26,10 @@ __global__ void observe(U n, const B *ram, const B *prev, const B *released, B *
     U wy = m[IO + 74] >> 3, wx = max(0, int(m[IO + 75]) - 7) >> 3;
     for (U j = lane; j < 110; j += 32) {
         U y = 2 * (j / 10) + 1 - (j >= 90 ? 6 : 0), x = 2 * (j % 10);
+        if (compact && j >= 90) {
+            y = hud[j - 90].x;
+            x = hud[j - 90].y;
+        }
         bool win = (lcdc & 32) && y >= wy && x >= wx;
         U offset = lcdc & (win ? 64 : 8) ? 0x1c00 : 0x1800;
         U row = win ? y - wy : (y + sy) & 31;
@@ -50,8 +61,8 @@ __global__ void observe(U n, const B *ram, const B *prev, const B *released, B *
     }
 }
 
-struct Control { U rng, wait, remaining, pattern, direction, elapsed; };
-struct Noise { U min_gap, max_gap, min_len, max_len; float sticky; };
+struct Control { U rng, wait, remaining, pattern, direction, elapsed, select; };
+struct Noise { U min_gap, max_gap, min_len, max_len; float sticky; U takeover; };
 __device__ U draw(U &s) {
     s ^= s << 13;
     s ^= s >> 17;
@@ -72,19 +83,26 @@ __global__ void inject(U n, Noise cfg, Control *state, const B *reset, const B *
     }
     if (cfg.max_gap && !s.wait && !s.remaining) {
         s.remaining = cfg.min_len + draw(s.rng) % (cfg.max_len - cfg.min_len + 1);
-        s.pattern = draw(s.rng) % 4;
+        s.pattern = draw(s.rng) % (cfg.takeover ? 8 : 4);
         s.direction = draw(s.rng) % 4;
+        if (s.pattern == 4 && prev[i] >= 4) s.direction = (prev[i] - 4) ^ 1;
         s.elapsed = 0;
     }
     released[i] = sticky[i] = 0;
     human[i] = s.remaining > 0;
+    // SELECT never reaches Red. It keeps the ghost suspended even during
+    // quiet decisions and button changes inside a physical takeover.
+    s.select = s.remaining && s.pattern >= 4;
     if (s.remaining) {
         // Straight walks, corner turns, Start/menu mashing, and exploratory
         // walks interspersed with interactions (including accidental doors).
         U t = s.elapsed++, r = draw(s.rng);
-        if (s.pattern == 0) out[i] = 4 + s.direction;
+        if (s.pattern == 0 || s.pattern == 4) out[i] = 4 + s.direction;
         else if (s.pattern == 1) out[i] = 4 + (s.direction ^ ((t / 6 & 1) * 2));
         else if (s.pattern == 2) out[i] = t % 7 == 0 ? 3 : 1 + r % 2;
+        else if (s.pattern == 5) out[i] = (t % 4) ? 0 : 4 + s.direction;
+        else if (s.pattern == 6) out[i] = !t ? 3 : (t < 6 ? 5 : (t == 6 ? 1 : r % 8));
+        else if (s.pattern == 7) out[i] = r % 8;
         else {
             if (t % 5 == 0) s.direction = r % 4;
             out[i] = t % 5 == 4 ? 1 : 4 + s.direction;
@@ -100,11 +118,79 @@ __global__ void inject(U n, Noise cfg, Control *state, const B *reset, const B *
         prev[i] = out[i];
     }
 }
+// Training only. Read generic counters from Kanto's post step. Its reward,
+// story flags, stage and story-dependent novelty epochs are deliberately
+// ignored. Keep an independent lifetime novelty table and high-water marks.
+struct Progress {
+    U maps[8], badges, events, level, damage, wins, trainers, kos, hp, maxhp, heals;
+    float score;
+};
+static_assert(sizeof(Progress) == 19 * sizeof(U));
+
+__device__ bool center(U map) {
+    switch (map) {
+        case 41: case 58: case 64: case 68: case 81: case 89: case 133:
+        case 141: case 154: case 171: case 174: case 182: return true;
+        default: return false;
+    }
+}
+
+__global__ void reward(U n, U slots, Progress *progress, B *visited, float *senses,
+                       float *rewards, const B *reset, U live) {
+    U i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n || (reset && !reset[i])) return;
+    float *s = senses + size_t(i) * 160;
+    Progress &p = progress[i];
+    U map = __float2uint_rn(s[0] * 255), x = __float2uint_rn(s[1] * 255);
+    U y = __float2uint_rn(s[2] * 255), loc = (map << 16) | (x << 8) | y;
+    B &seen = visited[size_t(i) * slots + ((loc * 2654435769u) >> (32 - (__ffs(slots) - 1)))];
+    U &word = p.maps[map >> 5], bit = 1u << (map & 31);
+    U badges = U(s[49]), hp = U(s[54]), maxhp = U(s[55]);
+    bool heal = !s[56] && center(map) && p.hp && p.hp * 2 <= p.maxhp &&
+                hp == maxhp && maxhp == p.maxhp;
+    auto gain = [](U &old, U value) {
+        U change = max(value, old) - old;
+        old += change;
+        return change;
+    };
+    float r = .03f * !seen + .5f * !(word & bit) + 100.f * __popc(badges & ~p.badges)
+        + .2f * gain(p.events, U(s[51])) + 2.f * gain(p.level, U(s[53]))
+        + .04f * gain(p.damage, U(s[80])) + .75f * gain(p.wins, U(s[81]))
+        + 3.f * gain(p.trainers, U(s[82])) + .5f * gain(p.kos, U(s[86]))
+        + .5f * (heal && p.heals < 8);
+    p.hp = hp;
+    p.maxhp = maxhp;
+    p.heals += heal;
+    p.badges |= badges;
+    word |= bit;
+    seen = 1;
+    if (live) {
+        p.score += r;
+        rewards[i] = r;
+    }
+    s[13] = live ? r : 0;
+    s[83] = p.heals;
+    s[84] = p.score;
+}
 } // namespace haunted
+
+extern "C" int rl_haunted_reward(cudaStream_t stream, uint32_t n, uint32_t slots,
+                                 haunted::Progress *progress, uint8_t *visited,
+                                 float *senses, float *reward, const uint8_t *reset, uint32_t live) {
+    haunted::reward<<<(n + 127) / 128, 128, 0, stream>>>(
+        n, slots, progress, visited, senses, reward, reset, live);
+    return cudaGetLastError();
+}
+
+extern "C" int rl_haunted_v2c(cudaStream_t stream, uint32_t n, const uint8_t *ram,
+                              const uint8_t *prev, const uint8_t *released, uint8_t *out) {
+    haunted::observe<true><<<(n + 3) / 4, 128, 0, stream>>>(n, ram, prev, released, out);
+    return cudaGetLastError();
+}
 
 extern "C" int rl_haunted_obs(cudaStream_t stream, uint32_t n, const uint8_t *ram,
                               const uint8_t *prev, const uint8_t *released, uint8_t *out) {
-    haunted::observe<<<(n + 3) / 4, 128, 0, stream>>>(n, ram, prev, released, out);
+    haunted::observe<false><<<(n + 3) / 4, 128, 0, stream>>>(n, ram, prev, released, out);
     return cudaGetLastError();
 }
 

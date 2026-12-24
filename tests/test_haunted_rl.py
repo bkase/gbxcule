@@ -138,7 +138,8 @@ def test_memory_distillation_needs_only_mentor_activations():
         assert round(float(h[0, -1]) / UNIT) == 8
 
 
-def test_cuda_obs_bit_exact_and_wram_invariant(lease):
+@pytest.mark.parametrize("compact", [False, True])
+def test_cuda_obs_bit_exact_and_wram_invariant(lease, compact):
     rng = np.random.default_rng(1401)
     n = 257
     data = rng.integers(0, 256, (n, 16896), dtype=np.uint8)
@@ -151,11 +152,13 @@ def test_cuda_obs_bit_exact_and_wram_invariant(lease):
     ram = torch.from_numpy(data).cuda()
     expected = np.stack(
         [
-            extract_obs(x[:8192], x[16384:16544], x[16640:], i % 8, i % 2)
+            extract_obs(
+                x[:8192], x[16384:16544], x[16640:], i % 8, i % 2, compact=compact
+            )
             for i, x in enumerate(data)
         ]
     )
-    obs = observe(ram, prev, release)
+    obs = observe(ram, prev, release, compact=compact)
     assert np.array_equal(obs.cpu().numpy(), expected)
     ram[:, 8192:16384].bitwise_not_()
     ram[:, :0x1800].bitwise_not_()
@@ -163,7 +166,7 @@ def test_cuda_obs_bit_exact_and_wram_invariant(lease):
     ram[:, 16544:16640].bitwise_not_()
     other = [16640 + i for i in range(256) if i not in (64, 66, 67, 74, 75)]
     ram[:, other] = ~ram[:, other]
-    assert torch.equal(obs, observe(ram, prev, release))
+    assert torch.equal(obs, observe(ram, prev, release, compact=compact))
     lease.tick()
 
 
@@ -429,3 +432,78 @@ def test_cuda_online_training_export_and_eval(lease, tmp_path, monkeypatch):
         assert group["rate"] == 0
         assert group["combat_max"]["party_level_sum"] == 5
         assert group["combat_max"]["blackouts"] == 0
+
+
+def test_cuda_select_bursts_pause_ghost_even_when_idle(lease):
+    n = 1024
+    injector = Injector(n, Noise(0.0, (1, 1), (10, 45), takeover=True), 114)
+    cmd = torch.full((n,), 6, dtype=torch.uint8, device="cuda")
+    reset = torch.ones(n, dtype=torch.bool, device="cuda")
+    injector.apply(cmd, reset)
+    reset.zero_()
+    cmd.fill_(7)
+    output = injector.apply(cmd, reset)
+    select = injector.select.bool().clone()
+    assert 0.4 < select.float().mean() < 0.6 and injector.human.all()
+    assert (output[injector.state[:, 3] == 4] == 7).all()
+    assert (injector.prev == 6).all()
+    duration = injector.state[:, 2].clone() + 1
+    assert duration.min() == 10 and duration.max() == 45
+    output = injector.apply(cmd, reset)
+    assert ((output == 0) & select).any()
+    for tick in range(3, 47):
+        injector.apply(cmd, reset)
+        ghost = duration >= tick
+        assert (injector.prev[ghost] == 6).all()
+        assert (injector.select[ghost].bool() == select[ghost]).all()
+        assert (injector.released[ghost].bool() == (duration[ghost] == tick)).all()
+    lease.tick()
+
+
+def test_cuda_generic_rewards_are_independent_of_quest_bits(lease):
+    if not Path("red.gb").exists():
+        pytest.skip("local ROM required")
+    env = HauntedEnv(4, seed=113, goal="kanto", compact=True, limit=3)
+    m = env.machine
+    ram = m.live.ram
+    w = ram[:, 8192:16384]
+    a = torch.zeros(4, device="cuda", dtype=torch.uint8)
+    # Every fresh event bit has the same value, including the parcel bit.
+    w[0, 0x174E] ^= 1
+    w[1, 0x1747] ^= 1
+    w[2, 0x1356] |= 2
+    w[3, 0x118C] += 1
+    assert torch.equal(env.obs, env._obs())
+    env._post(a)
+    torch.testing.assert_close(
+        env.reward, torch.tensor([0.2, 0.2, 100.0, 2.0], device="cuda")
+    )
+    env._post(a)
+    assert not env.reward.any()
+    # A live opponent going from full to zero HP pays damage + a KO once.
+    w[:, 0x1057] = 1
+    w[:, 0xFE6:0xFE8] = 0
+    w[:, 0xFF4:0xFF6] = 0
+    w[:, 0xFE7] = w[:, 0xFF5] = 20
+    w[:, 0xFF3] = 5
+    env._post(a)
+    w[:, 0xFE7] = 0
+    env._post(a)
+    torch.testing.assert_close(env.reward, torch.full_like(env.reward, 1.3))
+    env._post(a)
+    assert not env.reward.any()
+    w[:, 0x1057] = w[:, 0xF0B] = 0
+    env._post(a)
+    torch.testing.assert_close(env.reward, torch.full_like(env.reward, 0.75))
+    w[:, 0x135E] = 58
+    w[:, 0x116D] = 4
+    env._post(a)
+    w[:, 0x116D] = w[:, 0x118E]
+    env._post(a)
+    torch.testing.assert_close(env.reward, torch.full_like(env.reward, 0.5))
+    assert (env.critic[:, 83] == 1).all()
+    env.step(a)
+    assert env.done.all()
+    assert not env.critic[:, 84].any()
+    assert not env.critic[:, 83].any()
+    lease.tick()

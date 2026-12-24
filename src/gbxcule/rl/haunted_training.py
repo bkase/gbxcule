@@ -290,6 +290,7 @@ def train_teacher(args, env: HauntedEnv, lease: GpuLease):
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(params, 1.0)
                 opt.step()
+                lease.tick()
             lease.tick()
         report(
             env,
@@ -459,7 +460,7 @@ def train_student(args, env: HauntedEnv, lease: GpuLease):
     actor = torch.load(args.teacher, map_location="cpu", weights_only=True)["actor"]
     teacher = (BadgeTeacher() if "parcel.offset" in actor else Teacher()).cuda().eval()
     teacher.load_state_dict(actor)
-    cfg = HauntedConfig(args.width, 2 * args.width, args.experts)
+    cfg = HauntedConfig(args.width, 2 * args.width, args.experts, compact=env.compact)
     student = Student(cfg).cuda()
     student.density = args.density
     lease.tick(True)
