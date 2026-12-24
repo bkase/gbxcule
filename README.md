@@ -28,7 +28,9 @@ For the separate Blood CPU and CUDA backends, the [GB10 benchmarks](blood/README
 
 ## Kanto exploration with Blood CUDA
 
-A frozen recurrent policy earned **the Boulder and Cascade Badges in one continuous game** from the post-starter save. It delivered Oak's Parcel, crossed Viridian Forest, defeated Brock, obtained the Helix Fossil in Mt. Moon and beat Misty with a level-22 Ivysaur. The 13,264-decision run reproduced a trajectory discovered by neural policies exploring from their own saved experiences. The result covers one deterministic start. Six badges and the Pokémon League remain open.
+A frozen recurrent policy earned **four badges in one continuous game** from the post-starter save. It delivered Oak's Parcel, beat Brock and Misty, helped Bill, boarded the S.S. Anne, taught Ivysaur Cut, beat Lt. Surge, crossed Rock Tunnel and defeated Erika. The 40,240 decisions covered 50 map IDs and 80 battle victories. The network learned a successful history discovered by the population. It has only been evaluated from this deterministic start.
+
+The branching search went further, obtaining the Silph Scope and Poké Flute, defeating Snorlax and earning the fifth badge from Koga in Fuchsia Gym. It also obtained the Gold Teeth, caught Kangaskhan and taught it Strength and Surf. Four badges and the Pokémon League remain in continuous play.
 
 The [Kanto experiments and playback guide](blood/KANTO.md) describes the training curriculum, the archive and continuous evaluation separately, and how to verify the recorded WRAM and video.
 

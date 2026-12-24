@@ -2,7 +2,64 @@
 
 The goal is continuous play from the post-starter save through the Hall of Fame. This is a partial result on one deterministic game. The archived frontier measures the best experiences a population of neural policies found. The recorded run measures what one frozen neural network can do from reset. Generalization to another start or a changed action sequence remains untested.
 
-## Continuous policy result
+The [branching search](#exploration-after-the-rainbow-badge) defeated Giovanni in the Rocket Hideout, rescued Mr. Fuji, obtained the Poké Flute, defeated Snorlax and won the Soul Badge from Koga. The scout then collected the Gold Teeth, HM03 and HM04, caught a level-25 Kangaskhan and taught it Strength and Surf. The fifth badge and Safari progress have archive evidence only. The [continuous run](#continuous-result-at-celadon) stops at four badges.
+
+## Continuous result at Celadon
+
+**One frozen neural policy earned four badges in a single live game.** It started in Oak's Lab, delivered the parcel, defeated Brock, Misty, Lt. Surge and Erika and finished in Celadon Gym. The 40,240 decisions covered 965,760 emulated frames, 50 distinct map IDs and 177 changes of map. Ivysaur reached level 39 with 55,330 XP and 105/108 HP. Its moves were Razor Leaf, Growl, Cut and Vine Whip, with 0/40/4/9 PP left. The trace shows 80 victories (72 trainer and eight wild), 172 opponent knockouts and no party blackout. Two trainer wins collided in the reward hash. The final badge mask was 0x0F, the number of distinct changed event bits was 95, the stage was 11 and the return was +1,610.5807. The Hall of Fame counter was zero.
+
+| Decision | Milestone in the continuous run |
+| ---: | --- |
+| 0 / 138 / 454 | Started at Oak's Lab, collected the parcel, delivered it and obtained the Pokédex |
+| 1,762 / 2,357 / 5,679 | Entered Viridian Forest and Pewter City, then received the Boulder Badge |
+| 8,641 / 8,996 / 11,834 | Entered Mt. Moon, evolved to Ivysaur and picked up the Helix Fossil |
+| 12,069 / 13,263 | Reached Cerulean City and received the Cascade Badge |
+| 21,323 / 24,606 / 25,897 | Obtained the S.S. Ticket, boarded the ship and received HM01 |
+| 26,426 / 27,127 / 27,575 | Taught Cut, used it in Vermilion and completed the second Gym switch |
+| 29,007 / 29,046 | Defeated Lt. Surge and received the Thunder Badge |
+| 29,609 / 31,466 / 31,552 | Reached Routes 9 and 10 and recovered to 89 HP |
+| 31,800 / 31,963 / 34,720 | Entered Rock Tunnel, descended to B1F and emerged on southern Route 10 |
+| 35,752 / 35,930 | Reached Lavender and recovered to 100 HP with 3 Cut PP remaining before the heal |
+| 36,019 / 36,532 / 36,598 / 36,662 | Traversed Route 8, the Underground Path and Route 7 into Celadon |
+| 36,791 / 37,214 / 38,633 | Used Cut in the city, entered the Gym and used Cut indoors |
+| 39,405 | Defeated the seventh Gym trainer |
+| 40,185 / 40,208 / 40,238 | Won the battle against Erika, set the leader flag and received the Rainbow Badge |
+| 40,240 | End of the trained horizon in Celadon Gym |
+
+The selected history has 2,482 ancestry nodes from bootstrap lane ID 84 to node 273665. It first differs from the Vermilion network's actions at decision 28,977. The student reached a minimum training logit margin of 1.101 after 1,350 epochs. The checkpoint SHA-256 is `52561b857a3800c0f5b0bbc8a74e811bd82aa84a92d1f4b6694ea9cf13e046ea`. A fresh live game matched all actions and all 40,241 observations including reset. An independent CPU pass reproduced the greedy choices from the saved observations. The trace verifier reconstructed all 40,241 WRAM images and checked the four leader rosters and victories. The SHA-256 of the trace is `cc97d92f13e1998630bfefbcafae3d4b5805f002ee4f8d2bfdc5332e074e3c50`.
+
+The H.264 video runs for 44 minutes and 45.63 seconds. It contains 80,569 frames at 30 fps, including the bookends, and 61 chapters. All 213 PNGs matched the native PPU captures at 4× nearest-neighbor scale. The parcel delivery and Pokédex screenshots share a frame. The 212 distinct frames decoded from the movie had a minimum peak signal-to-noise ratio of 33.31 dB and an average of 37.28 dB relative to the stills. The MP4 SHA-256 is `6050915c632ce79c52cd103f7ede81ae4b9ebcbf5d0676807b312653bc9a2d78`.
+
+The deterministic fit is specific to one self-discovered history. It establishes no success rate for other starts, stochastic play, interrupted inputs or recovery after a deviation. The [later exploration](#exploration-after-the-rainbow-badge) uses branching and a changing actor. These records measure different capabilities.
+
+## Earlier continuous result at Vermilion
+
+One frozen recurrent network earned **the Boulder, Cascade and Thunder Badges** in a single game from Oak's Lab. The 29,056 decisions covered 697,344 emulated frames, 36 map IDs and 148 changes of map. The run ended in Vermilion Gym at stage 10 with mask 0x07, 63 distinct changed event bits and a return of +1,043.6217. Ivysaur was level 30 with 22,723 XP, 49/83 HP, Razor Leaf, Growl, Cut and Vine Whip. It had 49 victories (41 trainer and 8 wild), 96 KOs and no party blackout. The Hall of Fame counter was zero. This version stopped after three badges. Its recording and policy are preserved in `target/kanto/thunder/`.
+
+| Decision | Milestone in the continuous run |
+| ---: | --- |
+| 0 / 138 / 454 | Started with Bulbasaur, picked up Oak's Parcel, delivered it and received the Pokédex |
+| 1,762 / 2,357 | Viridian Forest and Pewter City |
+| 5,624 / 5,679 | Defeated Brock and obtained the Boulder Badge |
+| 8,641 / 8,996 / 11,834 | Entered Mt. Moon, evolved to Ivysaur and took the Helix Fossil |
+| 12,069 / 13,223 / 13,263 | Reached Cerulean, defeated Misty and obtained the Cascade Badge |
+| 14,592 / 14,665 / 17,802 | Defeated the rival and reached Routes 24 and 25 |
+| 21,323 / 22,409 | Received the S.S. Ticket and defeated the Cerulean Rocket |
+| 24,117 / 24,606 / 25,735 | Entered Vermilion, boarded the S.S. Anne and defeated the rival with 10 HP left |
+| 25,897 / 26,426 | Received HM01 and taught Cut to Ivysaur |
+| 27,127 / 27,403 | Used Cut in Vermilion and entered the Gym |
+| 27,550 / 27,575 | Activated the two switches |
+| 28,838 | Learned Razor Leaf during the leader battle |
+| 29,007 / 29,052 | Defeated Lt. Surge and obtained the Thunder Badge |
+| 29,056 | Recording ended at the trained horizon |
+
+The bag gained the ticket at 21,323, eight decisions before event 1372. The bag gained HM01 at 25,897, six decisions before event 1504. The badges and leader victories also occurred on separate decisions.
+
+The selected trajectory runs from bootstrap lane ID 84 through 1,783 nodes to 206785. After 1,700 epochs its minimum training logit margin was 1.071. The checkpoint SHA-256 was `4b99b8261a75067030401c2dbf7962377c1b72aeb9d28ce5ad5d6a39a37403ce`. The live evaluation reproduced all 29,056 actions and 29,057 observations, including reset. A second CPU pass over the ancestral observations reproduced every greedy choice. The movie runs for 32 minutes and 20 seconds. It has 58,201 H.264 frames, including bookends, and 44 chapters. All 150 stills matched the native captures exactly. The two labels for simultaneous parcel delivery and Pokédex acquisition refer to the same frame. Across the 149 distinct decoded frames, the minimum peak signal-to-noise ratio relative to the PNGs was 33.25 dB. The MP4 SHA-256 is `a81db635d6747e5ecfe1f850c03026a6d81d7b80b2329b11b97528d63fadefe0`.
+
+**Scope of the evidence.** This is a fit to one successful self-discovered history. The live policy takes observations and recurrent state. The training curriculum includes manually chosen map-level priorities. Evaluation never loads them. The [continuation to Celadon](#from-vermilion-to-celadon) explores beyond Vermilion. It has no bearing on the success rate of this frozen network.
+
+## First continuous result at Cerulean
 
 A single greedy network ran from Oak's Lab for **13,264 decisions** (318,336 emulated frames). It acquired **two badges**, the Pokédex and a Helix Fossil. Ivysaur ended the run at **level 22**, 10/62 HP, with 7,709 XP. The player remained in Cerulean Gym. No party blackout was observed. WRAM showed 26 distinct flipped event bits, 26 wins (8 wild and 18 trainers), 42 opponent KOs, stage 6, mask 0x03 and zero Hall of Fame teams. The sum of the environment rewards was +563.9484.
 
@@ -27,7 +84,7 @@ A single greedy network ran from Oak's Lab for **13,264 decisions** (318,336 emu
 
 The continuous run visited 20 distinct maps. The training trajectory spanned 796 ancestry nodes beginning with bootstrap lane ID 84 and ending at node 89537. Its minimum training logit margin exceeded one after 900 epochs. All 13,264 actions and all 13,265 observations matched the ancestral path exactly in live play. The exported checkpoint's SHA-256 is `9abb347578f7236062ec5d6c931e2c88371257b6e6511788fa5a89992bff5a8d`. The recording contains 26,617 H.264 frames at 30 fps in 640 × 800 yuv420p, including the HUD and brief bookends.
 
-**Limits.** This is a single deterministic success after trajectory-specific distillation. A small change in inputs could send the student off the recorded path. The population's observed progress ended around Cerulean. Rival and Nugget Bridge, Bill's ticket, the ship, teaching and using Cut, the remaining six badges and the Pokémon League are open. The highest-value next experiment is to maintain several successful paths with varied battles, HP and PP, then test whether the recurrent model can recover from different outcomes. The game-completion machinery alone does not establish that the actor has learned those tasks.
+This first snapshot ends at Misty. The [continuation](#continuing-from-the-cascade-archive) reused the population of machines at the same point in training. The longer student followed a different branch through Cerulean. The files from this earlier recording are preserved in `target/kanto/cascade/`.
 
 ## Starting point
 
@@ -60,7 +117,6 @@ Each machine has 128 words of episode history and an 8 KiB byte table. The histo
 | Healing | 0.5 once per episode for recovering from at most one-third HP to full in a Center at unchanged max HP. |
 
 The kernel tracks both Snorlax encounters, the fossils, ticket, scope, flute, teeth, keys, HMs, party HM knowledge, Silph Giovanni, the Elite Four, champion and Hall of Fame. Later-game detectors have isolated WRAM fixture coverage. Only the events reached in live play have gameplay evidence. The diagnostic damage and win counters continue after the dense reward caps. Some training objectives use those counters to rank branches, so the population can still over-prioritize fighting.
-
 
 ## Training experiments on GB10
 
@@ -99,13 +155,209 @@ Generations are zero-based. Each generation adds 8,192 policy decisions. Bootstr
 | 1332–1367 | Restricted the restoration check to the overworld. The scout beat the Swimmer and dealt 40 damage to Goldeen with Bide. |
 | 1368–1403 | Restored the move-diversity objective. The second trainer and Misty fell, with 10 HP left after two level gains against Misty. Four of the 64 retained endpoints at generation 1391 had the second badge. |
 
-## Frontier results
+## First frontier results at Cerulean
 
-The audited bank contains 2,048 active slots. Across 1,404 generations and 11,780,096 policy decisions including bootstrap, the audit checked 90,368 nodes (512 roots plus 89,856 descendants). All recorded joins matched. The SHA-256 of the recorded actions and parent links is `2a32ec1aefde9e8cede5d872782f6379321c88fb52e6c2268e52adec022dc146`. The archive saw 32 distinct map IDs across all retained segments, including intermediate frames. Before selection, the branch endpoint histograms covered 35 map IDs. Museum 1F, Pewter Mart and the Bike Shop were observed but did not survive selection. The archived maxima were stage 6, 2 badges, 26 changed event bits, level 22, 7,709 XP, 26 victories, 18 trainer wins, 42 enemy KOs, and zero Hall of Fame teams. Node 89537 in Cerulean Gym was the first retained two-badge endpoint. Additional branches had the same peak and moved around Cerulean. No branch obtained the SS Ticket.
+The audited bank contains 2,048 active slots. Across 1,404 generations and 11,780,096 policy decisions including bootstrap, the audit checked 90,368 nodes (512 roots plus 89,856 descendants). All recorded joins matched. The SHA-256 of the recorded actions and parent links is `2a32ec1aefde9e8cede5d872782f6379321c88fb52e6c2268e52adec022dc146`. The archive saw 32 distinct map IDs across all retained segments, including intermediate frames. Before selection, the branch endpoint histograms covered 35 map IDs. Museum 1F, Pewter Mart and the Bike Shop were observed but did not survive selection. The archived maxima were stage 6, 2 badges, 26 changed event bits, level 22, 7,709 XP, 26 victories, 18 trainer wins, 42 enemy KOs, and zero Hall of Fame teams. Node 89537 in Cerulean Gym was the first retained two-badge endpoint. Additional branches had the same peak and moved around Cerulean. At this point no branch had obtained the S.S. Ticket.
 
 The 128 continuous *training* lanes ran for 23,008 decisions each under the changing stochastic scout. Their best endpoint had zero badges. Across these lanes the maximum lead level was 9, the maximum win count was 13 and none won a trainer battle. This gap is one reason for distilling an elite lineage. A smaller preliminary distillation ran for 1,232 decisions from reset, reached Route 2 and won two wild battles. Its actions and observations matched its own lineage.
 
 Dyna was enabled in 552 generations. The largest per-invocation support had 1,437 occupied keys. Both overflow counters stayed at zero. The CUDA support test inserts 32,768 synthetic keys and checks the backed-up values. The 262,144-key capacity has not been stress-tested to saturation in gameplay.
+
+## Continuing from the Cascade archive
+
+A second bank, `target/kanto/league/`, shares the first 1,404 generations of history with `target/kanto/scout/`. Its generation and decision totals **include** that common prefix. These are two snapshots of one experiment. The initial checkpoint and its video were preserved before continuing. The same 128 unbranched training machines continued alongside the 384 branching lanes.
+
+### Returning for treatment
+
+The depleted Ivysaur had 10/62 HP and 2 Vine Whip PP after Misty. The scout could stand near the nurse for hundreds of decisions while navigating unrelated menus. Matching the facing, text border, menu flag and list size from successful heals made a difference even when the coordinates were identical. In 36 generations of position-based prioritization the best branch stayed at 10 HP. The first generation with the additional fields restored all 62 HP. This was a sequential experiment on a changing population. It does not establish a success rate.
+
+The trainer now has a directed graph of one-tile walks mined from saved observations. The training score for returning to a previously reached map uses reverse breadth-first search from observed crossings. With `--stable`, it also connects the tiles surrounding observed warps. An edge records a location pair and no action. There is no graph lookup in the student. This helped when a building separated the scout from a familiar exit. For 36 generations using coordinate distance it stayed in Cerulean. Ranking by distance on 396 connected tiles led to Route 24 within three generations.
+
+The optional `--resupply` objective tracks the highest observed PP for each move ID. It compares out-of-battle branches at the leading stage and trainer count. If none has more than the requested fraction of each move's PP and 35% HP, priority switches to previously observed connections to a Center and successful healing contexts. A fully recovered parent seeds the next segment and exploration resumes. Training logs mark these periods with `recovering`. The trainer does not write HP, PP or positions. The return objectives and graph are only used to rank parent and offspring machines between segments.
+
+### Continuation log
+
+| Generations | What happened |
+| --- | --- |
+| 1404–1457 | Two attempts to repeat earlier healing visits stalled. Including interaction features in the priority worked at generation 1440. |
+| 1458–1559 | Vine Whip ran out after the rival's first three Pokémon. Leech Seed, Bide and Growl let Ivysaur survive Charmander. Trainer win 19 at generation 1542, then Route 24 at 1547. |
+| 1560–1655 | The population returned to Cerulean for PP, won twice on Nugget Bridge and ran dry in the third battle. |
+| 1656–1715 | A post-victory parent made it back to the Center in four generations. The population then stalled near a building in Cerulean. |
+| 1716–1835 | Empirical walking distance brought back the recovered branch. Wins three and four on the bridge led to a successful automatic return for PP at generations 1767–1774. The population then beat the fifth trainer, the Rocket and the optional trainer. Route 25 appeared at generation 1813. |
+| 1836–1895 | The recovery score learned connections across maps. The PP threshold rose from 20% to 40%. A Hiker fell on Route 25, then the prior return bonus kept drawing offspring toward Route 24. |
+| 1896–2039 | Linked observed transitions between maps, focused the graph on Route 25 and rewarded distance from its observed entrance. Reached level 26, 32 trainer wins and the Lass near the far end of Route 25. |
+| 2040–2087 | Bide helped against Pidgey. The second Oddish was recovering faster than the agent could damage it. |
+| 2088–2135 | The turn reward that helped with the fossil battle did not help here. The selected Oddish returned to 36/36 HP while Ivysaur dropped to 32 HP. |
+| 2136–2171 | Returned to pre-fight parents and tried exploration without the battle bonus. No branch found another crossing in 36 generations. |
+| 2172–2243 | Increased the PP threshold to 75% and combined return priorities with move diversity. This time Ivysaur started the fight with all ten Vine Whip PP, had four left against the last Oddish and finished it at generation 2229. Trainer victory 33 arrived at 2231. |
+| 2244–2303 | Bill's house appeared among candidate endpoints at 2233. A selected branch reached it at 2244, triggered the Cell Separator, and received the S.S. Ticket. It appeared in the bag at 2279. At 2280, node 146433 had both the item and event 1372. This is the reason to check the bag and the quest event independently. |
+| 2304–2387 | The archive kept returning to Bill's doorway. The map had updated to Route 25, while the coordinates still described a tile inside the house. The return score overvalued those branches. |
+| 2388–2411 | Downweighting transitions in the last two decisions and allowing reversed observed walks as a training prior got past the doorway. The agent returned to Cerulean, healed and reached the trashed house. |
+| 2412–2447 | Resumed after the emulator update described below. A bonus for reaching the house encouraged staying inside it. |
+| 2448–2531 | Dispersal outside the house led to the Rocket and level 27. Reached Route 5, went through the Underground Path and emerged on Route 6. A level-20 Butterfree went down to 2 HP while Vine Whip ran out. |
+| 2532–2597 | Returned to an earlier Route 6 parent to favor exploration. The next experiment favored Manhattan distance from the entrance. The best offspring kept congregating near the same dead end. |
+| 2598–2651 | Inferred the long axis from the central 96% of unique tiles for each dimension on each visited map. Favored progress along that axis away from the observed entrance. This encountered a different trainer immediately, leading to victory at 2606. In the next battle, the second Pidgey survived at 6 HP because the population preferred conserving PP to spending it. |
+| 2652–2699 | Removed the conservation objective and reintroduced a turn bonus. It cleared the second Pidgey in five generations. Against the third, repeated Growl spent dozens of turns with 5 enemy HP left. Leech Seed eventually worked, leaving Ivysaur on 21/75 HP and 7/11/4/0 PP. The agent won at 2698 and reached Vermilion at 2699. |
+| 2700–2723 | Training first favored exploration across the city, then the previously successful healing contexts from Cerulean. The new Center restored HP and PP at generation 2716. |
+| 2724–2747 | Limiting parent age to eight generations kept the refreshed branch in play. The scout crossed the dock, boarded the S.S. Anne at 2734 and reached the second deck at 2737. |
+| 2748–2783 | On the second deck, the scout encountered the rival at 2749, reached level 28 and knocked out three of four opponents. With no Vine Whip left, it seeded Charmeleon. |
+| 2784–2819 | Rewarding turns and survival brought Charmeleon to 19/56 HP. Ivysaur dropped as low as 4 HP and then regained 3 from Leech Seed. |
+| 2820–2855 | Increased the weight for survival. The rival was defeated at 2837 with Ivysaur at 10 HP. The agent entered the captain's room at 2840. At 2855, node 183233 had item 0xC4 in the bag and events 1504 and 1505. |
+| 2856–2867 | A survey objective grew the population of branches carrying HM01. The party still knew Bide, Growl, Leech Seed and Vine Whip. |
+| 2868–2927 | Added a training bonus for unusual combinations of cursor, menu layout, text, scroll and stage. The bank explored TM11 and TM28 first. On the last generation, 54 retained endpoints had Cut in the third slot in place of Leech Seed. Node 187841 was the first of these. |
+| 2928–2939 | Tested a separate optional bonus for selecting and opening the teaching dialogue of a bag HM. Cut was already learned before this bonus ran, so its contribution to teaching remains unproven. It reads candidate WRAM once at each selection boundary. |
+| 2940–2975 | The observed walking graph and regional bonuses brought the scout off the ship, through the dock and back to Vermilion Center. Recovery restored Ivysaur to 78/78 HP and 10/40/30/10 PP. |
+| 2976–2999 | Unassisted survey of the city, with extra weight for fresh and healthy branches, did not reach the Gym. |
+| 3000–3047 | Combining menus with a bonus for facing either of two tree tiles kept selecting an adjacent outdoor tile numbered 0x50. No cut was observed. The supplied ROM's UsedCut routine at bank 03, address 6F54 accepts tree 0x3D in tileset 0 and 0x50 in tileset 7. The trainer now distinguishes the tilesets. |
+| 3048–3083 | After the tileset correction, 0x3D appeared in wCutTile at generation 3049. This field persists after the interaction. Branches still tended to dwell in unrelated menus and none entered the Gym. |
+| 3084–3095 | Switched to distance from previously explored tiles. Four candidates arrived in Vermilion Gym in generation 3086, including node 198017. |
+| 3096–3107 | Scoring the current lock flags, independently of one-time event credit, produced the first open switch at 3097 and both at 3099. At the next checkpoint 515 slots had both locks open. |
+| 3108–3119 | An excessive survival weight discouraged starting a new battle while the active HP buffer still held the previous fight's 10 HP. |
+| 3120–3179 | Removing the extra survival weight led to three trainer wins. Two distinct opponents, class 4 ID 8 and class 41 ID 3, hashed to the same bit 396. The final win advanced the total wins count and gym flag but missed the three-point trainer credit. The resulting bonus for remaining in battle held back exploration. |
+| 3180–3227 | Crediting completed battles during parent ranking overcame the collision. Lt. Surge appeared at 3200. Ivysaur beat Voltorb, reached level 30, learned Razor Leaf, then defeated Pikachu and Raichu. The earliest three-badge endpoint was node 206785 at generation 3223. All 64 retained endpoints had three badges in the next generation. |
+
+### Verified three-badge archive
+
+The 3,228-generation snapshot accounts for 26,722,304 sampled decisions. The audit checked all 207,104 nodes and 2,048 active slots. There were 58 distinct map IDs in retained segments, 54 among their endpoints, and 66 in the preselection endpoint histograms. The digest of actions and links was `337c790f43271a844024e5d41238ef521c360535eaea43a7ff1a160d5ec5a1dc`. Node 206785 had 3 badges, a level-30 Ivysaur with 22,723 XP, 63 changed event bits, 49 wins, 96 KOs and no Hall of Fame team. The victory counter and preceding battle types give 41 trainer wins, one more than the 40 unique trainer rewards. The audit and trace report the former as `trainer_victories` and preserve the latter in `trainers`.
+
+The 128 unbranched stochastic training lanes ran for 52,192 decisions apiece. Their endpoint maxima were level 10, 20 wins, no trainer wins and no badges. The single distilled trajectory comes from the branching population. It does not measure success rates across these independent lanes.
+
+### CUDA migration at generation 2412
+
+Training paused after generation 2411. The complete saved bank had SHA-256 `e7c9ec9ed2825553f281c7647f505e83ad0425a5bd446b14724f161729307542`. We applied the two [live emulator optimizations](CUDA_LIVE.md), rebuilt the CUDA library and PyTorch bridge, and resumed that same bank. The new `work` buffer holds the prior decision's scheduling information. It travels with its parent on a branch. Missing values in older snapshots initialize to zero. The state layout for the game remains ABI v7.
+
+As a separate check, we started twice from the older 2388 checkpoint. With scheduling enabled and disabled, the actor independently sampled 24 generations under the saved RNG state. Both runs matched every original archived action, observation, node ID and parent ID. All game and episode buffers for the final 2,048 slots and the 128 continuous training machines matched, as did the actor weights. This adds no new exploration to the reported decision count.
+
+For this short 512-lane workload, median estimated end-to-end training rates were 7,195 decisions/s before migration, 6,999 grouped and 6,954 ungrouped afterward. Those estimates use the 20 adjacent lineage file timestamp differences within uninterrupted segments in each run. They include training, scoring and logging. Clock speed, thermal state, file writes and other host activity are uncontrolled, so these runs do not show a speedup for the small scout. The separate 32K-lane measurements in the emulator report use a different workload. The grouping switch remains available as `--group`.
+
+## From Vermilion to Celadon
+
+For this continuation, `tunnel` starts as a copy of `league` at generation 3228. Its training history includes both earlier snapshots. The verified three-badge checkpoint, audit and video are unchanged by these experiments. The four-badge student draws its history from this longer bank.
+
+| Generations | Frontier findings |
+| --- | --- |
+| 3228–3251 | Learned walking connections could get back to the gym entrance. The tree had returned after the map change and blocked access to the rest of Vermilion. |
+| 3252–3299 | Restored the local Cut priority. Reached Route 6 at 3254, the Underground Path at 3259, Cerulean at 3266 and Route 9 at 3282. |
+| 3300–3347 | A four-opponent fight brought the lineage to 100 KOs. The long-axis score then drew it into a dead end on Route 9. |
+| 3348–3383 | The distance-based maze bonus reached a second corridor where encounters were penalized. |
+| 3384–3443 | Reintroduced battle credit and limited parent age. Defeated four additional trainers, reached level 32, entered Route 10 at 3440 and found the Rock Tunnel Center at 3443. Its first two retained arrivals still had Ivysaur, with 54/89 HP. |
+| 3444–3455 | Transferring the Vermilion healing context led to full recovery at 89/89 HP with 25/40/30/10 PP. |
+| 3456–3527 | Reached Rock Tunnel 1F at 3466, B1F at 3476 and level 33. The population won several fights en route, depleting Razor Leaf from 25 PP to 7. |
+| 3528–3563 | A return to a different component of 1F and further trainer fights brought Ivysaur to level 34. The best combat branch ran out of Razor Leaf. |
+| 3564–3575 | Favoring a floor by map ID alone favored the old staircase back to explored ground on B1F. |
+| 3576–3611 | Revisited the population from before the detour. Equal floor scores and distance from explored cells found a new part of B1F. The maze objective avoided a trainer at the edge of that area. |
+| 3612–3659 | Restoring combat pressure yielded three more trainer wins, level 35 and 138 KOs. Both Grass moves were out of PP. Cut still had 30. The actor sampled floor changes but none survived selection toward the end of the segment. |
+| 3660–3719 | Added distance from the earlier population's frequently visited cells to combat and PP scoring with `--unexplored 5`. Reached a third part of 1F, beat two more trainers using Cut and reached the southern part of Route 10 at generation 3690. The level-36 starter was still Ivysaur. Another Hiker then wore down its health and PP. |
+| 3720–3743 | Won the fight, but the survey objective kept selecting the same outdoor tile immediately before another trainer encounter. The best branch had 70 wins and 11 PP left on Cut. |
+| 3744–3779 | Reintroducing battle credit beat the Hiker. Another trainer's second Pokémon then survived on 12/69 HP. The branch had 29 HP and only Growl had PP. |
+| 3780–3803 | The bank still contained 158 overworld endpoints after the Hiker victory. Restoring the survey objective and adding exploration credit found Lavender Town immediately, reached its Center at 3783 and avoided the optional trainer. |
+| 3804–3815 | Transferred the previously successful Vermilion healing context. At 3805 the starter was back to 100/100 HP and 25/40/30/10 PP. |
+| 3816–3839 | Reached Route 8 in the first generation. The initial spreading objective did little because the population had no prior stable entry for the new map. |
+| 3840–3875 | A new estimate of the map's long axis and a bonus for unexplored areas found another trainer and level 37. The leading cells then clustered in a dead end. The central 96% of tile positions initially spanned 10.84 columns and 11 rows. With the new samples these spans changed to 18.36 and 13, flipping the estimated long axis. |
+| 3876–3899 | Recomputing the axis with the wider sample and allowing older parents reached the east–west Underground Path at 3879, Route 7 at 3883, Celadon City at 3887 and its Center at 3888. The first city endpoint was node 249281. |
+| 3900–3947 | The Cut bonus found tree interactions. While 1,793 of 2,048 slots at generation 3936 held the tree marker, no candidate had reached the Gym. The marker persists even when the machine has moved to a different part of town. |
+| 3948–3983 | Scoring distance from visited tiles more heavily favored a quiet corner of Celadon. Two of the earlier endpoints with the old Cut marker still faced a tree. |
+| 3984–4019 | Revisited the previous bank. The new `--trees` objective records the tile immediately ahead when a branch observes a tree and rewards standing on previously blocked tiles. One of 384 candidates entered Celadon Gym at generation 4003, node 256705. The next generation produced 277 Gym arrivals. |
+| 4020–4103 | The scout beat four Celadon Gym trainers and reached level 38. Some branches replaced Razor Leaf with Growth. The leading branch retained Razor Leaf with 1 PP, along with Cut at 23 PP and Vine Whip at 10. None of the 2,048 slots had recorded a successful indoor Cut. |
+| 4104–4139 | The same tree objective works with the Gym tileset. The archived machines occupied a previously blocked tile. At generation 4140, 2,047 slots carried the indoor marker, and 1,762 were standing on the same tile. |
+| 4140–4211 | The agent defeated three more trainers inside the Gym. Ivysaur reached level 39 with 105 HP, 79 wins and 169 KOs. Continuing to reward positions distant from prior play concentrated the population around the same few cells. |
+| 4212–4271 | Removed the distance bonus and shortened parent age. While the population was still stuck, the text screen showed repeated attempts to teach an incompatible BubbleBeam TM. At 4247 two retained endpoints entered the leader battle. Ivysaur used the remaining physical damage PP to beat Erika's Victreebel, Tangela and Vileplume. The first retained Rainbow Badge came at generation 4268, node 273665. |
+
+### Four-badge archive
+
+The 4,272-generation snapshot includes 35,274,752 policy decisions. The audit checked all 273,920 nodes, 2,048 occupied slots and the initial root hashes. The digest of actions and links was `3786651026db2302ac37b728bf72766b2e27ae434740b62dfa2c9446a9f746bf`. Across the archive there were 77 distinct maps on retained paths, 70 at retained endpoints and 94 among all candidate endpoint histograms. The archive representative, node 273920, received the fourth badge at 40,234. The continuous policy used a different branch, node 273665, and received it at 40,238. The best four-badge endpoint contained a level-39 Ivysaur with 55,330 XP, 105/108 HP, 80 wins, 72 trainer victories, 70 trainer rewards and 172 KOs. The 128 unbranched, evolving scout lanes ran for 68,896 decisions apiece. Their endpoint maxima were 22 wins, level 10, zero trainer rewards and zero badges.
+
+## Exploration after the Rainbow Badge
+
+The `rocket` bank continues from generation 4272. Its decision and node counts include the previous snapshots. The later branches have structural audits only. The extra map and interaction priorities affect parent selection. There is no change to inference.
+
+| Generations | Frontier findings |
+| --- | --- |
+| 4272–4295 | The tree bonus that got the population into the middle of the Gym interfered with leaving it. The elite stayed on the old tree tile. |
+| 4296–4319 | Keeping the learned return graph and disabling the tree bonus reached the city at 4297 and the Center at 4305. |
+| 4320–4331 | Transferring the Vermilion recovery context restored 108/108 HP and 25/40/30/10 PP. |
+| 4332–4403 | Reached the Game Corner at 4350, beat the Rocket at 4362 and found the entrance to the hideout at 4367. The population reached B2F at 4368 and B3F at 4370. Two more trainer victories brought it to level 40. The second of these wins produced no additional hashed trainer credit. |
+| 4404–4451 | Reached B4F at 4404. The new hideout objective checks flags and counts only occupied bag slots with positive quantity. At generation 4416 there were 131 snapshots with the drop flag and zero with item 0x4A. The first inventory sample I checked with a Lift Key was at generation 4440, with 65 keys in 2,048 bags. At generation 4452 there were 833 bags with a key. |
+| 4452–4487 | The graph of observed return paths led to B2F at 4456. The scout found the lift at 4470. All 2,048 slots at 4476 contained the key. |
+| 4488–4511 | The population entered the lift and opened its menu. At 4,512, only four retained lift states had a populated floor list. One pair of exit records indicated B1F. The other settled pairs indicated B2F. No candidate arrived on B4F. |
+| 4512–4571 | The new lift objective recognizes the game's three-floor menu and gives credit when both actual door records agree on a higher-priority destination. It supplies no action or cursor index. At 4513, 28 candidates reached B4F from the lift. The first two guard wins arrived at 4523 and 4539. At 4551 the scout beat Giovanni. Node 291969 at 4554 carried the Silph Scope. Of the 2,048 machines at 4560, 532 had the Giovanni flag and 326 had the Scope. At 4572 there were 1,094 Scopes. |
+| 4572–4607 | Changing the training priority to the return trip brought 54 candidates to B1F at 4575. The population won two more trainer battles at 4583 and 4592. It reached the Game Corner at 4593, Celadon at 4596 and its Center at 4599. All 2,048 stored machines had both the Lift Key and the Silph Scope at 4608. Razor Leaf had just 2 PP. |
+| 4608–4619 | Transferred the Vermilion interaction again. Generation 4608 had full reserves at 25/40/30/10 PP, with unchanged 113/113 HP. No low-HP healing reward was due. |
+| 4620–4643 | The observed transition graph and floor priorities reached Route 7 at 4620, the Underground Path at 4623, Route 8 at 4627, Lavender at 4634 and Pokémon Tower at 4635. The scout reached 2F at 4637. Survey mode kept favoring branches just before the rival battle. |
+| 4644–4715 | Combat and PP credit led to a five-opponent rival win on 2F at 4663. At 4668 there were 257 retained machines with event 239. Entered 3F at 4670 and beat two trainers. Entered 4F at 4688, beat two more trainers and reached 5F at 4712. The level-42 starter had 91/116 HP, 9 Razor Leaf PP and 9 Vine Whip PP on the final elite. |
+| 4716–4799 | The new `--trainer-credit` counts only trainer damage and victories for the extra branch score during a training invocation. `--tower` values PP on 5F and the ghost encounter and rescue on the upper floors. Reached level 43. After a 5F trainer win, HP rose from 94 to 119 and Razor Leaf from 7 to 25 PP in the purified zone at 4725. One candidate reached 6F at 4727. The population beat three more trainers, encountered the level-30 Marowak at 4766, set flag 271 at 4770 and entered 7F at 4771. The first Rocket fell at 4792. |
+| 4800–4809 | Corrected a battle counter and tried again from the retained generation-4776 bank. The parent cutoff admitted only states from before 4764. The actual first parents were all from 4762 or 4763. A new branch beat Marowak at 4809, this time with the win, KO and event all observed. |
+| 4810–4883 | Reached 7F at 4810. Won three Rocket battles at 4831, 4844 and 4863. Both rescue flags changed at 4869. The game brought the player to Mr. Fuji's house at 4870. At 4872 there were 132 machines with both rescue flags and zero with a Poké Flute. The first Flute appeared in the bag at 4873, ahead of event 296 at 4874. At 4884 there were 648 bags with the Flute, one of them already in the Lavender Center. |
+| 4884–4895 | The earlier visit to the Lavender Center allowed another transfer of the recovery interaction. Refilled to 122/122 HP and 25/40/30/10 PP at 4885. |
+| 4896–4907 | Reached Route 12 at 4897 and the gate at 4898. The same Route 12 map ID occurs on both sides of the gate. The gate bonus kept the population inside, even when the actor sampled both exits. |
+| 4908–4967 | The estimated long axis of Route 12 distinguished the two exits. Ivysaur won three battles against Fishermen at 4918, 4927 and 4943, keeping full HP and 16 Razor Leaf PP. The population then crowded the same end of the pier for 24 generations. No retained machine at 4968 was adjacent to Snorlax. |
+| 4968–4991 | Replaced the axis estimate with distance from previously explored tiles. By the 4980 checkpoint, 392 machines were next to Snorlax with the Flute in bag slot 12. None had scrolled the list. At 4992 there were 988 such machines and no active Flute list selections. The first version of `--flute` rewarded only adjacency and matching item indices. |
+| 4992–5027 | To distinguish the bag from unrelated menus, the bonus now checks the list pointer against D31D, list length against the bag size and visible list bounds. It scores distance from the cursor and scroll offset to the observed Flute slot. The population played the Flute, woke Snorlax and started a battle at 4996. At 5004 the archive included five live encounters. At 5016 the screen buffer contained the Flute, awakening and attack messages. The menu bonus still favored staying in menus. No damage was retained in this segment. |
+| 5028–5051 | Disabled the menu bonus. There were 45 live Snorlax encounters in the 5052 bank, plus 1,971 adjacent states still carrying the selected item. The normal wild-battle penalty kept favoring the wake-up dialogue. The damage counter stayed at 11,208. |
+| 5052–5059 | Increased encounter credit relative to the transient wake-up flag. Node 324289 fought a level-30 Snorlax from decision 49,781. HP went from 142 to 19 to 0 as Razor Leaf PP went from 16 to 14. The KO was at 49,848, victory 106 at 49,905, and the change to stage 14 at 49,919. The checkpoint at 5064 had 258 machines with event 1167. Ivysaur reached level 45. |
+| 5060–5123 | Two more Route 12 wins led to Route 13 at 5086. The population kept taking fights. Ivysaur reached level 46 at 5113 and ran out of Razor Leaf. At the checkpoint it had 121 HP and 28/10 PP for Cut and Vine Whip. |
+| 5124–5159 | Survey mode with distance from visited tiles finished the previous fight at 5126 and crossed Route 13 without using additional PP. Entered Route 14 at 5138. All 1,173 retained Route 14 entries at 5160 were on the same five-tile stretch. One end led back to Route 13 and the other triggered a battle which survey mode avoided. |
+| 5160–5195 | Enabling trainer credit beat the first Bird Keeper at 5170 and a second at 5185, but both victories collided in the hashed reward set. Ivysaur had 108 HP and 19/10 Cut and Vine Whip PP. |
+| 5196–5231 | Restored survey mode. Route 15 appeared at 5204, the gate at 5207, Fuchsia City at 5209 and the Center and Gym at 5221. The scout avoided more battles and restored 127/127 HP and all four moves at the Center at 5229. |
+| 5232–5243 | Selected for healthy parents and confirmed 891 full-resource entries at the end of the segment. |
+| 5244–5339 | Retained the focus on trainer fights and survival while returning to the Gym. Five trainer wins came at 5263, 5281, 5293, 5314 and 5327. Ivysaur reached level 48 with 118 HP and 5 Razor Leaf PP remaining. |
+| 5340–5411 | Removed the PP bonus. The last regular trainer fell at 5351. Reached Koga at 5356, level 49 at 5370 and won at 5384. The event count rose at 5386 and the first Soul Badge arrived at 5387. The 5388 snapshot had 127 machines with the leader flag and 47 with a badge mask of 0x1F. The trainer reward hash did not give credit for Koga. |
+| 5412–5447 | Left the Gym. All 2,048 slots carried the badge by 5424. Distance from previously visited tiles drew the population into a small pocket of Fuchsia. Several candidates entered the Warden's house. None reached the Safari gate. |
+| 5448–5483 | A second frozen novelty field led to several different corners and back out to the Route 15 gate. The scouts remained in the same part of town. |
+| 5484–5567 | Recomputed the distance field every four generations as the scouts explored. They entered the Safari gate at 5504, the center area at 5511, east at 5514, north at 5536 and west at 5552. At 5568 all 914 retained entries in the western area were missing both the Gold Teeth and HM03. They had 138–254 steps left on the game's Safari counter. |
+| 5568–5591 | Nearly equal scores for north and west let the scout use a different exit. At 5581 it picked up the Gold Teeth. It entered the Secret House at 5584, received HM03 at 5587 and set the next event flag at 5588. The checkpoint had 257 bags with both items, including 218 inside the house. The machines there had 15–58 Safari steps left. No step counter was changed. |
+| 5592–5639 | The Safari counter reached zero. The game returned the scout to the gate at 5594. It reached Fuchsia at 5595, the Warden's house at 5603 and stage 18 at 5608. The inventory confirmed that the Gold Teeth had been exchanged for HM04 while HM03 was still in the bag. |
+| 5640–5687 | The scout returned to the gate at 5646, entered the park at 5649 and reached the eastern area at 5652. At 5655 it encountered a level-25 Kangaskhan. At 5664 the archive contained 399 encounters and no catches. At 5670 the highest party level sum rose from 49 to 74. At 5676 there were 324 parties with a second member. In 323 the full record had been populated with Kangaskhan at level 25, 89 HP and two moves. |
+| 5688–5711 | Menu exploration with an inventory score for new HM moves reached stage 19 at 5690 and stage 20 at 5692. Of 2,048 party records at the checkpoint, 1,240 had taught Kangaskhan both Strength and Surf, 110 just Strength and 698 neither. The original attacks were still present. |
+| 5712–5759 | With both skills, the scout returned to the central area at 5722 and the gate at 5725. It left the park early and returned to town at 5726. All slots at 5736 had both HMs and both skills. The return graph with reversed walking edges then kept favoring a small area of town. |
+| 5760–5771 | Using only observed walking directions, with a refreshed novelty bonus, reached Fuchsia Center at 5763. It had 487 retained entries at 5772. The two party members had 179/225 HP in total. |
+| 5772–5795 | The recovery context transferred from Vermilion again. At 5773 the elite recovered from 179/225 to 225/225 HP with 25/40/30/10 PP for Ivysaur. At the final save all 2,048 slots had two party members with both skills on Kangaskhan. In 1,414 the party had full HP and Ivysaur had full PP. |
+
+### Checking the ghost battle
+
+The first Scope reveal recalculated the wild opponent's maximum HP. At node 305729, its HP changed from 81/81 to 80/80 before the first attack. At node 305793 a different branch showed 82/82, 80/80, 0/80 and the next event bit. The earlier detector expected the first maximum throughout the battle, so it missed the knockout and win. At the generation 4776 checkpoint, 321 machines had the Marowak defeat flag. The version of the counter used on those branches undercounts the fight. Those files are preserved unchanged.
+
+The corrected CUDA detector can initialize from a changed maximum while an untouched wild opponent is still at full HP. It cannot increase the damage budget after a hit. A synthetic test checks both cases. In a second live encounter, node 308289 recorded 83/83 changing to 81/81 at decision 46,892, then 0/81 at 46,933. Damage increased by 81, KOs increased to 211, victory 99 registered at 46,955 and the event count reached 118 at 46,957. The four-badge student never encountered this recalculation. Its evaluated trajectory ends in Celadon Gym.
+
+The `--revisit-before` filter limits the retained parents by original node ID. It leaves the earlier trace, current policy, random streams and continuous lanes intact. Its selection mask survives a checkpoint until those slots are replaced. The `--trainer-credit` score starts at zero at invocation boundaries, with the existing episode statistics still in the observations. It has no effect on the CUDA rewards or the student's inputs.
+
+### Using the Poké Flute
+
+The interaction score checks adjacent sprites, the current bag and the game's own item list. In the supplied ROM, Snorlax is picture 67 in the sprite sheet pointer table. The code subtracts the map border from the live sprite data to test adjacency. It contains no Snorlax coordinates. In particular, playing the Flute on an empty tile does not advance the stage. The training objective can favor a relevant encounter and a menu context. Each action still comes from the actor. The route event and the actual knockout and victory are reported separately.
+
+### Koga with two Razor Leaf PP
+
+In the ancestry of node 345537, class 38 appeared in Fuchsia Gym at decision 54,272. Ivysaur spent its last two Razor Leaf PP beating a level-37 Koffing. The remaining opponents were Muk (level 39), Koffing (37) and Weezing (43). Cut dropped from 30 to 19 PP. The last opponent fell at 54,662. Victory 120 registered at 54,717, a new event bit at 54,747 and the badge mask changed at 54,766. The final two event changes correspond to the Koga flag and Soul Badge script. Each of the four opponents increased the knockout counter. The ancestry records the 160 features and action at each decision, with the full machine state available for occupied slots only.
+
+### Safari Zone and move compatibility
+
+The old distance field was static for an entire invocation. A new corner could score well indefinitely, even after many repeated visits. The optional `--refresh 4` rebuilds that field from updated visit counts every four generations. It applies to the training objective at branch boundaries. After the first two Fuchsia attempts stalled, the next run reached the gate in 21 generations. Two outdoor areas had to remain viable at once for the scout to reach another entrance into the western area. The game managed its own entry fee, walking budget, balls and return to the gate.
+
+The cartridge's `BaseStats` table at 0E:43DE has 28 bytes per species, in Pokédex order. In byte 26, HM03 and HM04 are bits four and five. Ivysaur's byte is 0x06. Kangaskhan's is 0x32. The first trip included a live encounter with this species. During a second admission the new `--catch-species 2` training objective prioritized wild encounters with it. Full credit requires a matching species in both the occupied party list and the Pokémon data. The catch does not add a knockout or battle victory.
+
+The new `--new-hm` option scores item access and teaching progress for HMs the current party has yet to learn. It scans all four moves in every occupied slot and checks the bag count and quantities. The same menu score now serves the Flute and HM searches. Teaching changes the stage only when the actual move appears in the party records.
+
+### Long training runs
+
+At generation 5712 the 128 continuous lanes had each reached 91,936 decisions. The previous 100,000-decision default would soon have stopped the entire population even though none had reached the Hall of Fame. After this checkpoint the environment defaults to continuing play. The step fraction still uses the historical scale and saturates at one. An explicit positive `max_steps` is still honored. A detector test checks the old boundary, the new termination rule and an explicitly limited episode. The video was made before this change, entirely below the old boundary.
+
+### Latest frontier audit
+
+The `rocket` archive contains 5,796 generations and 47,759,360 sampled policy decisions including bootstrap. The structural audit checked 371,456 nodes, all 2,048 occupied snapshots and their WRAM. The SHA-256 of the actions and parent edges was `a73111a9d9b12fc993785913033d0254c3610de19ebd9581cd4ee13cf0291b60`. Retained paths visited 117 map IDs. Of those, 107 appeared at retained endpoints. Histograms before selection recorded 139 endpoint maps. These population counts combine different histories.
+
+One retained history, node 371456 from bootstrap lane 84, spans 3,678 nodes, 59,376 decisions, 83 maps and 261 map changes. It has five badges (0x1F), 149 distinct changed event bits, stage 20, 120 wins and 269 KOs. There were 110 trainer victories and 97 distinct trainer reward credits. The Hall of Fame count was zero. Its Rainbow Badge arrived at decision 40,237, one decision earlier than in the frozen recording.
+
+| Decision on this branch | Milestone |
+| ---: | --- |
+| 43,707 / 47,970 / 49,919 | Silph Scope, Poké Flute and Route 12 Snorlax event |
+| 54,717 / 54,766 | Koga defeated and Soul Badge acquired |
+| 56,703 / 56,784 / 57,096 | Gold Teeth, HM03 and HM04 |
+| 57,680 | The party count rose to two in Safari East |
+| 58,011 / 58,038 | Strength and Surf learned by Kangaskhan |
+
+At Fuchsia Center, the level-49 Ivysaur had 112,725 XP, 136/136 HP and all four moves replenished. The level-25 Kangaskhan had 89/89 HP, Comet Punch, Rage, Strength and Surf. Learning a field move is distinct from proving that the policy can navigate with it. The unbranched training lanes each ran for 93,280 decisions. Their endpoint maxima were level 11, 30 wins, zero unique trainer credits and zero badges.
+
+The recorded policy has no evaluated play beyond Celadon. The longer archive still lacks Silph Co. and its Giovanni encounter, Sabrina, Blaine, the Viridian Gym, Victory Road, the Elite Four, the Champion and the Hall of Fame. The Rocket Hideout Giovanni fight is separate from those later battles.
 
 ## Running the experiment
 
@@ -164,17 +416,170 @@ The commands describe the curriculum as implemented at the end of the experiment
 
 The `--no-fork` option keeps the lock descriptor available to the process. The trainer synchronizes and yields it every ten generations. Bootstrap yields every 128 decisions, evaluation every 320, and distillation every 500 epochs. A waiting sibling can take the device between segments. Lock handoffs do not reset the live machines.
 
+### Continuing the experiment
+
+The commands below continue the initial run. Start with a copy of the 1,404-generation `scout` directory named `league` next to it. The `lineage-*.pt` files already there are immutable. Further training will update the new copy of the frontier checkpoint and append to its log. Use the locked `run_kanto_training` function shown above.
+
+```sh
+continue_kanto_training() {
+    local count="$1" focus="$2"
+    shift 2
+    run_kanto_training --name league --generations "$count" --focus "$focus" "$@"
+}
+continue_kanto_training 12 care --restore-hp --return-map 64
+continue_kanto_training 24 care --restore-hp --return-map 58 --transfer-map 64
+continue_kanto_training 18 care --interaction --restore-hp --return-map 64
+continue_kanto_training 66 venture --region 3=19 35=44 36=71 88=110
+continue_kanto_training 36 venture --group --variety --region 3=19 35=44 36=71 88=110
+continue_kanto_training 30 care --interaction --stable --restore-hp --return-map 64 --region 3=35 64=62
+continue_kanto_training 66 reserve --max-age 24 --return-map 35 --region 3=19 35=44 36=71 88=110
+continue_kanto_training 24 survey --interaction --stable --restore-hp --return-map 64 --region 3=28 64=54
+continue_kanto_training 36 reserve --max-age 16 --return-map 35 --region 3=19 35=44 36=71 88=110
+continue_kanto_training 120 reserve --graph --return-map 35 --resupply 64 --region 3=19 35=44 36=71 88=110
+continue_kanto_training 60 reserve --graph --return-map 35 --resupply 64 --pp-threshold 0.4 --region 3=12 35=28 36=105 88=160
+continue_kanto_training 144 reserve --graph --stable --spread --return-map 36 --resupply 64 --pp-threshold 0.4 --region 3=12 35=28 36=105 88=160
+cp target/kanto/league/frontier.pt target/kanto/cottage3-start.pt
+continue_kanto_training 48 venture --variety --region 36=40 88=130
+continue_kanto_training 48 pressure --region 36=40 88=130
+continue_kanto_training 36 survey --revisit target/kanto/cottage3-start.pt --region 36=30 88=180 --spread
+continue_kanto_training 72 reserve --graph --stable --spread --variety --return-map 36 --resupply 64 --pp-threshold 0.75 --region 3=12 35=28 36=105 88=160
+continue_kanto_training 60 survey --region 36=65 88=180
+continue_kanto_training 84 reserve --region 3=22 62=47 16=87 71=115 119=140 74=165 17=190 5=220 89=242 --resupply 64 --pp-threshold 0.25 --max-age 24
+continue_kanto_training 24 reserve --region 3=22 62=47 16=87 71=115 119=140 74=165 17=190 5=220 89=242 --resupply 64 --pp-threshold 0.25 --max-age 24 --settled --reverse-walks
+continue_kanto_training 36 reserve --region 62=11 16=80 71=115 119=150 74=190 17=220 5=270 89=300 --group --settled
+continue_kanto_training 36 reserve --region 3=9 62=11 16=80 71=115 119=150 74=190 17=220 5=270 89=300 --spread --settled
+cp target/kanto/league/frontier.pt target/kanto/route6-start.pt
+continue_kanto_training 48 reserve --region 3=9 62=11 16=80 71=115 119=150 74=190 17=220 5=270 89=300 --spread --settled
+continue_kanto_training 30 survey --region 17=40 5=120 89=170 --revisit target/kanto/route6-start.pt --settled
+cp target/kanto/league/frontier.pt target/kanto/route6b-start.pt
+continue_kanto_training 36 survey --region 17=45 5=150 89=190 --spread --settled
+continue_kanto_training 54 reserve --region 17=45 5=150 89=190 --axial --settled --variety --revisit target/kanto/route6b-start.pt
+continue_kanto_training 48 pressure --region 17=45 5=150 89=190 --settled
+continue_kanto_training 12 survey --region 17=45 5=150 89=190 --axial --settled
+continue_kanto_training 12 care --region 5=30 89=75 --return-map 64 --restore-hp --transfer-map 89 --interaction --settled
+continue_kanto_training 24 survey --region 5=20 94=60 95=105 96=150 101=210 --settled --max-age 8
+continue_kanto_training 36 venture --region 95=25 96=100 101=210 --settled --variety --axial
+continue_kanto_training 36 pressure --region 96=100 101=220 --vitality 20 --settled
+continue_kanto_training 36 pressure --region 96=100 101=220 --vitality 35 --settled
+continue_kanto_training 12 survey --region 101=100 --settled
+continue_kanto_training 60 survey --region 101=50 --menus --settled
+continue_kanto_training 12 survey --region 101=50 --menus --hm --settled
+continue_kanto_training 36 survey --region 96=25 95=52 94=81 5=110 89=155 --graph --stable --reverse-walks --return-map 89 --settled
+continue_kanto_training 24 survey --region 5=50 92=205 --vitality 45 --settled --max-age 10
+continue_kanto_training 48 survey --region 5=50 92=205 --settled --cut --menus
+continue_kanto_training 36 survey --region 5=50 92=205 --settled --cut --menus
+continue_kanto_training 12 maze --region 5=50 92=205 --settled --cut
+continue_kanto_training 12 survey --region 92=110 --locks --settled
+continue_kanto_training 12 venture --region 92=110 --locks --settled --vitality 14 --max-age 8
+continue_kanto_training 60 venture --region 92=110 --locks --settled --max-age 12
+continue_kanto_training 48 venture --region 92=110 --locks --settled --finish --max-age 12
+```
+
+The continuation also evolved during training. It first applied the Cut bonus to both tile IDs in the outdoor tileset. The implementation now checks the tileset. The first 84-generation exploration after the emulator upgrade is split above to save the intermediate Route 6 bank. Earlier versions also lacked the newer return heuristics. The commands give the objectives and segment lengths. They do not guarantee a particular winning node.
+
+For the fourth badge, copy the `league` directory at generation 3228 to `tunnel`. The lock and bootstrap remain the same.
+
+```sh
+advance_kanto_frontier() {
+    local count="$1" focus="$2"
+    shift 2
+    run_kanto_training --name tunnel --generations "$count" --focus "$focus" "$@"
+}
+advance_kanto_frontier 24 survey --region 92=0 5=25 17=60 74=100 119=140 71=180 16=220 3=265 20=300 --settled --graph --stable --reverse-walks --return-map 3
+advance_kanto_frontier 48 survey --region 5=25 17=120 74=160 119=210 71=250 16=290 3=340 20=445 21=550 --settled --cut
+advance_kanto_frontier 48 venture --region 20=80 21=175 81=205 82=245 --axial --settled --finish
+advance_kanto_frontier 36 maze --region 20=80 21=175 81=220 82=240 --settled --finish
+advance_kanto_frontier 60 venture --region 20=80 21=175 81=220 82=240 --settled --finish --max-age 15
+advance_kanto_frontier 12 care --region 20=80 21=140 81=210 --return-map 89 --transfer-map 81 --restore-hp --interaction --settled
+advance_kanto_frontier 72 venture --region 21=35 82=110 232=170 4=265 --settled --finish --max-age 6
+advance_kanto_frontier 36 reserve --region 21=220 82=180 232=40 4=320 --settled --finish --max-age 9
+cp target/kanto/tunnel/frontier.pt target/kanto/rock3-start.pt
+advance_kanto_frontier 12 survey --region 21=215 82=50 232=150 4=310 --settled --finish --max-age 7
+advance_kanto_frontier 36 maze --region 21=220 82=85 232=85 4=320 --settled --max-age 6 --revisit target/kanto/rock3-start.pt
+advance_kanto_frontier 48 venture --region 21=240 82=85 232=95 4=345 --settled --max-age 14 --finish
+advance_kanto_frontier 60 reserve --region 232=70 82=120 21=240 4=350 141=450 --settled --unexplored 5 --finish --max-age 12
+advance_kanto_frontier 24 survey --region 21=75 4=180 141=275 --settled --finish --max-age 14 --axial
+advance_kanto_frontier 36 venture --region 21=75 4=180 141=275 --settled --finish --max-age 9 --axial
+advance_kanto_frontier 24 survey --region 21=75 4=180 141=275 --settled --finish --axial --unexplored 2.5
+advance_kanto_frontier 12 care --region 4=55 141=155 --interaction --restore-hp --return-map 89 --transfer-map 141 --settled
+advance_kanto_frontier 24 reserve --region 141=20 4=70 19=160 80=265 121=365 77=465 18=565 6=680 133=785 --settled --max-age 5 --finish --spread
+advance_kanto_frontier 36 venture --region 4=30 19=100 80=230 121=350 77=460 18=570 6=680 133=785 --settled --max-age 8 --finish --axial --unexplored 3
+advance_kanto_frontier 24 venture --region 4=30 19=100 80=310 121=435 77=550 18=680 6=840 133=960 --settled --finish --axial --max-age 30
+advance_kanto_frontier 48 survey --region 6=95 134=320 --settled --cut --unexplored 1.5 --max-age 16
+cp target/kanto/tunnel/frontier.pt target/kanto/celadon2-start.pt
+advance_kanto_frontier 36 maze --region 6=95 134=320 --settled --cut --unexplored 5
+advance_kanto_frontier 36 survey --region 6=95 134=320 --settled --trees --unexplored 4 --revisit target/kanto/celadon2-start.pt
+advance_kanto_frontier 84 venture --region 134=160 --finish --settled --max-age 18
+advance_kanto_frontier 36 survey --region 134=160 --finish --trees --settled --unexplored 3
+advance_kanto_frontier 72 venture --region 134=160 --finish --settled --max-age 12 --unexplored 1.5
+advance_kanto_frontier 60 venture --region 134=175 --finish --settled --max-age 7
+uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/tunnel --output target/kanto_tunnel.json
+```
+
+For the additional exploration after Erika, copy the `tunnel` directory at generation 4272 to `rocket`. Keep the seed file in the parent directory. The commands record the generation counts actually completed, including interrupted segments. Interaction scores evolved during training. See the experiment log for which adjustments occurred between runs.
+
+```sh
+continue_kanto_search() {
+    local count="$1" focus="$2"
+    shift 2
+    run_kanto_training --name rocket --generations "$count" --focus "$focus" "$@"
+}
+continue_kanto_search 24 survey --region 134=25 6=165 133=295 --settled --trees --graph --stable --return-map 133 --reverse-walks
+continue_kanto_search 24 survey --region 134=25 6=165 133=295 --settled --graph --stable --return-map 133 --reverse-walks
+continue_kanto_search 12 care --region 6=55 133=155 --interaction --restore-hp --return-map 89 --transfer-map 133 --settled
+continue_kanto_search 72 venture --region 133=25 6=110 135=230 199=360 200=485 201=610 202=750 --settled --finish --max-age 7
+continue_kanto_search 48 venture --region 200=40 201=120 202=230 203=340 --settled --finish --hideout --max-age 10
+continue_kanto_search 36 survey --region 202=25 201=100 200=210 199=90 203=345 --settled --hideout --graph --stable --return-map 200 --reverse-walks --max-age 8
+continue_kanto_search 24 venture --region 203=105 202=295 --settled --finish --hideout --max-age 8
+continue_kanto_search 60 venture --region 203=105 202=295 --settled --finish --lift --max-age 8
+continue_kanto_search 36 venture --region 202=25 203=120 199=230 135=345 6=470 133=610 --lift --settled --finish --max-age 8
+continue_kanto_search 12 care --region 6=55 133=155 --interaction --restore-hp --return-map 89 --transfer-map 133 --settled
+continue_kanto_search 24 survey --region 133=15 6=110 18=210 77=320 121=430 80=540 19=650 4=760 142=870 143=980 144=1090 --graph --stable --reverse-walks --return-map 4 --settled --max-age 9
+continue_kanto_search 72 reserve --region 143=50 144=185 145=320 146=455 147=590 148=725 149=860 --settled --finish --max-age 9
+# During this run, copy the generation 4776 checkpoint before the next save.
+# cp target/kanto/rocket/frontier.pt target/kanto/tower-with-ghost.pt
+continue_kanto_search 84 reserve --region 145=50 146=180 147=365 148=520 149=690 --tower --trainer-credit --settled --max-age 8
+continue_kanto_search 84 reserve --region 146=30 147=145 148=290 149=450 --tower --trainer-credit --settled --max-age 20 --revisit target/kanto/tower-with-ghost.pt --revisit-before 4764
+continue_kanto_search 12 care --region 149=15 4=60 141=155 --interaction --restore-hp --return-map 89 --transfer-map 141 --settled --max-age 8
+continue_kanto_search 12 reserve --region 141=10 4=90 23=220 87=255 24=415 --settled --trainer-credit --flute --max-age 8
+continue_kanto_search 60 reserve --region 87=55 23=190 24=365 25=540 --settled --trainer-credit --flute --axial --max-age 8
+continue_kanto_search 24 reserve --region 23=190 24=365 25=540 --settled --trainer-credit --flute --unexplored 4 --max-age 10
+continue_kanto_search 36 reserve --region 23=190 24=365 25=540 --settled --finish --flute --menus --max-age 8
+continue_kanto_search 24 venture --region 23=190 24=395 25=600 26=810 184=950 7=1100 --settled --finish --flute --axial --max-age 12
+continue_kanto_search 72 venture --region 23=190 24=395 25=600 26=810 184=950 7=1100 --settled --finish --flute --axial --max-age 12
+continue_kanto_search 36 survey --region 24=50 25=190 26=330 184=465 7=610 154=740 --settled --unexplored 4 --max-age 6
+continue_kanto_search 36 reserve --region 25=85 26=250 184=410 7=575 154=730 --settled --trainer-credit --max-age 8 --unexplored 2
+continue_kanto_search 36 survey --region 25=80 26=245 184=405 7=570 154=720 --settled --unexplored 4 --max-age 12
+continue_kanto_search 12 care --region 7=60 154=180 --interaction --restore-hp --return-map 89 --transfer-map 154 --settled --max-age 7
+continue_kanto_search 96 reserve --region 154=20 7=125 157=285 --settled --trainer-credit --max-age 8 --vitality 30
+continue_kanto_search 72 venture --region 157=180 --settled --trainer-credit --max-age 8 --vitality 30
+continue_kanto_search 36 survey --region 157=25 7=140 156=270 220=390 217=510 218=640 219=790 222=920 --unexplored 3 --settled --max-age 8
+continue_kanto_search 36 survey --region 7=120 156=270 220=390 217=510 218=640 219=790 222=920 --unexplored 3 --settled --max-age 10
+continue_kanto_search 84 survey --region 7=120 156=270 220=390 217=510 218=640 219=790 222=920 --unexplored 4 --refresh 4 --settled --max-age 12
+continue_kanto_search 24 survey --region 218=120 219=121 222=240 --unexplored 5 --refresh 4 --settled --max-age 32
+continue_kanto_search 48 survey --region 222=20 219=35 156=150 7=260 155=385 --settled --max-age 8 --graph --stable --return-map 155 --reverse-walks
+continue_kanto_search 48 survey --region 155=20 7=110 156=240 220=365 217=490 --settled --max-age 9 --graph --stable --return-map 156 --reverse-walks --catch-species 2
+continue_kanto_search 24 survey --new-hm --menus --settled --max-age 8
+continue_kanto_search 48 survey --region 217=20 220=140 156=255 7=380 154=505 --settled --max-age 8 --graph --stable --return-map 154 --reverse-walks
+continue_kanto_search 12 survey --region 7=150 154=325 --settled --max-age 6 --graph --stable --return-map 154 --unexplored 2 --refresh 4
+continue_kanto_search 24 care --region 7=60 154=180 --interaction --restore-hp --return-map 89 --transfer-map 154 --settled --max-age 7
+uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/rocket --output target/kanto_frontier.json
+```
+
 ## Audit and playback
 
-The audit reads every saved parent edge. It checks the root hashes, initial observations, step continuity, monotonic stages, agreement of recorded actions with the next observation, complete feature equality at branch joins and agreement of occupied GPU slots with their saved endpoints. The edge digest covers the seed actions, IDs, parent IDs and actions. This is an internal consistency check across the archive. Only the chosen path has an independent end-to-end playthrough. The continuous training lanes use an evolving stochastic policy and are separate from the frozen evaluation.
+The following commands use the four-badge node from this experiment. The audit reads every saved parent edge. It checks the root hashes, initial observations, step continuity, monotonic stages, agreement of recorded actions with the next observation, complete feature equality at branch joins and agreement of occupied GPU slots with their saved endpoints. The edge digest covers the seed actions, IDs, parent IDs and actions. This is an internal consistency check across the archive. The selected paths have independent end-to-end playthroughs. Other archive branches receive structural checks only. The continuous training lanes use an evolving stochastic policy and are separate from the frozen evaluation.
+
+To avoid assembling a fictional trajectory from different population peaks, the audit also traces one retained branch. Among occupied slots it prioritizes Hall of Fame teams, badges, stage, event count, lead level, total wins and party HP in that order, breaking ties by newest node. This is the `representative` field. Its map coverage includes the intermediate observations of its own ancestors only. Its inventory and HP are from that slot's WRAM. The independent `peaks` field may refer to several nodes. The representative’s `timeline` records the first observation of each milestone, changes of party size, and the most recent trainer victory with its individual knockouts before each new badge. The separate party list includes both the roster ID and the per-member record, moves, PP, level and health. The audit checks the party level sum and actual HM move flags in every occupied slot.
 
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
-uv run --no-sync python tools/audit_blood_kanto.py
-flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/distill_blood_kanto.py 89537
+uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/tunnel --output target/kanto_tunnel.json
+flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/distill_blood_kanto.py 273665 --path target/kanto/tunnel
 flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/eval_blood_kanto.py --record 2 --audit
 uv run --no-sync python tools/render_blood_kanto.py
 uv run --no-sync python tools/render_blood_kanto.py --verify-only
+uv run --no-sync python tools/verify_blood_kanto.py --path target/kanto/tunnel --video
 flock /tmp/t3-gb10-gpu.lock uv run --no-sync pytest -q tests/test_blood_ppo.py tests/test_blood_kanto.py tests/test_blood_kanto_cpu.py
 ```
 
@@ -182,9 +587,17 @@ Evaluation without `--audit` needs only the exported policy, the root, the ROM a
 
 | Local file under `target/` | Contents |
 | --- | --- |
-| `kanto/seed.pt` and `kanto/scout/lineage-*.pt` | Bootstrap machines and observations, then per-generation observations, decisions and parent links |
-| `kanto/scout/frontier.pt` and `kanto/scout/train.jsonl` | Resumable bank, continuous lanes, optimizer and RNG state, plus experiment log |
-| `kanto_frontier.json` | Verified parent tree, map coverage and per-metric maxima over archived endpoints |
+| `kanto/seed.pt` and `kanto/rocket/lineage-*.pt` | Bootstrap machines and observations, then per-generation observations, decisions and parent links |
+| `kanto/league/frontier.pt` and `kanto/league/train.jsonl` | Resumable bank, continuous lanes, optimizer and RNG state, plus experiment log |
+| `kanto_league.json` | Verified three-badge parent tree, map coverage and per-metric maxima over archived endpoints |
+| `kanto/tunnel/frontier.pt` and `kanto/tunnel/train.jsonl` | Four-badge bank and cumulative log used to select node 273665 |
+| `kanto_tunnel.json` | Parent and coverage audit for the four-badge archive |
+| `kanto/rocket/frontier.pt` and `kanto/rocket/train.jsonl` | Resumable bank and cumulative log after Celadon Gym |
+| `kanto_frontier.json` | Latest archive audit, including one retained lineage and independent population peaks |
+| `kanto/thunder/` | Earlier continuous recording, policy and evidence at three badges |
+| `kanto/cascade/` | Earlier continuous recording, policy and evidence at two badges |
+| `kanto_proof.json` | CPU cross-check of the checkpoint, archive ancestry, greedy actions, trace and frame hashes |
+| `kanto_movie_proof.json` | MP4 digest, chapter and PNG counts, and decoded picture checks |
 | `kanto_policy.pt` and `kanto_policy.lineage.pt` | Frozen neural policy and separate post-play audit data |
 | `kanto_eval.json` | Hashes, comparisons, transitions and final statistics |
 | `kanto_eval.trace.json` | Every action and the full 8 KiB WRAM at every decision, including reset |
@@ -192,10 +605,12 @@ Evaluation without `--audit` needs only the exported policy, the root, the ROM a
 | `kanto_rl_run.milestones.json` | Screenshot filenames, timestamps, video frame numbers and SHA-256 digests |
 | `kanto_rl_run.mp4`, `kanto_rl_run.ffprobe.json` and `kanto_milestones/` | H.264 recording, stream metadata and PNG stills |
 
-For each trace row, base64-decode `wram_xor_zlib`, decompress with zlib and XOR the result with the previous image. Start from 8,192 zero bytes. The SHA-256 of the reconstructed image must equal `wram_sha256`. Address C000 is offset zero. The verifier reads map, coordinates, badge mask, quest flags, bag slots, Hall of Fame count and the event-bit union again from those bytes. It also checks the parcel transaction, both gym leaders’ teams, their defeat flags and the fossil transaction. The ROM, save, training snapshots and media are local only.
+For each trace row, base64-decode `wram_xor_zlib`, decompress with zlib and XOR the result with the previous image. Start from 8,192 zero bytes. The SHA-256 of the reconstructed image must equal `wram_sha256`. Address C000 is offset zero. The verifier reads map, coordinates, badge mask, quest flags, bag slots, Hall of Fame count and the event-bit union again from those bytes. It checks each party and battle field against raw WRAM, verifies the parcel transaction, the first four gym leaders’ teams and defeat flags, the fossil and ticket, and obtaining, teaching and using Cut. The lock bits must both be set in the Gym before the Thunder Badge. Each knockout and victory must match the battle RAM.
+
+The additional CPU checker traces the archived parent files back to the original bootstrap, checks the audit sidecar and computes every greedy action once more from the policy and those observations. It does not change the inputs to the live game. With `--video` it checks each PNG against the corresponding native capture, verifies chapter timing and frame counts, and compares the decoded H.264 frames with those PNGs. The movie comparison allows for lossy encoding. The ROM, save, training snapshots and media are local only.
 
 ## Verification on GB10
 
-- Blood check and lint passed, along with 35 CPU/CLI and 9 CUDA tests.
-- All 32 tests across the parcel, Kanto CUDA and Kanto CPU files passed in the CUDA-enabled environment. These include rollouts with PyTorch synchronization debugging enabled and updates, archive integrity, synthetic signal fixtures and native recording parity.
-- The CPU project check passed with 485 tests, 95 skips and two Dreamer configuration warnings. Ruff passed. Pyright had zero errors and six missing-source warnings for optional Gymnasium and PufferLib imports.
+- Blood check and lint passed, along with 35 CPU/CLI and 10 CUDA tests.
+- All 63 tests across the parcel, Kanto CUDA and Kanto CPU files passed in the CUDA-enabled environment. These include rollouts with PyTorch synchronization debugging enabled and updates, archive integrity, synthetic signal fixtures and native recording parity.
+- The CPU project check passed with 510 tests, 101 skips and two Dreamer configuration warnings. Ruff passed. Pyright had zero errors and six missing-source warnings for optional Gymnasium and PufferLib imports.
