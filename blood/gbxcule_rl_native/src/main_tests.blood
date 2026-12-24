@@ -1,0 +1,24 @@
+namespace gbxcule_rl_native
+
+test "PPO defaults and benchmark overrides" {
+    let o = parse(["--isolated","--steps","32","--warmup","2","--lr","0.001"])?
+    assert o.cfg.isolated == 1 && o.cfg.steps == 32 && o.warmup == 2
+    assert o.cfg.lr == 0.001f32 && o.cfg.batch == 16384 && o.cfg.epochs == 4
+    assert o.cfg.grad_clip == 0.5f32 && o.cfg.limit == 2048
+}
+
+test "reject invalid PPO settings and partial fixtures" {
+    assert (try parse(["--num-envs","1023"])) is .Err(_)
+    assert (try parse(["--minibatch","0"])) is .Err(_)
+    assert (try parse(["--clip","1"])) is .Err(_)
+    assert (try parse(["--fixture","batch"])) is .Err(_)
+    assert (try parse(["--epochs"])) is .Err(_)
+}
+
+test "GAE discount is rounded once at the CUDA boundary" {
+    let o = parse(["--gamma","0.999","--gae-lambda","0.98"])?
+    let decay = (o.cfg.gamma * o.cfg.gae_lambda).to_f32()
+    assert decay == 0.97902f32
+    assert decay != o.cfg.gamma.to_f32() * o.cfg.gae_lambda.to_f32()
+    assert (try parse(["--gamma","1.01"])) is .Err(_)
+}

@@ -1,0 +1,180 @@
+namespace gbxcule_rl_native
+
+@repr(C)
+struct Config {
+    n: u32 = 1024, steps: u32 = 16, batch: u32 = 16384, epochs: u32 = 4,
+    seed: u32 = 1234, isolated: u32 = 0, segment: u32 = 0, limit: u32 = 2048,
+    gamma: f64 = 0.999, gae_lambda: f64 = 0.98, lr: f32 = 0.00025f32,
+    clip: f32 = 0.2f32, value_coef: f32 = 0.5f32, entropy_coef: f32 = 0.01f32,
+    grad_clip: f32 = 0.5f32, reward_scale: f32 = 1.0f32,
+}
+
+@repr(C)
+struct Metrics {
+    active_ns: u64 = 0, first_ns: u64 = 0, gpu_bytes: u64 = 0, rss_kib: u64 = 0,
+    trapped: u32 = 0, resets: u32 = 0, updates: u32 = 0,
+    policy: f32 = 0.0f32, value: f32 = 0.0f32, entropy: f32 = 0.0f32,
+    fraction: f32 = 0.0f32, kl: f32 = 0.0f32, explained: f32 = 0.0f32,
+    reward: f32 = 0.0f32, norm: f32 = 0.0f32,
+}
+
+extern service Native {
+    fn create(mut handle: u64, config: Config, state: gbxcule_cuda.Wire, rom: [u8],
+        ram: [u8], cart: [u8], weights: [u8], snapshot: [u8]) -> i32 = "gb_ppo_create";
+    fn iterate(handle: u64, mut result: Metrics) -> i32 = "gb_ppo_iterate";
+    fn verify(handle: u64, input: [u8], output: [u8]) -> i32 = "gb_ppo_verify";
+    fn destroy(handle: u64) = "gb_ppo_destroy";
+}
+
+struct Options {
+    cfg: Config = Config {}, rom: str = "red.gb", state: str = "states/rl_oak_parcel/start.state",
+    weights: str = "", snapshot: str = "", fixture: str = "", dump: str = "",
+    warmup: u32 = 0, iterations: u32 = 1,
+}
+struct Invalid { arg: str }
+@derive(Copy)
+struct Failure { code: i32 }
+linear struct Trainer { handle: u64 }
+
+fn Trainer.close(move trainer: Trainer) needs { Native } {
+    match trainer { Trainer { handle } => Native.destroy(handle) }
+}
+
+fn integer(arg: str) -> u32 fails { Invalid } {
+    std.num.parse_u32(arg) ?? fail Invalid { arg: arg.clone() }
+}
+
+fn discount(arg: str) -> f64 fails { Invalid } {
+    let value = std.num.parse_f64(arg) ?? fail Invalid { arg: arg.clone() }
+    if !value.is_finite() { fail Invalid { arg: arg.clone() } }
+    value
+}
+
+fn real(arg: str) -> f32 fails { Invalid } {
+    let value = std.num.parse_f32(arg) ?? fail Invalid { arg: arg.clone() }
+    if !value.is_finite() { fail Invalid { arg: arg.clone() } }
+    value
+}
+
+fn parse(args: [str]) -> Options fails { Invalid } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let key = args[i].clone()
+        i += 1
+        if key == "--isolated" {
+            o.cfg.isolated = 1
+            continue
+        }
+        if i == args.len() { fail Invalid { arg: key } }
+        let v = args[i].clone()
+        i += 1
+        match key {
+            "--rom" => { o.rom = v },
+            "--state" => { o.state = v },
+            "--weights" => { o.weights = v },
+            "--snapshot" => { o.snapshot = v },
+            "--fixture" => { o.fixture = v },
+            "--dump" => { o.dump = v },
+            "--num-envs" => { o.cfg.n = integer(v)? },
+            "--steps" => { o.cfg.steps = integer(v)? },
+            "--minibatch" => { o.cfg.batch = integer(v)? },
+            "--epochs" => { o.cfg.epochs = integer(v)? },
+            "--seed" => { o.cfg.seed = integer(v)? },
+            "--segment-steps" => { o.cfg.segment = integer(v)? },
+            "--max-steps" => { o.cfg.limit = integer(v)? },
+            "--iterations" => { o.iterations = integer(v)? },
+            "--warmup" => { o.warmup = integer(v)? },
+            "--lr" => { o.cfg.lr = real(v)? },
+            "--gamma" => { o.cfg.gamma = discount(v)? },
+            "--gae-lambda" => { o.cfg.gae_lambda = discount(v)? },
+            "--clip" => { o.cfg.clip = real(v)? },
+            "--value-coef" => { o.cfg.value_coef = real(v)? },
+            "--entropy-coef" => { o.cfg.entropy_coef = real(v)? },
+            "--grad-clip" => { o.cfg.grad_clip = real(v)? },
+            "--reward-scale" => { o.cfg.reward_scale = real(v)? },
+            _ => fail Invalid { arg: key },
+        }
+    }
+    let c: view Config = o.cfg
+    let samples = c.n.to_u64() * c.steps.to_u64()
+    if samples == 0 || c.batch == 0 || samples % c.batch.to_u64() != 0 ||
+         c.epochs == 0 || o.iterations == 0 || c.limit == 0 || c.segment > c.steps ||
+         (o.fixture == "") != (o.dump == "") {
+        fail Invalid { arg: "dimensions or fixture paths" }
+    }
+    if c.lr <= 0.0 || c.gamma <= 0.0 || c.gamma > 1.0 || c.gae_lambda < 0.0 ||
+         c.gae_lambda > 1.0 || c.clip <= 0.0 || c.clip >= 1.0 ||
+         c.grad_clip < 0.0 || c.reward_scale <= 0.0 {
+        fail Invalid { arg: "PPO hyperparameters" }
+    }
+    o
+}
+
+fn check(code: i32) fails { Failure } {
+    if code != 0 { fail Failure { code } }
+}
+
+fn run(o: Options) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { Invalid, Failure, std.sys.IoError, std.Malformed } {
+    let rom = std.sys.Fs.read(o.rom)?
+    let cart = gbxcule_core.Cartridge.new(move rom)?
+    let save = std.sys.Fs.read(o.state)?
+    let initial = gbxcule_core.load_state(save, cart, .Warp)?
+    if cart.spec.code != gbxcule_core.MBC3_RAM_BATTERY || cart.spec.ram_bytes != 32768 ||
+          initial.state.banks.boot {
+        fail Invalid { arg: "expected a post-boot Red cartridge and state" }
+    }
+    let weights = if o.weights == "" { Vec.new<u8>() } else { std.sys.Fs.read(o.weights)? }
+    let handle: u64 = 0
+    let wire = gbxcule_cuda.encode(initial.state)
+    check(Native.create(mut handle, o.cfg, wire, cart.rom, initial.memory.ram,
+        initial.memory.cart_ram, weights, o.snapshot))?
+    let trainer = Trainer { handle }
+    defer Trainer.close(move trainer)
+    if o.fixture != "" {
+        check(Native.verify(trainer.handle, o.fixture, o.dump))?
+        std.sys.Stdio.write_out("{\"verified_batch\":${o.cfg.batch}}\n")?
+        return
+    }
+    let samples = o.cfg.n.to_u64()*o.cfg.steps.to_u64()
+    let warm = o.warmup.to_u64()
+    for j in 0..warm + o.iterations.to_u64() {
+        let m = Metrics {}
+        check(Native.iterate(trainer.handle, mut m))?
+        if m.trapped != 0 || !m.policy.is_finite() || !m.value.is_finite() ||
+            !m.entropy.is_finite() || !m.norm.is_finite() || !m.explained.is_finite() {
+            fail Invalid { arg: "emulator trap or nonfinite training metrics" }
+        }
+        if j < warm { continue }
+        let sps = samples.to_f64() * 1000000000.0 / m.active_ns.to_f64()
+        let fps = if o.cfg.isolated == 1 { 0.0 } else { sps * 24.0 }
+        let row = "{\"engine\":\"native\",\"n\":${o.cfg.n},\"steps\":${o.cfg.steps},\"iteration\":$j"
+        row.push(",\"isolated\":${o.cfg.isolated == 1},\"diverged\":${o.snapshot.len() > 0}")
+        row.push(",\"active_ns\":${m.active_ns},\"first_ns\":${m.first_ns},\"sps\":$sps,\"fps\":$fps")
+        row.push(",\"gpu_bytes\":${m.gpu_bytes},\"rss_kib\":${m.rss_kib},\"trapped\":${m.trapped}")
+        row.push(",\"resets\":${m.resets},\"updates\":${m.updates},\"reward\":${m.reward}")
+        row.push(",\"policy\":${m.policy},\"value\":${m.value},\"entropy\":${m.entropy}")
+        row.push(",\"clip_fraction\":${m.fraction},\"kl\":${m.kl},\"grad_norm\":${m.norm},\"explained\":${m.explained}}\n")
+        std.sys.Stdio.write_out(row)?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Native } {
+        try {
+            let opts = parse(std.os.args())?
+            run(opts)?
+            0
+        } catch {
+            Invalid { arg } => { std.sys.Stdio.eprintln("Invalid $arg")
+                2 },
+            Failure { code } => { std.sys.Stdio.eprintln("Native PPO failed with code $code")
+                1 },
+            std.Malformed { at } => { std.sys.Stdio.eprintln("Malformed ROM or save at $at")
+                1 },
+            _ => { std.sys.Stdio.eprintln("File I/O failed")
+                1 },
+        }
+    }
+}
