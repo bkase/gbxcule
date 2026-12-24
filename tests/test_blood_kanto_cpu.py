@@ -367,3 +367,29 @@ def test_floor_novelty_carries_across_stages_and_separates_floors():
     # until picked up by a later training segment.
     assert priority(samples).tolist() == [0, 2, 6, 6, 6, 0]
     assert floor_novelty(visits)(samples)[2] == 0
+
+
+def test_tree_crossing_is_learned_per_map_from_local_observations():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import ObservedTrees
+
+    seen = ObservedTrees()
+    w = np.zeros((5, 8192), np.uint8)
+    w[:, 0xD4D] = 0x3D  # Persistent prior marker gives no credit.
+    w[:, 0x135E] = 6
+    w[:, 0x1362] = 7
+    w[:, 0x1361] = 4
+    assert not seen(w).any()
+    w[0, 0x109] = 12
+    w[0, 0xFC6] = 0x3D
+    before = w.copy()
+    assert seen(w).tolist() == [14, 0, 0, 0, 0]
+    assert np.array_equal(before, w)
+    w[1:, 0x1362] += 1
+    w[2, 0x1057] = 2
+    w[3, 0x135E] = 7
+    w[4, 0x1361] += 1
+    assert seen(w).tolist() == [14, 24, 0, 0, 0]
+    w[0, 0x1362] = 255
+    assert seen(w)[0] == 0

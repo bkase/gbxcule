@@ -9,13 +9,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import torch
 from distill_blood_kanto import lineage
 from eval_blood_kanto import ACTIONS
-from render_blood_kanto import verify
+from PIL import Image
+from render_blood_kanto import PALETTE, SIZE, verify
 
 from gbxcule.core.state_io import load_pyboy_state
 from gbxcule.rl.blood_kanto_env import ROM_SHA, START_SHA
@@ -144,11 +146,119 @@ def check(path: Path, base: Path):
     )
 
 
+def verify_media(base: Path, proof):
+    """Decode the movie once and compare the indexed frames with their PNGs."""
+    movie = base / "kanto_rl_run.mp4"
+    info = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,width,height,nb_frames,pix_fmt,r_frame_rate,duration",
+                "-show_chapters",
+                "-of",
+                "json",
+                str(movie),
+            ]
+        )
+    )
+    (video,) = info["streams"]
+    assert (video["width"], video["height"]) == SIZE
+    assert video["codec_name"] == "h264" and video["pix_fmt"] == "yuv420p"
+    assert video["r_frame_rate"] == "30/1"
+    assert int(video["nb_frames"]) == proof["frame_count"] + 88
+    index = json.loads(movie.with_suffix(".milestones.json").read_text())
+    frames = np.load(base / "kanto_eval.frames.npy", mmap_mode="r")
+    stride, rest = divmod(len(frames) - 1, proof["steps"])
+    assert stride > 0 and not rest
+    pictures = {}
+    for row in index:
+        picture = base / "kanto_milestones" / row["file"]
+        assert digest(picture) == row["sha256"]
+        tick = row["frame"]
+        step = row["step"]
+        assert 0 <= step <= proof["steps"] and abs(step - row["event_step"]) <= 5
+        assert tick == (step * stride + 29 if step else 0)
+        assert row["seconds"] == round(tick / 30, 3)
+        # The upper 640 x 576 portion must be the actual PPU capture,
+        # with each source pixel replicated in an exact four-by-four block.
+        native = PALETTE[frames[step * stride]]
+        with Image.open(picture) as image:
+            assert image.size == SIZE
+            assert np.array_equal(
+                np.asarray(image)[:576], native.repeat(4, 0).repeat(4, 1)
+            )
+        if tick in pictures:
+            assert digest(pictures[tick]) == row["sha256"]
+        pictures[tick] = picture
+    assert all(
+        round(float(ch["start_time"]) * 30) in pictures for ch in info["chapters"]
+    )
+    ticks = sorted(pictures)
+    selection = "+".join(f"eq(n\\,{tick})" for tick in ticks)
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-i",
+        str(movie),
+        "-map",
+        "0:v:0",
+        "-vf",
+        "select=" + selection,
+        "-fps_mode",
+        "passthrough",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]
+    scores = []
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        assert proc.stdout is not None
+        for tick in ticks:
+            buf = proc.stdout.read(SIZE[0] * SIZE[1] * 3)
+            decoded = np.frombuffer(buf, np.uint8).reshape(SIZE[1], SIZE[0], 3)
+            with Image.open(pictures[tick]) as image:
+                error = np.square(np.asarray(image, dtype=float) - decoded).mean()
+            scores.append(10 * np.log10(255**2 / max(error, 1e-12)))
+        assert not proc.stdout.read(1) and proc.wait() == 0
+    # H.264 chroma subsampling is lossy. Report the measured match and
+    # reject gross mismatches such as a blank or unrelated capture.
+    assert min(scores) > 25, pictures[ticks[int(np.argmin(scores))]]
+    return dict(
+        sha256=digest(movie),
+        stream=video,
+        chapters=len(info["chapters"]),
+        pngs=len(index),
+        verified_video_frames=len(pictures),
+        min_psnr_db=float(min(scores)),
+        mean_psnr_db=float(np.mean(scores)),
+        worst_png=pictures[ticks[int(np.argmin(scores))]].name,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--path", type=Path, default=Path("target/kanto/league"))
     parser.add_argument("--base", type=Path, default=Path("target"))
+    parser.add_argument(
+        "--video", action="store_true", help="Check H.264 and indexed PNGs"
+    )
     args = parser.parse_args()
     proof = check(args.path, args.base)
     (args.base / "kanto_proof.json").write_text(json.dumps(proof, indent=2) + "\n")
     print(json.dumps(proof))
+    if args.video:
+        media = verify_media(args.base, proof)
+        (args.base / "kanto_movie_proof.json").write_text(
+            json.dumps(media, indent=2) + "\n"
+        )
+        print(json.dumps(media))

@@ -151,6 +151,31 @@ def cut_progress(w):
     return valid * np.where(cut, 65, 32 * front)
 
 
+class ObservedTrees:
+    """Rank encounters with trees and passages discovered in this run.
+
+    wCutTile can persist after a different tree. Remember only obstacles
+    actually seen ahead of a player. Occupying a formerly blocked cell
+    provides stronger evidence than the presence of a stale item-use flag.
+    """
+
+    def __init__(self):
+        self.seen = np.zeros((256, 256, 256), dtype=bool)
+
+    def __call__(self, w):
+        m, x, y = w[:, [0x135E, 0x1362, 0x1361]].astype(int).T
+        facing = (w[:, 0x109] >> 2) & 3
+        dx = np.array([0, 0, -1, 1])[facing]
+        dy = np.array([1, -1, 0, 0])[facing]
+        tileset = w[:, 0x1367]
+        active = np.isin(tileset, [0, 7]) & (w[:, 0x1057] == 0)
+        front = active & (w[:, 0xFC6] == np.where(tileset == 0, 0x3D, 0x50))
+        tx, ty = x + dx, y + dy
+        valid = front & (tx >= 0) & (ty >= 0) & (tx < 256) & (ty < 256)
+        self.seen[m[valid], tx[valid], ty[valid]] = True
+        return 14 * valid + 24 * (active & self.seen[m, x, y])
+
+
 class MenuExploration:
     """Frequency bonus for uncommon menu contexts, independent of position."""
 
@@ -1023,6 +1048,8 @@ def train(args):
         context = hm_progress
     elif args.cut:
         context = cut_progress
+    elif args.trees:
+        context = ObservedTrees()
     elif args.locks:
         context = lock_progress
     context_score = None
@@ -1303,6 +1330,11 @@ if __name__ == "__main__":
     )
     field_context.add_argument(
         "--cut", action="store_true", help="Explore interactions with cuttable tiles"
+    )
+    field_context.add_argument(
+        "--trees",
+        action="store_true",
+        help="Rank visits to previously observed tree cells",
     )
     field_context.add_argument(
         "--hm",
