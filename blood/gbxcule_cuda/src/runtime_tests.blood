@@ -296,17 +296,17 @@ test "CUDA MBC3 live writes do not modify a latched RTC snapshot" {
     }
 }
 
-test "CUDA MBC5 bank zero, bank 511 and SRAM bank 7 match the CPU" {
+test "CUDA MBC5 bank zero, bank 511 and SRAM bank 15 match the CPU" {
     provide { CudaRuntime, std.tasks.PoolTasks } {
         let data = Vec.filled(8388608,0u8)
         data[0x147] = gbxcule_core.MBC5_RAM_BATTERY
         data[0x148] = 8
-        data[0x149] = 5
+        data[0x149] = 4
         data[0] = 0xab
         data[511*16384] = 0xcd
-        // Run from fixed bank. Write ROM[0] and ROM[511] to SRAM[7].
+        // Run from fixed bank. Write ROM[0] and ROM[511] to SRAM[15].
         let program = [
-            0x3eu8,10,0xea,0,0, 0x3e,7,0xea,0,0x40,
+            0x3eu8,10,0xea,0,0, 0x3e,15,0xea,0,0x40,
             0xaf,0xea,0,0x20,0xfa,0,0x40,0xea,0,0xa0,
             0x3e,1,0xea,0,0x30,0x3e,255,0xea,0,0x20,
             0xfa,0,0x40,0xea,1,0xa0,0x76,
@@ -323,7 +323,7 @@ test "CUDA MBC5 bank zero, bank 511 and SRAM bank 7 match the CPU" {
         gpu.step_batch(plan, 0, 1)?
         v.step(plan)
         compare(gpu, v)?
-        assert v.envs[0].memory.cart_ram[7*8192] == 0xab
-        assert v.envs[0].memory.cart_ram[7*8192+1] == 0xcd
+        assert v.envs[0].memory.cart_ram[15*8192] == 0xab
+        assert v.envs[0].memory.cart_ram[15*8192+1] == 0xcd
     }
 }

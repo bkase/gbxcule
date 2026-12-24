@@ -454,7 +454,7 @@ def _load_pyboy_state_from_file(
     # The expanded MBC5 PyBoy state has a one-byte ROM bank field. The
     # project v9 writer saves both bank registers. Preserve the legacy Warp
     # layout on older cartridges to match Blood's Warp timing profile.
-    if expected_cart_ram_size == 65536 and version >= 15:
+    if expected_cart_ram_size in (65536, 131072) and version >= 15:
         rombank = _read_u8(f)
     else:
         rombank = _read_u16(f)

@@ -220,3 +220,19 @@ test "MBC5 permits ROM bank zero, split nine-bit ROM and four-bit RAM" {
     let restored = load_state(save_v9(e),cart,.Warp)?
     assert restored.state.banks.rom1_off == 511*16384 && restored.state.banks.ram_off == 15*8192
 }
+
+test "MBC5 DMG startup unmaps the boot overlay before the first cartridge jump" {
+    let rom = Vec.filled(32768,0u8)
+    rom[0x147] = MBC5_RAM_BATTERY
+    rom[0x149] = 4
+    rom.copy_from_slice(0x100,[0xc3u8,0xd9,0],0,3)
+    // Store boot A at $C000, then halt in the cartridge's low page.
+    rom.copy_from_slice(0xd9,[0xeau8,0,0xc0,0x76],0,4)
+    let cart = Cartridge.new(move rom)?
+    for timing in [Timing.Warp,Timing.Sm83,Timing.PyBoy] {
+        let e = Env.new(cart,true)
+        emulate(mut e,cart,0,1,1,timing)
+        assert e.state.cpu.sp == 0xfffe && e.memory.ram[WRAM] == 1
+        assert e.memory.cart_ram.len() == 131072
+    }
+}

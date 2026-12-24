@@ -1,4 +1,4 @@
-"""Link an OBS_V1 + MT4 + top-1 MoE program into a user-supplied US Red.
+"""Link an OBS_V1 or OBS_V2c MT4 / top-1 MoE into a user-supplied US Red.
 
 The SM83 runs one non-preemptible row group at a time during DelayFrame. A
 deadline check spills just a far PC into battery RAM. There are no live registers
@@ -21,6 +21,7 @@ from gbxcule.rl.haunted_spec import (
     ACTION_MASKS,
     EMBED_GROUPS,
     GELU_LUT,
+    HUD_V2C,
     MT4_DECAY_RAWS,
     HauntedConfig,
     Tensors,
@@ -32,6 +33,7 @@ RED_SHA256 = "5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b"
 BANK = 0x4000
 DRIVER = 0x40
 SRAM_BANK = 4
+SRAM_SIZE = 128 * 1024
 # Telemetry layout (all words little endian). Q values in STATE are signed.
 MAGIC = 0xA000
 STATUS, ACTION, EXPERT, EXPERT2 = 0xA002, 0xA003, 0xA004, 0xA005
@@ -203,11 +205,21 @@ class _Link:
         a.emit(0xB0, 0xE0, 0xF8, 0xA7)  # replay OR B, pass through, clear carry
         a.jump("enter", 0x18)
         a.label("idle")
+        # No VBlank can wake DelayFrame while LCDC.7 is clear. Return as
+        # though the wait completed, without starting a STAT polling loop.
+        a.emit(0xF0, 0x40, 0x07)
+        a.jump("lcd_on", 0x38)
+        a.emit(0xAF, 0xE0, 0xD6, 0xD9)
+        a.label("lcd_on")
         a.emit(0x3E, 1, 0xE0, 0xD6, 0x37)
         a.label("enter")
         a.emit(_set(0x2000, DRIVER), _jp(ENTRY))
         a.label("restore")
-        a.emit(0xF0, 0xB8, _st(0x2000), 0xD2, _word(0x195))
+        # MBC3 aliases bank 0 to 1. MBC5 really maps bank 0. Preserve
+        # the mode in carry and leave Red's HRAM mirror untouched.
+        a.emit(0xF0, 0xB8, 0x3C, 0x3D, 0x20, 1, 0x3C)
+        a.label("restore_bank")
+        a.emit(_st(0x2000), 0xD2, _word(0x195))
         # Test hVBlankOccurred before HALT in case an interrupt is pending.
         a.emit(0xFB, _jp(0x20B4))  # LDH A,[hVBlankOccurred] just after HALT
         a.label("switch")  # BC bank, HL code address, D optional parameter
@@ -594,9 +606,28 @@ class _Link:
         for bit, addr in ((8, BG), (64, WIN)):
             a.emit(0xF0, 0x40, 0xE6, bit, 0x3E, 0x98, 0x28, 2, 0x3E, 0x9C, _st(addr))
         a.emit(0x11, _word(OBS))
-        for row in (*range(1, 18, 2), 13, 15):
+        for row in (*range(1, 18, 2), *(() if self.cfg.compact else (13, 15))):
             a.emit(0x3E, row)
             a.jump("row", 0xCD)
+
+        if self.cfg.compact:
+            # Share address setup across all samples on one scanline.
+            # Increasing columns never cross from window back into BG.
+            previous_row = -1
+            for (row, col), i in sorted((rc, i) for i, rc in enumerate(HUD_V2C)):
+                if previous_row != row:
+                    a.emit(0x3E, row)
+                    a.jump("address", 0xCD)
+                    previous_row = row
+                a.emit(0x3E, col, 0xB8)
+                a.jump(f"hud_window{i}", 0x30)
+                a.emit(0x81, 0xA9, 0xE6, 31, 0xA9, 0x6F)
+                a.jump(f"hud_read{i}", 0x18)
+                a.label(f"hud_window{i}")
+                a.emit(_ld(ROW + 1), 0x67, _ld(ROW + 2), 0xC6, col, 0x6F)
+                a.label(f"hud_read{i}")
+                a.emit(0xF0, 0x41, 0xE6, 2, 0x20, 0xFA, 0x7E, _st(OBS + 90 + i))
+            a.emit(0x11, _word(OBS + 110))
 
         # Zero padding, then collect in OAM order. Sample only at the *start*
         # of HBlank (not an arbitrary free dot before mode 2). INC L avoids
@@ -638,7 +669,7 @@ class _Link:
         a.label("retry")
         a.emit(_jp(LEAVE))
 
-        a.label("row")
+        a.label("address" if self.cfg.compact else "row")
         # H:C = scrolled row including SCX. For a window row also calculate
         # H and (row_offset-WX) mod 256. The first window column cannot wrap.
         a.emit(_st(ROW), 0x21, _word(SY), 0x86, 0xE6, 31)
@@ -659,6 +690,10 @@ class _Link:
         )
         a.label("bg")
         a.emit(0xE1)
+        if self.cfg.compact:
+            a.emit(0xC9)
+            a.label("row")
+            a.jump("address", 0xCD)
         # Fast path for a row entirely from a single map. The tilemap
         # remains accessible for all 80 mode-2 dots after HBlank. A pair of
         # reads finishes within 19 M-cycles of the successful STAT read.
@@ -848,7 +883,7 @@ class _Link:
         out = bytearray(512 * BANK)
         out[: len(red)] = red
         out[0x101:0x104] = _jp(self.symbols["boot"])
-        out[0x147:0x14A] = bytes([0x1B, 8, 5])
+        out[0x147:0x14A] = bytes([0x1B, 8, 4])
         out[0x192:0x195] = _jp(JOY_ENTRY)
         out[0x20AF:0x20B3] = b"\xf3" + _jp(self.symbols["idle"])
         out[FIXED : FIXED + len(self.fixed_code)] = self.fixed_code
@@ -897,7 +932,7 @@ def compile_rom(
     sampling_scale: float | None = None,
     seed: int = 1989,
 ) -> Build:
-    """Compile for a physical MBC5, 8 MiB ROM and 64 KiB battery SRAM."""
+    """Compile for a physical MBC5, 8 MiB ROM and 128 KiB battery SRAM."""
     if hashlib.sha256(red).hexdigest() != RED_SHA256:
         raise ValueError("wrong source ROM, expected the clean US Red SHA-256")
     if cadence not in (16, 24):
@@ -974,8 +1009,8 @@ def bps_patch(red: bytes, build: Build) -> bytes:
 
 
 def expand_pyboy_state(state: bytes) -> bytes:
-    """Add four empty SRAM banks just before the DMG PyBoy state tail."""
+    """Add twelve empty SRAM banks just before the DMG PyBoy state tail."""
     if len(state) < 100000 or not 9 <= state[0] <= 15 or state[4]:
         raise ValueError("expected an original DMG PyBoy save state")
     tail = 38 if state[0] == 15 else 2
-    return state[:-tail] + bytes(32768) + state[-tail:]
+    return state[:-tail] + bytes(SRAM_SIZE - 32768) + state[-tail:]

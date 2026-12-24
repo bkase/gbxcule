@@ -1,10 +1,10 @@
 namespace gbxcule_cli
 
-const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--block-size 64|128|256] [--reset] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--cart-region LO:HI] [--wram-region LO:HI] [--inputs FILE] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --backend cpu|cuda --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
+const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--block-size 64|128|256] [--reset] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--cart-region LO:HI] [--sram-fill 00|ff|random] [--wram-region LO:HI] [--inputs FILE] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --backend cpu|cuda --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
 
 struct Options {
     cuda: bool = false, reset: bool = false, block: u64 = 64,
-    rom: str = "", state: str = "", out: str = "bench/roms/out",
+    fill: str = "", rom: str = "", state: str = "", out: str = "bench/roms/out",
     counts: str = "1,8,64,256,1024", count: u64 = 1, steps: u64 = 100,
     warmup: u64 = 10, seed: u64 = 1234, generator: gbxcule_core.Generator = .Noop,
     lo: u64 = 49152, hi: u64 = 57344, json: bool = false,
@@ -57,6 +57,7 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
         i += 1
         match k {
             "--rom" => { o.rom = v },
+            "--sram-fill" => { o.fill = v },
             "--state" => { o.state = v },
             "--inputs" => { o.inputs = v },
             "--out" => { o.out = v },
@@ -121,6 +122,10 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
             _ => fail Invalid { arg: k },
         }
     }
+    if o.fill != "" && (o.state != "" || args[0] != "verify-trace" ||
+            (o.fill != "00" && o.fill != "ff" && o.fill != "random")) {
+        fail Invalid { arg: "--sram-fill requires a blank trace and 00, ff or random" }
+    }
     if (o.inputs != "" || o.cart_hi > 0 || o.wram_hi > 0) && args[0] != "verify-trace" { fail Invalid { arg: "trace options" } }
     if o.cuda {
         if explicit_timing && o.schedule.timing != .Warp {
@@ -153,6 +158,15 @@ fn init(o: Options, n: u64) -> gbxcule_core.VecCpuEnv
     let cart = gbxcule_core.Cartridge.new(move rom)?
     if o.cart_hi > cart.spec.ram_bytes { fail Invalid { arg: "cart-region exceeds RAM size" } }
     let v = gbxcule_core.VecCpuEnv.new(move cart, n)
+    if o.fill == "ff" || o.fill == "random" {
+        for env in 0..n {
+            let seed: u64 = 1989
+            for i in 0..v.cart.spec.ram_bytes {
+                seed = (seed * 1664525 + 1013904223) & 0xffffffff
+                v.envs[env].memory.cart_ram[i] = if o.fill == "ff" { 255u8 } else { (seed >> 24).to_u8() }
+            }
+        }
+    }
     if o.state != "" {
         let data = std.sys.Fs.read(o.state)?
         let initial = gbxcule_core.load_state(data, v.cart, o.schedule.timing)?

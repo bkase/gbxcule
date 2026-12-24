@@ -44,7 +44,7 @@ fn layout(d: [u8], spec: Spec, v: u64, lcd: u64, warp: bool) -> Layout fails { s
     if tail == start + base + 4 + 8192 + extra && ram_bytes == 0 { ram_bytes = 8192 }
     // A stock Red PyBoy state has four SRAM banks. Expanding the
     // cartridge must neither shift the mapper bytes nor consume the tail.
-    if spec.kind == .Mbc5 && ram_bytes == 65536 && tail == start + base + 4 + 32768 {
+    if spec.kind == .Mbc5 && (ram_bytes is 65536 | 131072) && tail == start + base + 4 + 32768 {
         ram_bytes = 32768
     }
     if tail != start + base + 4 + ram_bytes + extra {

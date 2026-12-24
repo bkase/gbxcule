@@ -34,6 +34,8 @@ This merges two projects:
 
 ## Compile and run
 
+For a blank cartridge, use the [cold-boot checkpoint and build instructions](HAUNTED_COLDBOOT.md). It plays from power-on through Oak’s Parcel. The earlier H2 Parcel checkpoint starts in the lab and can get stuck in Options on a blank game.
+
 Use a clean local US Red dump with SHA-256 `5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b`. From the repository root, build the [Blood CLI](README.md#build-and-run) for the emulator tests. The compiler itself only needs the Python environment.
 
 ```sh
@@ -43,7 +45,7 @@ uv run python tools/compile_haunted_rom.py --checkpoint path/to/haunted_ckpt \
 GBXCULE_SKIP_WARP_WARMUP=1 uv run pytest -s tests/test_haunted_cartridge.py
 ```
 
-Each build writes a local 8 MiB MBC5 ROM plus BPS and IPS patches. Share the patches only. Their literals contain modifications and generated banks. Unchanged bytes come from the recipient's own ROM. The BPS footer checks all three CRCs. The optional `--state` produces an adjacent PyBoy state by appending four blank SRAM banks before the state trailer. Blood accepts the stock state directly. Keep original saves separate.
+Each build writes a local 8 MiB MBC5 ROM plus BPS and IPS patches. Share the patches only. Their literals contain modifications and generated banks. Unchanged bytes come from the recipient's own ROM. The BPS footer checks all three CRCs. The optional `--state` produces an adjacent PyBoy state by appending twelve blank SRAM banks before the state trailer. Blood accepts the stock state directly. Keep original saves separate.
 
 The conformance tests use seeded synthetic checkpoints with 64 channels, 128 hidden units, 8 or 32 experts and 25% nonzero trits. Set `HAUNTED_CUDA_TEST=1` for two additional short CPU/CUDA comparisons. Each CUDA invocation takes the shared GPU lock and has a 2.8 second timeout. Set `HAUNTED_PARCEL_CKPT` to H2's `s2/hard-0050` directory for an optional end-to-end quest test. To reproduce that ROM, add `--capture-frame 16 --sampling-scale 0.032 --seed 1989` to the checkpoint command. Its manifest SHA-256 is `883ca1d13d81f85eb207551835a45ecee2c06e7293c56da0d7c63109dfe39e63`.
 
@@ -54,7 +56,7 @@ The conformance tests use seeded synthetic checkpoints with 64 channels, 128 hid
 * In this exact revision, `ReadJoypad` begins at `00:015f`. The `OR B` at `$0192` and `LDH [$FFF8],A` at `$0193` become a jump to `$3FA6`. The trampoline replays both instructions. Every nonzero physical input takes priority, including simultaneous buttons. A burst cancels in-flight work, freezes the last committed state, resets the countdown and latches the takeover bit. Release schedules a fresh capture immediately. The driver emits NOOP until the fresh decision is ready.
 * On an uninterrupted run the button is held for polls 0–7. The driver emits NOOP for the rest of the `--cadence` interval (24 by default, also 16). It computes the next decision during that interval. `--capture-frame` specifies the earliest offset from the previous commitment, defaulting to 6 or 1 respectively. Later captures can see completed movement. If work runs past the deadline, the driver extends the NOOP interval. Profile each trained checkpoint and capture setting.
 * A second hook at `DelayFrame` (`$20AF`) spends idle cycles between interrupts. In input loops that skip this call, the driver can also do work after polling. It checks LCD enable and scanline deadlines, waits for safe PPU modes to read VRAM and OAM, and stores a bank and resume address between slices. Only completed decisions update the recurrent state. The patched entry point clears stale continuation data on boot.
-* Cartridge header bytes `1B 08 05` select MBC5 with 8 MiB ROM and 64 KiB battery RAM. The driver, normalization tables and unrolled code occupy banks `$040..$1FF` as needed. The linker retries without optional scale tables before reporting an oversized model. ROM0 also contains a helper at `$00BE` to mirror the game's SRAM bank selections. The policy uses SRAM bank 4 for its stack, state and scratch. Game banks 0–3 remain separate. No actor input comes from WRAM.
+* Cartridge header bytes `1B 08 04` select MBC5 with 8 MiB ROM and 128 KiB battery RAM. The driver, normalization tables and unrolled code occupy banks `$040..$1FF` as needed. The linker retries without optional scale tables before reporting an oversized model. ROM0 also contains a helper at `$00BE` to mirror the game's SRAM bank selections. The policy uses SRAM bank 4 for its stack, state and scratch. Game banks 0–3 remain separate. No actor input comes from WRAM.
 
 #### Telemetry in SRAM bank 4
 
@@ -70,10 +72,10 @@ Use banked reads in PyBoy or `verify-trace --cart-region 8000:818a` in Blood. Al
 | `$A00C..0E` | Remaining polls, takeover latch, last ghost button mask |
 | `$A020` | Committed signed int8 MT4 vector of length `d_model` |
 | `$A0A0..B1` | Eight signed int16 head logits followed by u16 sampler state |
-| `$A100..A189` | Current 138-byte `OBS_V1` |
+| `$A100..A189` | Current 138-byte `OBS_V1` or `OBS_V2c` |
 
 ### 2. C.1 Pure Screen-Honest Observation Spec (`OBS_V1`)
-The SM83 driver and Python reference use the following byte order.
+The SM83 driver and Python reference use the following byte order by default. A checkpoint with `compact: true` uses [OBS_V2c](HAUNTED_SCALING.md), replacing only the 20 duplicate HUD samples at offsets 90–109.
 - **Composed Visible Tilemap (`10 × 9 = 90` metatile samples + `20` HUD/dialogue row samples = `110` uint8 tile IDs):**
   - Helper `sample_tile(row, col)` for `0 ≤ row < 18, 0 ≤ col < 20`:
     - If `(LCDC & 0x20)` and `row >= (WY >> 3)` and `col >= max(0, ((WX - 7) >> 3))`: read Window tilemap (`$9C00` if `LCDC & 0x40` else `$9800`) at `(row - (WY >> 3), col - max(0, (WX - 7) >> 3))`.
@@ -123,7 +125,7 @@ MT4 uses four equal contiguous bands with decay numerators 128, 192, 224 and 240
 
 The 8- and 32-expert synthetic runs require 24 polls between uninterrupted commitments and fewer than 120,000 full driver M-cycles per decision. The optional Parcel test scores pickup and delivery from occupied bag slots and event flags outside the actor, independently in each emulator. A seeded controller can follow different paths when emulator timing changes the observed screen. These tests measure execution in emulators. Physical cartridge timing, higher-density models and other checkpoints need independent validation.
 
-The following PyBoy measurements use the Parcel start state. The first two runs each cover 6,000 frames and 60 physical takeover bursts. The third uses the nine-burst Parcel test. Bank counts exclude Red's 64 original banks.
+The following historical PyBoy measurements use the original 64 KiB build and Parcel start state. The [new boot and bank handling](HAUNTED_COLDBOOT.md) changes instruction timing. The first two runs each cover 6,000 frames and 60 physical takeover bursts. The third uses the nine-burst Parcel test. Bank counts exclude Red's 64 original banks.
 
 | Build | Added banks | Decisions | Active M-cycles min / mean / max | Full driver M-cycles min / mean / max |
 |---|---:|---:|---:|---:|
