@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import torch
@@ -116,17 +117,26 @@ START_SHA = "c152482e04c9032df7830f62d0e5635b586c03777a06a14c4a78ed472d003dfe"
 ROM_SHA = "5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b"
 
 
-def share_gpu():
-    """Yield the inherited flock after a completed segment, retaining CUDA state."""
+@contextmanager
+def cpu_phase():
+    """Return the inherited GPU lock while doing CPU-only work."""
     torch.cuda.synchronize()
     for f in Path("/proc/self/fd").iterdir():
         if f.resolve() == Path("/tmp/t3-gb10-gpu.lock"):
             fd = int(f.name)
             fcntl.flock(fd, fcntl.LOCK_UN)
-            time.sleep(0.05)
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_EX)
             return
     raise RuntimeError("Launch with flock --no-fork /tmp/t3-gb10-gpu.lock")
+
+
+def share_gpu():
+    """Yield the inherited flock after a completed segment, retaining CUDA state."""
+    with cpu_phase():
+        time.sleep(0.05)
 
 
 class KantoEnv:

@@ -110,11 +110,12 @@ __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
         e.saw_enemy = e.enemy_max = e.turns = 0;
         e.enemy_slot = 255;
     }
-    // The Silph Scope reveal regenerates the wild opponent at full HP.
+    // A trainer introduction can still show the last Safari encounter.
+    // The Silph Scope reveal also regenerates the wild opponent at full HP.
     // Rebase only an untouched opponent. Healing after any damage cannot
     // move the low-water mark back up or grant another knockout.
-    bool reveal = battle == 1 && e.enemy_min == e.enemy_max &&
-                  enemy == maximum && maximum != e.enemy_max;
+    bool reveal = e.enemy_min == e.enemy_max && enemy == maximum &&
+                  (maximum != e.enemy_max || (battle == 2 && slot != e.enemy_slot));
     if (valid && enemy && (!e.enemy_max || reveal ||
                           (battle == 2 && slot != e.enemy_slot && !e.enemy_min))) {
         e.enemy_slot = slot;
@@ -216,5 +217,28 @@ extern "C" int rl_kanto(cudaStream_t stream, uint32_t n, uint32_t slots, uint32_
                         float *reward, uint8_t *done) {
     kanto::post<<<(n + 127) / 128, 128, 0, stream>>>(
         n, slots, limit, ram, initial, history, table, actions, out, reward, done);
+    return cudaGetLastError();
+}
+
+// A rotation splits the student's frozen recurrence into 512 independent
+// diagonals. Each thread carries one scalar along time, visiting the next
+// column at every step. Keep the same separate FP32 roundings as live play.
+namespace kanto {
+__global__ void memory(U rows, const float *x, const float *sign, float *history) {
+    U column = blockIdx.x * blockDim.x + threadIdx.x;
+    float h = 0;
+    for (U t = 0; t < rows; ++t) {
+        size_t index = size_t(t) * 512 + column;
+        float faded = __fmul_rn(__fmul_rn(0.975f, h), sign[column]);
+        h = __fadd_rn(faded, __fmul_rn(0.24f, x[index]));
+        history[index] = h;
+        column = (column + 1) & 511;
+    }
+}
+} // namespace kanto
+
+extern "C" int rl_kanto_memory(cudaStream_t stream, uint32_t rows, const float *x,
+                               const float *sign, float *history) {
+    kanto::memory<<<16, 32, 0, stream>>>(rows, x, sign, history);
     return cudaGetLastError();
 }

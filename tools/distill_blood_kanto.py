@@ -7,7 +7,8 @@ from pathlib import Path
 
 import torch
 
-from gbxcule.rl.blood_kanto_env import ROM_SHA, START_SHA, share_gpu
+from gbxcule.rl.blood_cuda import kanto_memory
+from gbxcule.rl.blood_kanto_env import ROM_SHA, START_SHA, cpu_phase, share_gpu
 from gbxcule.rl.blood_kanto_policy import Student
 
 
@@ -49,7 +50,8 @@ def lineage(path: Path, node: int):
 
 
 def distill(path: Path, node: int, output: Path):
-    obs, labels, ancestors = lineage(path, node)
+    with cpu_phase():
+        obs, labels, ancestors = lineage(path, node)
     print(
         "Validated lineage",
         len(ancestors),
@@ -63,14 +65,10 @@ def distill(path: Path, node: int, output: Path):
     opt = torch.optim.AdamW(model.readout.parameters(), lr=0.002, fused=True)
     with torch.no_grad():
         x = model.encode(obs[:-1].cuda())
-        h = x.new_zeros(1, 512)
-        history = []
-        for row in x.split(1):
-            h = model.memory(row, h)
-            history.append(h)
-        batch = torch.cat((x, torch.cat(history)), 1)
+        batch = torch.cat((x, kanto_memory(x, model.sign)), 1)
     target = labels.long().cuda()
-    for epoch in range(2400):
+    share_gpu()
+    for epoch in range(6400):
         logits = model.readout(batch)
         loss = torch.nn.functional.cross_entropy(logits, target)
         opt.zero_grad(set_to_none=True)
@@ -82,11 +80,16 @@ def distill(path: Path, node: int, output: Path):
                 correct = logits.gather(1, target[:, None])
                 logits.scatter_(1, target[:, None], -torch.inf)
                 margin = (correct[:, 0] - logits.max(1).values).min().item()
-                print(epoch + 1, loss.item(), margin, flush=True)
+                error = loss.item()
+                print(epoch + 1, error, margin, flush=True)
+                # One hard example can destabilize a nearly fitted full
+                # batch. Reduce the step size without relaxing the test.
+                if error < 0.4:
+                    lr = 0.0005 if error < 0.08 else 0.001
+                    opt.param_groups[0]["lr"] = min(opt.param_groups[0]["lr"], lr)
                 if margin > 1:
                     break
-            if (epoch + 1) % 500 == 0:
-                share_gpu()
+            share_gpu()
     else:
         raise RuntimeError("No greedy fit to elite path")
     torch.save(

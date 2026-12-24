@@ -30,6 +30,21 @@ def digest(file: Path):
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
+def retained_wram(path: Path, node: int) -> str | None:
+    """A continued search may have overwritten the slot but kept the lineage."""
+    frontier = path / "frontier.pt"
+    if not frontier.exists():
+        return None
+    bank = torch.load(frontier, weights_only=True, map_location="cpu", mmap=True)
+    slots = torch.where(bank["ids"] == node)[0]
+    if not len(slots):
+        return None
+    (slot,) = slots.tolist()
+    wram = bank["bank"]["ram"][slot, 8192:16384].numpy().tobytes()
+    assert len(wram) == 8192
+    return hashlib.sha256(wram).hexdigest()
+
+
 @torch.no_grad()
 def check(path: Path, base: Path):
     policy = base / "kanto_policy.pt"
@@ -51,6 +66,9 @@ def check(path: Path, base: Path):
     audit = result["comparison"]
     assert audit["exact_observations"] and audit["exact_actions"]
     obs, actions, nodes = lineage(path, state["node"])
+    endpoint = retained_wram(path, state["node"])
+    if endpoint is not None:
+        assert endpoint == rows[-1]["wram_sha256"]
     sidecar = policy.with_suffix(".lineage.pt")
     saved = torch.load(sidecar, weights_only=True, map_location="cpu")
     assert torch.equal(saved["observations"], obs)
@@ -73,7 +91,12 @@ def check(path: Path, base: Path):
                     "battle",
                     "wins",
                     "trainers",
+                    "heals",
                     "kos",
+                    "faints",
+                    "hof",
+                    "hp",
+                    "max_hp",
                     "level",
                     "exp",
                 )
@@ -81,7 +104,9 @@ def check(path: Path, base: Path):
             for r in rows
         ]
     )
-    expected = obs[:, [0, 1, 2, 48, 49, 51, 56, 81, 82, 86, 157, 158]]
+    expected = obs[
+        :, [0, 1, 2, 48, 49, 51, 56, 81, 82, 83, 86, 87, 141, 144, 145, 157, 158]
+    ]
     expected[:, :3] = (expected[:, :3] * 255).round()
     assert torch.equal(recorded, expected.long())
     assert result["final"] == {
@@ -137,6 +162,7 @@ def check(path: Path, base: Path):
         cpu_greedy_actions_matched=len(actions),
         cpu_min_margin=margin,
         wram_images=len(rows),
+        retained_wram_sha256=endpoint,
         map_ids=sorted({r["map_id"] for r in rows}),
         map_changes=sum(
             r["map_id"] != p["map_id"] for r, p in zip(rows[1:], rows[:-1], strict=True)
@@ -247,7 +273,9 @@ def verify_media(base: Path, proof):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--path", type=Path, default=Path("target/kanto/tunnel"))
+    base = Path("target/kanto")
+    default_archive = base / ("plateau" if (base / "plateau").is_dir() else "tunnel")
+    parser.add_argument("--path", type=Path, default=default_archive)
     parser.add_argument("--base", type=Path, default=Path("target"))
     parser.add_argument(
         "--video", action="store_true", help="Check H.264 and indexed PNGs"

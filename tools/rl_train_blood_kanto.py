@@ -19,10 +19,12 @@ from gbxcule.rl.blood_kanto_env import (
     Frontier,
     KantoEnv,
     check_bank,
+    cpu_phase,
     restore_buffers,
     share_gpu,
 )
 from gbxcule.rl.blood_kanto_policy import Scout
+from gbxcule.rl.blood_kanto_terrain import CaveBoulders, OutdoorExits
 from gbxcule.rl.blood_parcel_eval import CHECKPOINT
 from gbxcule.rl.blood_ppo import FastDualLobeActorCritic
 
@@ -160,6 +162,132 @@ def hideout_progress(w):
     )
 
 
+def saffron_access(w):
+    """Rank a drink in the bag, then the actual guard permission bit."""
+    items = w[:, 0x131E:0x1346:2]
+    valid = (np.arange(20) < w[:, 0x131D, None]) & (w[:, 0x131F:0x1347:2] > 0)
+    drink = (valid & (items >= 0x3C) & (items <= 0x3E)).any(1)
+    passed = (w[:, 0x1728] & 0x40) != 0
+    # The guard takes the drink before the dialogue sets the flag.
+    gate = np.isin(w[:, 0x135E], (70, 73, 76, 79))
+    return np.where(passed, 180, 105 * (drink | gate))
+
+
+def sprite_distance(w, target):
+    """Nearest matching live map sprite, accounting for the map border."""
+    present = np.arange(15) < w[:, 0x14E1, None]
+    dy = w[:, 0x214:0x300:16].astype(int) - 4 - w[:, 0x1361, None]
+    dx = w[:, 0x215:0x300:16].astype(int) - 4 - w[:, 0x1362, None]
+    return np.where(present & target, np.abs(dy) + np.abs(dx), 512).min(1)
+
+
+def leader_progress(w):
+    """Prefer nearby leader interactions and their battles before the badge."""
+    # In a Gym, wMapSpriteExtraData stores OPP_ID_OFFSET + trainer class.
+    gyms = {45: (29, 128), 157: (38, 16), 166: (39, 64), 178: (40, 32)}
+    classes = np.zeros(256, dtype=int)
+    badges = np.zeros(256, dtype=int)
+    for gym, (trainer, badge) in gyms.items():
+        classes[gym] = trainer
+        badges[gym] = badge
+    room = w[:, 0x135E]
+    trainer = classes[room]
+    distance = sprite_distance(w, w[:, 0x1504:0x1522:2] == trainer[:, None] + 200)
+    near = 10 * np.maximum(0, 3 - distance)
+    fighting = (w[:, 0x1057] == 2) & (w[:, 0x1031] == trainer)
+    complete = (w[:, 0x1356] & badges[room]) != 0
+    return (trainer > 0) * np.where(complete, 60, np.where(fighting, 21, near))
+
+
+def pickup_progress(w, item):
+    """Credit local encounters with the specified item ball in a live room."""
+    picture = w[:, 0x110:0x200:16]
+    target = (picture == 61) & (w[:, 0x1504:0x1522:2] == item)
+    nearby = np.maximum(0, 14 - sprite_distance(w, target))
+    occupied = (np.arange(20) < w[:, 0x131D, None]) & (w[:, 0x131F:0x1347:2] > 0)
+    held = (occupied & (w[:, 0x131E:0x1346:2] == item)).any(1)
+    return np.where(held, 75, 2 * nearby)
+
+
+def field_progress(w, skill):
+    """Reward a currently usable field move and its real effect on the world."""
+    party = np.arange(6) < w[:, 0x1163, None]
+    moves = w[:, 0x1173 + np.arange(6)[:, None] * 44 + np.arange(4)]
+    field = w[:, 0xD3D:0xD41]
+    count = w[:, 0xD41, None]
+    valid = (np.arange(4) < count) & (count <= 4)
+    if skill == "surf":
+        move, badge = 57, 16
+        shown = (valid & np.isin(field, [3, 4])).any(1)
+        ready = (w[:, 0x1367] == 0) & (w[:, 0xFC6] == 0x14)
+        active = w[:, 0x1700] == 2
+    else:
+        move, badge = 70, 8
+        shown = (valid & (field == 5)).any(1)
+        ready = w[:, 0x1367] == 17
+        active = (w[:, 0x1728] & 1) != 0
+    learned = (party & (moves == move).any(2)).any(1)
+    usable = learned & ((w[:, 0x1356] & badge) != 0)
+    return usable * np.where(
+        active, 90, ready * (23 + 15 * shown) * (w[:, 0x1057] == 0)
+    )
+
+
+def rival_progress(w):
+    """Keep a Route 22 encounter during the rival's long approach."""
+    waiting = (w[:, 0x1747 + 1319 // 8] & 128) != 0
+    encounter = (w[:, 0x135E] == 33) & (w[:, 0x160A] != 0)
+    return 26 * (waiting & encounter)
+
+
+def statue_progress(w):
+    """Credit a visible Mansion switch before its dialogue changes the doors."""
+    return 21 * ((w[:, 0x1367] == 22) & (w[:, 0xFC6] == 0x3D) & (w[:, 0x1057] == 0))
+
+
+def silph_progress(w):
+    """Reward the persistent door, rival and boss flags, independent of floor."""
+
+    def flag(i):
+        return (w[:, 0x1747 + i // 8] & (1 << (i % 8))) != 0
+
+    # The closed door has tile 0x24 in the facility tileset. Look for
+    # the same visual cue on either side, independently of the floor.
+    locked = (w[:, 0x1367] == 22) & (w[:, 0xFC6] == 0x24) & (w[:, 0x1057] == 0)
+    return (
+        18 * locked
+        + 38 * flag(1800)
+        + 38 * flag(1801)
+        + 125 * flag(1856)
+        + 55 * flag(1928)
+        + 150 * flag(1935)
+    )
+
+
+def door_progress(w, regions):
+    """Prefer nearby exits to higher-value maps from the live warp table.
+
+    Recompute the destination on each observation. This includes elevators
+    whose two doors change together when a floor is selected. Map 0xff
+    indicates a return through wLastMap, the last outdoor map.
+    """
+    warps = w[:, 0x13AF:0x142F].reshape(-1, 32, 4)
+    room = w[:, 0x135E]
+    target = warps[:, :, 3]
+    target = np.where(target == 255, w[:, 0x1365, None], target)
+    valid = (np.arange(32) < w[:, 0x13AE, None]) & (target != 255)
+    gain = regions[target] - regions[room, None]
+    distance = np.abs(warps[:, :, :2].astype(int) - w[:, None, 0x1361:0x1363]).sum(2)
+    nearby = np.where(valid & (gain > 0), np.maximum(0, 20 - distance), 0).max(1)
+    # Distinguish the loaded lift floor list from other menus occupying
+    # the same scratch space. Only the actual door change earns full credit.
+    floors = w[:, 0xC5C:0xC62:2]
+    menu = ((room == 236) & (floors == [181, 207, 208]).all(1)) | (
+        (room == 127) & (floors == [122, 123, 124]).all(1)
+    )
+    return np.maximum(nearby, 7 * menu)
+
+
 def lift_progress(w, regions):
     """Credit a floor selected by the game before the actor leaves the lift.
 
@@ -198,6 +326,45 @@ def bag_access(w, candidates):
     return np.where(candidates.any(1), np.maximum(access, 39 * selected), 0)
 
 
+def medicine_progress(w, goal):
+    """Score Full Restores in the real bag or their use on the lead."""
+    items = w[:, 0x131E:0x1346:2]
+    qty = w[:, 0x131F:0x1347:2]
+    valid = (np.arange(20) < w[:, 0x131D, None]) & (qty > 0)
+    doses = valid & (items == 0x10)
+    units = (doses * qty).sum(1).astype(int)
+    if goal == "buy":
+        # Make room for a new stack, keep Revives, and prefer a
+        # multi-battle supply. A pending quantity isn't a purchase.
+        room = (w[:, 0x131D] < 20) | (units > 0)
+        revive = (valid & (items == 0x35)).any(1)
+        clerk = sprite_distance(w, w[:, 0x110:0x200:16] == 38)
+        store = (w[:, 0xF8B] == 0x7B) & (w[:, 0xF8C] == 0xCF)
+        spare = valid & ((items >= 0xC9) | (items == 0x31))
+        selling = bag_access(w, spare)
+        shopping = store & (w[:, 0xF94] == 2)
+        selected = shopping & (w[:, 0xF91] == 0x10)
+        money = w[:, 0x1347:0x134A].astype(int)
+        balance = (10 * (money >> 4) + (money & 15)) @ np.array([10000, 100, 1])
+        offer = w[:, 0xF96].astype(int)
+        affordable = (offer > 0) & (3000 * offer <= balance)
+        buying = 9 * shopping + selected * (
+            14 + affordable * (10 + np.minimum(offer, 10))
+        )
+        return (
+            60 * room
+            + 12 * revive
+            + 3 * np.maximum(0, 7 - clerk)
+            + np.where(room, buying, selling)
+            + 50 * (units > 0)
+            + 12 * np.minimum(units, 10)
+        )
+    hp = 256 * w[:, 0x116C].astype(int) + w[:, 0x116D]
+    maximum = 256 * w[:, 0x118D].astype(int) + w[:, 0x118E]
+    healed = (hp == maximum) & (hp > 0) & (w[:, 0x116F] == 0)
+    return np.where(healed, 100, bag_access(w, doses)) + 2 * np.minimum(units, 10)
+
+
 def new_hm_progress(w):
     """Score access to HMs that no current party member has learned."""
     items = w[:, 0x131E:0x1346:2]
@@ -212,6 +379,19 @@ def new_hm_progress(w):
         goals |= needed
         teaching |= needed.any(1) & (w[:, 0x10E0] == move)
     return (w[:, 0x1057] == 0) * np.maximum(bag_access(w, goals), 48 * teaching)
+
+
+def tm_progress(w, number, move):
+    """Score access to a TM and the resulting move in the lead's record."""
+    slots = np.arange(20) < w[:, 0x131D, None]
+    owned = slots & (w[:, 0x131F:0x1347:2] > 0)
+    target = owned & (w[:, 0x131E:0x1346:2] == 200 + number)
+    learned = (w[:, 0x1163] > 0) & (w[:, 0x1173:0x1177] == move).any(1)
+    # wMoveNum can survive cancelling an earlier attempt. Require the
+    # machine's party menu before crediting the next teaching step.
+    teaching = target.any(1) & (w[:, 0x10E0] == move) & (w[:, 0x107D] == 3)
+    access = np.maximum(bag_access(w, target), teaching * (48 + 6 * (w[:, 0xF92] == 0)))
+    return np.where(learned, 120, (w[:, 0x1057] == 0) * access)
 
 
 def flute_progress(w):
@@ -341,9 +521,27 @@ class MenuExploration:
         self.counts.update(self.keys(s))
 
 
+def evolution_progress(w):
+    """Let a pending evolution compete with the earlier win on cancellation."""
+    evolving = (
+        (w[:, 0x1057] != 0)
+        & ((w[:, 0xCD3] & 1) != 0)
+        & (w[:, 0x1121] == 1)
+        & (w[:, 0x116B] == 9)
+        & (w[:, 0xFE6] == 0)
+        & (w[:, 0xFE7] == 0)
+    )
+    return 55 * evolving + 95 * (w[:, 0x116B] == 154)
+
+
 def remaining_health(s):
     active = np.where(s[:, 3] > 0, np.minimum(s[:, 54], s[:, 60]), s[:, 54])
     return np.clip(active / np.maximum(s[:, 55], 1), 0, 1)
+
+
+def move_reserves(s, weights):
+    """Value remaining uses of particular moves, independent of their slots."""
+    return (weights[s[:, 72:76].astype(int)] * s[:, 76:80]).sum(1)
 
 
 def archive_score(s):
@@ -1110,43 +1308,44 @@ def train(args):
         births = previous["births"].cpu().numpy() + start - previous["gen"]
         meta = bank.data["senses"].cpu().numpy()
         del previous
-    if args.graph:
-        if args.return_map is None:
-            raise ValueError("--graph requires an observed --return-map")
-        priority = walking_distance(
-            path,
-            start,
-            args.return_map,
-            cross_maps=args.stable,
-            reverse_walks=args.reverse_walks,
-        )
-    elif (
-        args.focus in ("rest", "refuel") or (args.restore_hp and args.stable)
-    ) and args.return_map is not None:
-        arrival = hindsight(path, start, args.return_map, False, args.stable)
-        heal = hindsight(
-            path,
-            start,
-            args.return_map,
-            True,
-            transfer_map=args.transfer_map,
-            interaction=args.interaction,
-        )
+    with cpu_phase():
+        if args.graph:
+            if args.return_map is None:
+                raise ValueError("--graph requires an observed --return-map")
+            priority = walking_distance(
+                path,
+                start,
+                args.return_map,
+                cross_maps=args.stable,
+                reverse_walks=args.reverse_walks,
+            )
+        elif (
+            args.focus in ("rest", "refuel") or (args.restore_hp and args.stable)
+        ) and args.return_map is not None:
+            arrival = hindsight(path, start, args.return_map, False, args.stable)
+            heal = hindsight(
+                path,
+                start,
+                args.return_map,
+                True,
+                transfer_map=args.transfer_map,
+                interaction=args.interaction,
+            )
 
-        def rest_priority(s):
-            return arrival(s) + heal(s)
+            def rest_priority(s):
+                return arrival(s) + heal(s)
 
-        priority = rest_priority
-    else:
-        priority = hindsight(
-            path,
-            start,
-            args.return_map,
-            args.restore_hp,
-            args.stable,
-            args.transfer_map,
-            args.interaction,
-        )
+            priority = rest_priority
+        else:
+            priority = hindsight(
+                path,
+                start,
+                args.return_map,
+                args.restore_hp,
+                args.stable,
+                args.transfer_map,
+                args.interaction,
+            )
 
     dyna = KantoDyna() if args.dyna else None
     # Encourage trying more than one move against resistant opponents.
@@ -1170,7 +1369,8 @@ def train(args):
 
     spread = None
     if args.spread or args.axial:
-        spread = dispersal(path, start, visits if args.axial else None)
+        with cpu_phase():
+            spread = dispersal(path, start, visits if args.axial else None)
     novelty_field = (
         floor_novelty(visits) if args.focus == "maze" or args.unexplored else None
     )
@@ -1190,16 +1390,24 @@ def train(args):
             raise ValueError(f"Invalid region bonus {pair}")
         regions[int(location)] = float(bonus)
 
+    reserves = np.zeros(256)
+    for pair in args.keep_pp:
+        move, bonus = pair.split("=")
+        if not 0 < int(move) < 256 or not np.isfinite(float(bonus)):
+            raise ValueError(f"Invalid PP bonus {pair}")
+        reserves[int(move)] = float(bonus)
+
     cycle = None
     if args.resupply is not None:
-        cycle = Resupply(
-            path,
-            start,
-            args.resupply,
-            supply_state,
-            args.pp_threshold,
-            args.reverse_walks,
-        )
+        with cpu_phase():
+            cycle = Resupply(
+                path,
+                start,
+                args.resupply,
+                supply_state,
+                args.pp_threshold,
+                args.reverse_walks,
+            )
 
     transient = np.zeros(CAP, dtype=bool)
     if args.settled:
@@ -1215,7 +1423,39 @@ def train(args):
 
     menus = MenuExploration(meta) if args.menus else None
     context = None
-    if args.catch_species is not None:
+    if args.gym_leader:
+        context = leader_progress
+    elif args.entrances:
+        context = OutdoorExits(regions)
+    elif args.boulders or args.drop:
+        context = CaveBoulders(drop=args.drop)
+    elif args.field_move:
+
+        def field_score(w):
+            return field_progress(w, args.field_move)
+
+        context = field_score
+    elif args.medicine:
+
+        def medicine_score(w):
+            return medicine_progress(w, args.medicine)
+
+        context = medicine_score
+    elif args.pickup is not None:
+
+        def item_score(w):
+            return pickup_progress(w, args.pickup)
+
+        context = item_score
+    elif args.rival:
+        context = rival_progress
+    elif args.statues:
+        context = statue_progress
+    elif args.silph:
+        context = silph_progress
+    elif args.saffron:
+        context = saffron_access
+    elif args.catch_species is not None:
 
         def catch_score(w):
             return catch_progress(w, args.catch_species)
@@ -1223,6 +1463,14 @@ def train(args):
         context = catch_score
     elif args.new_hm:
         context = new_hm_progress
+    elif args.teach_tm:
+        # TechnicalMachines in the same hash-checked ROM as the emulator.
+        tm_move = Path("red.gb").read_bytes()[0x13773 + args.teach_tm - 1]
+
+        def tm_score(w):
+            return tm_progress(w, args.teach_tm, tm_move)
+
+        context = tm_score
     elif args.hm:
         context = hm_progress
     elif args.cut:
@@ -1243,6 +1491,27 @@ def train(args):
         context = ObservedTrees()
     elif args.locks:
         context = lock_progress
+    events = {}
+    for pair in args.event:
+        flag, weight = pair.split("=")
+        if not 0 <= int(flag) < 320 * 8 or not np.isfinite(float(weight)):
+            raise ValueError(f"Invalid event bonus {pair}")
+        events[int(flag)] = float(weight)
+
+    if args.doors or args.evolve or events:
+        other = context
+
+        def field_context_score(w):
+            score = other(w) if other else np.zeros(len(w))
+            if args.doors:
+                score = score + door_progress(w, regions)
+            if args.evolve:
+                score = score + evolution_progress(w)
+            for flag, weight in events.items():
+                score = score + weight * ((w[:, 0x1747 + flag // 8] >> (flag % 8)) & 1)
+            return score
+
+        context = field_context_score
     context_score = None
     if context is not None:
         context_score = context(bank.data["ram"][:, 8192:16384].cpu().numpy())
@@ -1272,6 +1541,8 @@ def train(args):
                 extra = spread(s)
         if variety is not None:
             extra = extra + variety(s)
+        if args.keep_pp:
+            extra = extra + move_reserves(s, reserves)
         if menus is not None:
             extra = extra + menus.score(s)
         if args.unexplored and novelty_field is not None:
@@ -1294,6 +1565,7 @@ def train(args):
     obs = torch.empty((T + 1, N, 160), device="cuda")
     act = torch.empty((T, N), device="cuda", dtype=torch.uint8)
     lanes = to_gpu(np.arange(FIXED, N))
+    share_gpu()
     for g in range(start, start + args.generations):
         if args.refresh and g > start and (g - start) % args.refresh == 0:
             novelty_field = floor_novelty(visits)
@@ -1392,8 +1664,10 @@ def train(args):
             candidate_credit = earned[parents] + trainer_progress(s)
             score += candidate_credit
         context_candidates = None
+        candidate_ram = None
         if context is not None:
-            context_candidates = context(env.wram[FIXED:].cpu().numpy())
+            candidate_ram = env.wram[FIXED:].cpu().numpy()
+            context_candidates = context(candidate_ram)
             score += context_candidates
         if finished:
             # Retain a winning branch even if it ends mid-segment. Do not
@@ -1438,6 +1712,23 @@ def train(args):
         )
         row = log_row(g, s, elite, ids)
         row["focus"] = args.focus
+        if candidate_ram is not None:
+            q = candidate_ram[elite[0]]
+            row["field"] = dict(
+                status=int(q[0x1728]),
+                travel=int(q[0x1700]),
+                lead=int(f[elite[0], 144]),
+                status_effect=int(q[0x116F]),
+                restores=sum(
+                    int(q[0x131F + 2 * i])
+                    for i in range(min(20, int(q[0x131D])))
+                    if q[0x131E + 2 * i] == 0x10
+                ),
+                flags=[
+                    flag for flag in events if q[0x1747 + flag // 8] & (1 << (flag % 8))
+                ],
+                bag=q[0x131E : 0x131E + 2 * min(20, int(q[0x131D])) : 2].tolist(),
+            )
         if cycle is not None:
             row["recovering"] = cycle.recovering
         if g == start:
@@ -1451,7 +1742,8 @@ def train(args):
         print(json.dumps(row), flush=True)
         with (path / "train.jsonl").open("a") as out:
             print(json.dumps(row), file=out)
-        if finished or g % 12 == 11 or g + 1 == start + args.generations:
+        pause = (path / "pause").exists()
+        if finished or pause or g % 12 == 11 or g + 1 == start + args.generations:
             torch.save(
                 dict(
                     gen=g + 1,
@@ -1479,10 +1771,10 @@ def train(args):
                 torch.where(obs[:, :, 141].amax(0) > 0)[0].tolist(),
             )
             break
-        if g % 12 == 11 and (path / "pause").exists():
+        if pause:
             (path / "pause").unlink()
             break
-        if g % 10 == 9 and g + 1 < start + args.generations:
+        if g + 1 < start + args.generations:
             share_gpu()
 
 
@@ -1522,6 +1814,13 @@ if __name__ == "__main__":
         help="Restrict parents to the last N generations (zero uses the full bank)",
     )
     parser.add_argument(
+        "--keep-pp",
+        nargs="+",
+        default=[],
+        metavar="MOVE=BONUS",
+        help="Training bonus per remaining PP for observed moves",
+    )
+    parser.add_argument(
         "--variety",
         action="store_true",
         help="Prefer diverse observed move use during combat",
@@ -1543,7 +1842,58 @@ if __name__ == "__main__":
         action="store_true",
         help="Include facing and menu state in observed return contexts",
     )
+    parser.add_argument(
+        "--doors", action="store_true", help="Prefer nearby exits to better regions"
+    )
+    parser.add_argument(
+        "--event",
+        nargs="+",
+        default=[],
+        metavar="ID=BONUS",
+        help="Score active event bits, including reversible switches",
+    )
     field_context = parser.add_mutually_exclusive_group()
+    field_context.add_argument(
+        "--gym-leader", action="store_true", help="Prefer live Gym leader encounters"
+    )
+    field_context.add_argument(
+        "--entrances", action="store_true", help="Use walkable outdoor exit distances"
+    )
+    field_context.add_argument(
+        "--drop", action="store_true", help="Credit cave boulders at floor holes"
+    )
+    field_context.add_argument(
+        "--boulders", action="store_true", help="Credit live cave boulder progress"
+    )
+    field_context.add_argument(
+        "--field-move",
+        choices=("surf", "strength"),
+        help="Prioritize field move use with the appropriate badge and party",
+    )
+    field_context.add_argument(
+        "--medicine",
+        choices=("buy", "heal"),
+        help="Prefer restocking Full Restores or recovery of the lead",
+    )
+    field_context.add_argument(
+        "--pickup",
+        type=int,
+        choices=range(1, 256),
+        metavar="ID",
+        help="Prioritize a live item ball and acquisition in the bag",
+    )
+    field_context.add_argument(
+        "--rival", action="store_true", help="Rank active Route 22 encounters"
+    )
+    field_context.add_argument(
+        "--statues", action="store_true", help="Rank Mansion switch interactions"
+    )
+    field_context.add_argument(
+        "--silph", action="store_true", help="Credit Silph events"
+    )
+    field_context.add_argument(
+        "--saffron", action="store_true", help="Credit a vending drink and guard access"
+    )
     field_context.add_argument(
         "--catch-species",
         type=int,
@@ -1583,6 +1933,13 @@ if __name__ == "__main__":
         help="Rank visits to previously observed tree cells",
     )
     field_context.add_argument(
+        "--teach-tm",
+        type=int,
+        choices=range(1, 51),
+        metavar="NUMBER",
+        help="Reward the lead acquiring the specified TM move",
+    )
+    field_context.add_argument(
         "--new-hm",
         action="store_true",
         help="Rank bag and teaching progress only for HMs the party does not know",
@@ -1619,6 +1976,9 @@ if __name__ == "__main__":
         type=int,
         default=0,
         help="Recompute distances for --unexplored every N generations (0 freezes)",
+    )
+    parser.add_argument(
+        "--evolve", action="store_true", help="Prefer the fully evolved starter"
     )
     parser.add_argument(
         "--vitality",

@@ -1,10 +1,64 @@
 # Learning beyond Oak's Parcel on Blood CUDA
 
-The goal is continuous play from the post-starter save through the Hall of Fame. This is a partial result on one deterministic game. The archived frontier measures the best experiences a population of neural policies found. The recorded run measures what one frozen neural network can do from reset. Generalization to another start or a changed action sequence remains untested.
+## Hall of Fame
 
-The [branching search](#exploration-after-the-rainbow-badge) defeated Giovanni in the Rocket Hideout, rescued Mr. Fuji, obtained the Poké Flute, defeated Snorlax and won the Soul Badge from Koga. The scout then collected the Gold Teeth, HM03 and HM04, caught a level-25 Kangaskhan and taught it Strength and Surf. The fifth badge and Safari progress have archive evidence only. The [continuous run](#continuous-result-at-celadon) stops at four badges.
+**One frozen recurrent policy earned all eight badges, beat the Elite Four and the Champion, and registered one Hall of Fame team.** A fresh Blood CUDA machine ran continuously from `states/rl_oak_parcel/start.state` in Oak's Lab to the first observation of D5A2 = 1. The 91,232 greedy decisions covered 2,189,568 emulated frames, 134 map IDs and 426 map changes. The final badge mask was 0xFF, with 229 distinct changed event bits, stage 32 and a return of +6,024.252.
 
-## Continuous result at Celadon
+The run recorded 160 victories, including 150 trainer and ten wild battles, 387 knockouts and zero party blackouts. There were 149 distinct trainer class and team ID pairs. The pair (9, 11) appeared on Route 9 and in Rock Tunnel. Another 20 pairs collided in the 512-bit reward set, leaving 129 distinct credits. Individual Pokémon could still faint. At the Silph rival victory, Ivysaur had zero HP and Kangaskhan finished the battle. Venusaur won the Route 22 rival battle with five HP.
+
+After the last decision, the live evaluation matched every selected action and all 91,233 observations, including reset, exactly. The CPU checker reconstructed the parent chain and independently computed the same 91,232 greedy decisions with minimum logit margin 1.0116869. It also verified the reset image and all 91,233 WRAM snapshots. The final WRAM matched archived node 566657 byte for byte, with SHA-256 `ec611176fee7991b665fe8bc06849c3d15020a197e7f0a0b54a395700703f9c4`. The trace SHA-256 is `2b465155110fe3f3ff91e1e058780afa082f0b978f59eade172b0dad0e97df84`. The live game used one machine, one initial load and no intermediate states. The CPU check evaluates the network on the archived observations and checks the recorded RAM. It does not emulate a second game.
+
+The search found seven Hall of Fame endpoints. Node `566657` first increments the game's team counter at D5A2 on its final decision. Its lineage contains 5,669 nodes from bootstrap lane 84. The actions first differ from the earlier Celadon policy at decision 40,209. Distilling the complete history took 4,475 epochs, ending with a minimum training logit margin of 1.0117. The checkpoint SHA-256 is `2f4deb94fa8e0feb7b7736a3df5fe907b25e03767e09c26c38165485d097008a`.
+
+Here are the battles and the later decisions when the game awarded their badges or set their story flags on the selected history.
+
+| Opponent | Victory | Award or flag | Result |
+| --- | ---: | ---: | --- |
+| Brock | 5,624 | 5,679 | Boulder · 0x01 |
+| Misty | 13,223 | 13,263 | Cascade · 0x03 |
+| Lt. Surge | 29,007 | 29,046 | Thunder · 0x07 |
+| Erika | 40,185 | 40,237 | Rainbow · 0x0F |
+| Koga | 54,717 | 54,766 | Soul · 0x1F |
+| Giovanni at Silph Co. | 68,829 | 68,862 | Event 1935 |
+| Sabrina | 70,853 | 70,911 | Marsh · 0x3F |
+| Blaine | 77,383 | 77,417 | Volcano · 0x7F |
+| Giovanni in Viridian Gym | 80,688 | 80,713 | Earth · 0xFF |
+| Lorelei | 86,940 | 86,942 | Event 2273 |
+| Bruno | 87,262 | 87,264 | Event 2281 |
+| Agatha | 88,361 | 88,363 | Event 2289 |
+| Lance | 89,308 | 89,309 | Event 2297 |
+| Champion | 91,024 | 91,026 | Event 2305 |
+| Hall of Fame | | 91,232 | Map 118 · D5A2 = 1 |
+
+The trace records these additional milestones on the same uninterrupted game.
+
+| Decision | Observation |
+| ---: | --- |
+| 57,680 / 58,011 / 58,038 | Kangaskhan joined, then learned Strength and Surf |
+| 62,506 / 63,007 | Fresh Water in the bag, then guard permission in the Route 7 gate |
+| 64,802 / 67,678 | Card Key on Silph 5F, then the Silph rival victory |
+| 68,829 | Starter evolved into level-53 Venusaur |
+| 72,788 / 74,043 | Started Surf in Pallet, then found the Secret Key in the Mansion basement |
+| 81,726 / 83,116 | Route 22 rival victory, then final badge check on Route 23 |
+| 83,372 / 83,820 / 84,532 | Victory Road switches on 1F, 2F and 3F, events 2327, 1336 and 1632 |
+| 85,120 / 85,366 | Boulder drop on 3F and final switch on 2F, events 1638 and 1343 |
+| 85,575 / 86,255 | Entered the Indigo lobby, then acquired 12 Full Restores |
+| 87,992 / 88,463 | Used a Full Restore during Agatha's battle, then learned Mega Drain |
+| 89,339 / 89,400 / 89,468 | Second Lance flag 2302, another Full Restore, then learned Toxic |
+| 90,216 / 90,826 / 90,996 | Kangaskhan was active for the Exeggutor and Gyarados knockouts, Venusaur for Charizard |
+| 91,185 / 91,225 / 91,232 | Entered the Hall of Fame room, Oak's congratulations, then the team counter increment |
+
+Venusaur finished at level 63 with 256,432 XP, 133/202 HP and just two Toxic PP. Mega Drain, Cut and Vine Whip were empty. Kangaskhan finished at level 27 with 21,689 XP, 96/96 HP, Bite, Rage, Strength and Surf. The remaining PP were 25/19/15/15.
+
+**Recording.** The 640 × 800 H.264 movie is 1 h 41 min 25.1 s long. It contains 182,465 native PPU captures and 88 extra bookend frames at 30 fps, with 114 chapters and no audio. The checker matched all 458 PNGs to native captures. For the 454 distinct frames decoded from the movie, the minimum and mean PSNR relative to the PNGs were 33.40 dB and 37.45 dB. The MP4 SHA-256 is `e7d7396dfc1670095e1d338f0a4ed787da756d43035ab0b403ec0b0b8e862bb3`.
+
+The Hall of Fame chapter opens on Oak's congratulations in `target/kanto_milestones/456_oak_congratulations_91225.png`. At `458_hall_of_fame_91232.png` the game is fading out and the HUD shows the first recorded team. The video ends there.
+
+**Scope.** This experiment fits a single self-discovered history from a deterministic post-starter save. It gives no success rate on other starts, after an interrupted input, or under stochastic play. The [training search](#from-fuchsia-to-the-pokémon-league) uses population branching, hand-chosen region and event priorities, and scores derived from live map and battle data. The policy receives observations and its own recurrent state. No human demonstration, button sequence, coordinate waypoint, RAM edit or action override is involved. The [audit and playback commands](#audit-and-playback) separate the training archive, frozen policy, and post-play evidence.
+
+## Earlier continuous result at Celadon
+
+The complete four-badge policy, evaluation, proof, recording and screenshots are preserved in `target/kanto/celadon/`.
 
 **One frozen neural policy earned four badges in a single live game.** It started in Oak's Lab, delivered the parcel, defeated Brock, Misty, Lt. Surge and Erika and finished in Celadon Gym. The 40,240 decisions covered 965,760 emulated frames, 50 distinct map IDs and 177 changes of map. Ivysaur reached level 39 with 55,330 XP and 105/108 HP. Its moves were Razor Leaf, Growl, Cut and Vine Whip, with 0/40/4/9 PP left. The trace shows 80 victories (72 trainer and eight wild), 172 opponent knockouts and no party blackout. Two trainer wins collided in the reward hash. The final badge mask was 0x0F, the number of distinct changed event bits was 95, the stage was 11 and the return was +1,610.5807. The Hall of Fame counter was zero.
 
@@ -94,7 +148,7 @@ The only root is `states/rl_oak_parcel/start.state`, SHA-256 `c152482e04c9032df7
 
 1. **Bootstrap.** The [previous parcel policy](PPO.md) sampled 544 decisions in each of 512 live machines. At the end 365 had the Pokédex. The first 64 successful machines seeded the bank. The small scout learned from the policy's observations and actions with extra weight on successful movement. The only outside model in this process is the parcel policy trained from this same start.
 2. **Branching.** Of 512 lanes, 128 keep running continuously from reset. The other 384 draw self-discovered parents from 2,048 GPU slots. The scout embeds the stage and move IDs, sees menu, facing, PP and health features, and has separate battle and overworld logits. Per-lane output bias noise stays fixed for 16 decisions. Each action is sampled from the resulting neural logits. The optimizer reinforces combat actions on segments that inflict damage or win. This is reward-weighted self-imitation and population search after the initial PPO policy.
-3. **Selection.** Every 16 decisions, 64 offspring enter the ring. Selection combines novelty, age, fitness, random perturbations and tile diversity. Some slots keep alternatives at the same battle tile. The curriculum gives training credit for reaching named regions, leveling, surviving, or recovering. For return visits it can weight parents near a transition or healing interaction previously observed by the population. No coordinate list or button sequence is supplied. These priorities select training parents only.
+3. **Selection.** Every 16 decisions, 64 offspring enter the ring. Selection combines novelty, age, fitness, random perturbations and tile diversity. Some slots keep alternatives at the same battle tile. The curriculum gives training credit for reaching named regions, leveling, surviving, or recovering. For return visits it can weight parents near a transition or healing interaction previously observed by the population. No coordinate list or button sequence is supplied. These priorities rank training parents and offspring.
 4. **Optional Dyna.** The 262,144-entry GPU table keys on stage, map and tile. Each key has four facing states, text and menu, with six empirical outcomes per action. A compact list of occupied keys drives 32 warm Bellman sweeps per segment. Eight updates on batches of 2,048 sampled keys train a neural action head. Battles and restores are excluded from the transition model. The table starts fresh on each training invocation. The log reports rejected keys, excess outcomes and occupied keys in that order. The original parcel layout remains at 8,192 entries with 192 sweeps.
 5. **Distillation.** The selected path is recovered by following immutable parent IDs back to one bootstrap lane. A recurrent student sees the current live observation and its own hidden state. A fixed 512-wide fading recurrent layer mixes the observation history. A trained 1024 → 512 → 256 → 8 readout imitates the agent's decisions. The model receives no step number, return, emulator counters, random seed, outside action history, or Dyna table. The previous input is part of the live observation. The student deliberately fits a particular successful history and may fail on small deviations.
 6. **Evaluation.** A single fresh Blood machine loads the verified start once. Greedy decisions run for the checkpoint's fixed horizon, 24 Game Boy frames per decision. Inference loads only model weights and metadata. With `--audit` the evaluator opens the self-generated lineage *after* the last decision and compares the complete action and observation histories. No archive, intermediate save or action override is used in play.
@@ -116,7 +170,7 @@ Each machine has 128 words of episode history and an 8 KiB byte table. The histo
 | Battle | 0.01 per new low in enemy HP, up to 256 damage per episode. The first eight wins give 0.5 each. A win requires a live enemy, knockout, win result and surviving party. Distinct trainer wins give 3 through a 512-bit hashed set. Collisions can suppress credit. |
 | Healing | 0.5 once per episode for recovering from at most one-third HP to full in a Center at unchanged max HP. |
 
-The kernel tracks both Snorlax encounters, the fossils, ticket, scope, flute, teeth, keys, HMs, party HM knowledge, Silph Giovanni, the Elite Four, champion and Hall of Fame. Later-game detectors have isolated WRAM fixture coverage. Only the events reached in live play have gameplay evidence. The diagnostic damage and win counters continue after the dense reward caps. Some training objectives use those counters to rank branches, so the population can still over-prioritize fighting.
+The kernel tracks both Snorlax encounters, the fossils, ticket, scope, flute, teeth, keys, HMs, party HM knowledge, Silph Giovanni, the Elite Four, champion and Hall of Fame. The detector tests include isolated WRAM fixtures. The trace separately records the events reached in a live game. The diagnostic damage and win counters continue after the dense reward caps. Some training objectives use those counters to rank branches, so the population can still over-prioritize fighting.
 
 ## Training experiments on GB10
 
@@ -339,13 +393,13 @@ The new `--new-hm` option scores item access and teaching progress for HMs the c
 
 ### Long training runs
 
-At generation 5712 the 128 continuous lanes had each reached 91,936 decisions. The previous 100,000-decision default would soon have stopped the entire population even though none had reached the Hall of Fame. After this checkpoint the environment defaults to continuing play. The step fraction still uses the historical scale and saturates at one. An explicit positive `max_steps` is still honored. A detector test checks the old boundary, the new termination rule and an explicitly limited episode. The video was made before this change, entirely below the old boundary.
+At generation 5712 the 128 continuous lanes had each reached 91,936 decisions. The previous 100,000-decision default would soon have stopped the entire population even though none had reached the Hall of Fame. After this checkpoint the environment defaults to continuing play. The step fraction still uses the historical scale and saturates at one. An explicit positive `max_steps` is still honored. A detector test checks the old boundary, the new termination rule and an explicitly limited episode. The four-badge video was made before this change, entirely below the old boundary.
 
-### Latest frontier audit
+### Five-badge frontier audit
 
 The `rocket` archive contains 5,796 generations and 47,759,360 sampled policy decisions including bootstrap. The structural audit checked 371,456 nodes, all 2,048 occupied snapshots and their WRAM. The SHA-256 of the actions and parent edges was `a73111a9d9b12fc993785913033d0254c3610de19ebd9581cd4ee13cf0291b60`. Retained paths visited 117 map IDs. Of those, 107 appeared at retained endpoints. Histograms before selection recorded 139 endpoint maps. These population counts combine different histories.
 
-One retained history, node 371456 from bootstrap lane 84, spans 3,678 nodes, 59,376 decisions, 83 maps and 261 map changes. It has five badges (0x1F), 149 distinct changed event bits, stage 20, 120 wins and 269 KOs. There were 110 trainer victories and 97 distinct trainer reward credits. The Hall of Fame count was zero. Its Rainbow Badge arrived at decision 40,237, one decision earlier than in the frozen recording.
+One retained history, node 371456 from bootstrap lane 84, spans 3,678 nodes, 59,376 decisions, 83 maps and 261 map changes. It has five badges (0x1F), 149 distinct changed event bits, stage 20, 120 wins and 269 KOs. There were 110 trainer victories and 97 distinct trainer reward credits. The Hall of Fame count was zero. Its Rainbow Badge arrived at decision 40,237, one decision earlier than in the Celadon recording.
 
 | Decision on this branch | Milestone |
 | ---: | --- |
@@ -357,7 +411,41 @@ One retained history, node 371456 from bootstrap lane 84, spans 3,678 nodes, 59,
 
 At Fuchsia Center, the level-49 Ivysaur had 112,725 XP, 136/136 HP and all four moves replenished. The level-25 Kangaskhan had 89/89 HP, Comet Punch, Rage, Strength and Surf. Learning a field move is distinct from proving that the policy can navigate with it. The unbranched training lanes each ran for 93,280 decisions. Their endpoint maxima were level 11, 30 wins, zero unique trainer credits and zero badges.
 
-The recorded policy has no evaluated play beyond Celadon. The longer archive still lacks Silph Co. and its Giovanni encounter, Sabrina, Blaine, the Viridian Gym, Victory Road, the Elite Four, the Champion and the Hall of Fame. The Rocket Hideout Giovanni fight is separate from those later battles.
+## From Fuchsia to the Pokémon League
+
+The search resumed at generation 5,796 on commit `87da92c`, which includes the PTX-derived CUDA emulator from `67a1e15`. The original `rocket` directory is still the five-badge snapshot. The `plateau` copy continued the archive with the same 160 observations, bank of 2,048 machines, 64 new nodes per generation, bootstrap data and parent IDs. A training pause saves the bank atomically at a generation boundary. Resuming an earlier bank with `--revisit` keeps the current actor and numbering. Training branches and revisits are confined to the search.
+
+The scout explored Route 19, then branched again from Fuchsia to take the eastern routes through Lavender and Celadon. It bought Fresh Water on the department store roof and gave a drink to a Saffron guard. At Silph it obtained the Card Key, defeated the rival and Giovanni in separate battles, and evolved Ivysaur into Venusaur. The rival battle included a fainted starter and a win by Kangaskhan. Sabrina's four knockouts preceded the sixth badge.
+
+The route to Cinnabar went through Diglett's Cave, Route 2, Viridian and Pallet. Kangaskhan used Surf on Route 21. The scout explored the Mansion, fell from 3F to a different part of 1F and operated the basement switches to get the Secret Key and leave. It healed between Cinnabar Gym fights and defeated Blaine. These are snapshots of single retained histories from the search.
+
+| Archive | Generations | Node | Decisions | Badges | Victories | KOs | Hall of Fame teams |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| `marsh` | 6,821 | 437056 | 70,928 | 0x3F | 139 | 321 | 0 |
+| `volcano` | 7,439 | 476608 | 77,440 | 0x7F | 146 | 338 | 0 |
+| `earth` | 7,681 | 492096 | 80,736 | 0xFF | 154 | 355 | 0 |
+| `indigo` | 8,196 | 525056 | 85,808 | 0xFF | 155 | 361 | 0 |
+| `plateau` | 8,847 | 566663 | 91,232 | 0xFF | 160 | 387 | 1 |
+
+After Blaine the scout returned by Surf to Pallet, defeated Giovanni in Viridian Gym, and beat the Route 22 rival. On the selected Hall of Fame path it returned to Viridian Center, passed the Route 23 gates and reached Indigo Plateau via Victory Road. The `earth` snapshot received its badge 28 decisions after the battle. The longer history received it 25 decisions after the battle. Different branches can finish the same interaction at different times.
+
+Victory Road required moving boulders with Strength. The search read the resident map blocks and sprites from each machine. It decoded the matching ROM collision tiles and computed distances to the visible floor switches and holes. A reverse search through the terrain checks room for a push, including the tile where the player would have to stand. It ignores intervening sprites, so it can overestimate reachability. The resulting distances rank sampled states. They produce no action or path. Exploration and the actual switch bits supplied additional feedback. Outdoor entrance distances also account for one-way ledges.
+
+At Indigo Plateau, the bag was full. The selected history made space for 12 Full Restores and used two. One branch ran out of Grass attacks against Agatha's final Gengar. Adding a bonus for remaining PP on particular moves let Cut take some of the load against the other Pokémon. The winner taught Mega Drain from TM21 before Lance and Toxic from TM06 before the Champion. An earlier attempt with no Mega Drain lost Venusaur against Aerodactyl. In the final battle Venusaur faced the level-65 Charizard with only Toxic left.
+
+### Hall of Fame archive audit
+
+The plateau search added 3,051 generations. The full archive contains 72,753,152 sampled decisions including bootstrap. The audit checked all 566,720 nodes and all 2,048 occupied slots. The SHA-256 of the actions and parent edges is `4e7c0183f4f3519684964bd1a03bf89b32cd5b514f8a9476e7f5e9f3b3ad1626`. Across all histories, 171 map IDs occurred on retained paths, 160 at retained endpoints and 191 in candidate endpoint histograms. The 128 unbranched training lanes each ran for 142,096 decisions with endpoint maxima of level 14, 79 wins, zero unique trainer credits and zero badges.
+
+The final generation, 8846, saved seven Hall of Fame endpoints, nodes 566657–566663. The archive audit breaks ties by newest ID and therefore reports 566663. We chose 566657 for the student to end exactly at the first team registration, without any decisions after the terminal flag. The independent audit of the original `rocket` directory still matched the five-badge report exactly.
+
+### Training and detection changes
+
+The scout still samples its neural logits. The new priorities score the resulting experiences, including drink and guard status, lift destinations and other exits from the live warp table, encounters with item balls and leaders, actual badge and inventory changes, and switch states. Reversible switches use the current value of an event bit. Unique event credit remains cumulative. Searching a region, inspecting the current room's objects and reusing a graph of observed crossings supplies no controller input. The student receives none of the branch scores or navigation aids.
+
+On one route out of Fuchsia, trainer introductions could still show an untouched opponent from the Safari Zone. The detector now accepts a new full-health maximum or a trainer's changed slot while the old opponent is untouched. After damage, healing cannot reset the low-water mark. The search resumed from a bank preceding that battle. The live comparison checks all features from reset, including the part of the lineage created with the earlier detector.
+
+Distillation computes the 512 rotating history columns with a CUDA kernel. Each thread follows a diagonal through time with the same separate FP32 roundings as the student. On the 59,376-decision input, the recurrence alone took about 0.025 seconds versus 1.23 seconds for the PyTorch loop, with identical outputs. This measures only the fixed recurrence. The scout, encoder, readout optimization and live neural inference still use PyTorch. Distillation reduces the learning rate at low cross entropy and still requires a minimum greedy logit margin above one. The archive, distiller and evaluator release the shared GPU lock between segments and during long CPU-only passes.
 
 ## Running the experiment
 
@@ -513,7 +601,7 @@ advance_kanto_frontier 84 venture --region 134=160 --finish --settled --max-age 
 advance_kanto_frontier 36 survey --region 134=160 --finish --trees --settled --unexplored 3
 advance_kanto_frontier 72 venture --region 134=160 --finish --settled --max-age 12 --unexplored 1.5
 advance_kanto_frontier 60 venture --region 134=175 --finish --settled --max-age 7
-uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/tunnel --output target/kanto_tunnel.json
+CUDA_VISIBLE_DEVICES="" uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/tunnel --output target/kanto_tunnel.json
 ```
 
 For the additional exploration after Erika, copy the `tunnel` directory at generation 4272 to `rocket`. Keep the seed file in the parent directory. The commands record the generation counts actually completed, including interrupted segments. Interaction scores evolved during training. See the experiment log for which adjustments occurred between runs.
@@ -563,37 +651,201 @@ continue_kanto_search 24 survey --new-hm --menus --settled --max-age 8
 continue_kanto_search 48 survey --region 217=20 220=140 156=255 7=380 154=505 --settled --max-age 8 --graph --stable --return-map 154 --reverse-walks
 continue_kanto_search 12 survey --region 7=150 154=325 --settled --max-age 6 --graph --stable --return-map 154 --unexplored 2 --refresh 4
 continue_kanto_search 24 care --region 7=60 154=180 --interaction --restore-hp --return-map 89 --transfer-map 154 --settled --max-age 7
-uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/rocket --output target/kanto_frontier.json
+CUDA_VISIBLE_DEVICES="" uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/rocket --output target/kanto_frontier.json
 ```
+
+### Repeating the Fuchsia continuation
+
+Start with the original 5,796-generation `rocket` directory, its matching `target/kanto/seed.pt` and the locked `run_kanto_training` function above. The following log gives the actual generation counts, including runs stopped by a pause. The last `--max-age` on a line overrides the default of nine. The option values are training objectives. They never run during evaluation. Several scores and the trainer-introduction detector evolved during this experiment. A fresh search with the final implementation can take different branches. Use the preserved archive and the [playback procedure](#audit-and-playback) to check the reported result.
+
+<details>
+<summary>All 133 training invocations from Fuchsia to the Hall of Fame</summary>
+
+```bash
+# Use fresh output directories. This subshell exits on an existing archive.
+(
+set -eu
+export GBXCULE_SKIP_WARP_WARMUP=1 OMP_NUM_THREADS=1
+test ! -e target/kanto/plateau
+mkdir target/kanto/push
+cp -a --reflink=auto target/kanto/rocket target/kanto/plateau
+advance_plateau() {
+    local phase="$1" count="$2" focus="$3"
+    shift 3
+    cp --reflink=auto target/kanto/plateau/frontier.pt "target/kanto/push/$phase.pt"
+    run_kanto_training --name plateau --generations "$count" --focus "$focus" \
+        --settled --max-age 9 "$@"
+}
+advance_plateau coast 30 survey --region 154=10 7=125 30=260 31=410 --unexplored 3 --refresh 4
+advance_plateau east 72 survey --revisit target/kanto/rocket/frontier.pt --region 154=30 7=120 184=230 26=350 25=465 24=580 23=700 87=815 4=935 19=1050 80=1170 121=1290 77=1410 18=1530 6=1660 122=1790 127=1900 126=2100 --graph --stable --reverse-walks --return-map 4
+advance_plateau mart 42 survey --region 23=80 87=30 4=200 19=325 80=450 121=575 77=700 18=825 6=950 122=1075 123=1180 124=1290 125=1400 127=1430 136=1530 126=1650 --graph --stable --reverse-walks --return-map 6 --saffron --doors
+advance_plateau route8 12 reserve --region 19=50 80=235 121=405 77=575 18=755 6=925 122=1100 123=1275 124=1450 125=1625 127=1690 136=1810 126=2000 --saffron --doors --trainer-credit --vitality 25
+advance_plateau meowth 36 venture --region 19=50 80=235 121=405 77=575 18=755 6=925 122=1100 123=1275 124=1450 125=1625 127=1690 136=1810 126=2000 --saffron --doors --trainer-credit
+advance_plateau lass 84 venture --region 19=50 80=235 121=405 77=575 18=755 6=925 122=1100 123=1275 124=1450 125=1625 127=1690 136=1810 126=2000 --saffron --doors --trainer-credit --revisit target/kanto/push/meowth.pt
+advance_plateau roof 24 survey --region 19=50 80=235 121=405 77=575 18=755 6=925 122=1100 123=1275 124=1450 125=1625 127=1690 136=1810 126=2000 --saffron --doors --graph --stable --reverse-walks --return-map 122 --unexplored 1 --refresh 6
+advance_plateau water 36 survey --region 122=45 123=150 124=260 125=380 127=425 136=510 126=620 --saffron --doors --unexplored 2 --refresh 5
+advance_plateau guard 26 survey --region 126=10 136=120 125=155 124=190 123=225 127=275 122=385 6=500 18=620 76=730 10=875 181=1020 --doors --saffron --graph --stable --reverse-walks --return-map 18
+advance_plateau permit 10 survey --region 18=40 76=160 10=290 182=415 --saffron --doors --unexplored 1 --refresh 4
+advance_plateau saffcare 10 care --region 10=60 182=200 --interaction --restore-hp --return-map 89 --transfer-map 182 --max-age 7
+advance_plateau silph 12 venture --region 10=120 181=275 207=425 208=575 209=730 236=755 210=985 --trainer-credit --doors --evolve
+advance_plateau company 39 venture --region 10=120 181=275 207=425 208=575 209=730 236=755 210=985 --trainer-credit --doors --evolve --unexplored 4 --refresh 3
+advance_plateau stairs 31 venture --region 181=40 236=85 207=220 208=365 209=490 210=665 --trainer-credit --doors --evolve --unexplored 2 --refresh 5
+advance_plateau card_key 24 venture --region 208=80 210=155 --pickup 48 --evolve --trainer-credit --unexplored 3 --refresh 4
+advance_plateau pads 38 venture --region 210=110 208=125 233=140 --doors --trainer-credit --evolve --unexplored 5 --refresh 3
+advance_plateau ball 10 venture --region 233=55 210=250 --pickup 48 --doors --trainer-credit --evolve --unexplored 2 --refresh 5
+advance_plateau door3 25 venture --region 210=100 236=135 209=220 207=215 208=410 212=450 235=480 --silph --doors --evolve --trainer-credit --unexplored 2 --refresh 5
+advance_plateau back 42 venture --region 210=35 233=180 208=360 212=550 235=655 --silph --evolve --trainer-credit --graph --stable --reverse-walks --return-map 233
+advance_plateau reload 12 survey --region 212=20 211=85 210=125 209=165 208=215 207=260 236=305 181=460 10=620 182=780 --doors --graph --stable --reverse-walks --return-map 182 --unexplored 1 --refresh 5
+advance_plateau center2 10 care --region 10=60 182=200 --interaction --restore-hp --return-map 89 --transfer-map 182 --max-age 7
+advance_plateau third 37 venture --region 182=10 10=165 181=325 207=485 236=525 208=740 --doors --silph --evolve --trainer-credit --graph --stable --reverse-walks --return-map 181 --unexplored 1.5 --refresh 4
+advance_plateau lift3 17 venture --region 181=40 207=120 236=190 208=400 --silph --evolve --trainer-credit --graph --stable --reverse-walks --return-map 236 --unexplored 2 --refresh 3
+advance_plateau choose3 41 venture --region 181=40 207=120 236=190 208=400 212=605 235=635 --silph --doors --evolve --trainer-credit --unexplored 2 --refresh 4
+advance_plateau unlock 60 venture --region 208=120 212=320 235=390 --silph --trainer-credit --unexplored 2 --evolve --refresh 4
+advance_plateau afterrival 12 survey --region 235=10 212=95 208=220 207=345 236=495 181=650 10=820 182=995 --silph --doors --graph --stable --reverse-walks --return-map 182 --unexplored 2 --refresh 3
+advance_plateau center3 10 care --region 10=60 182=200 --interaction --restore-hp --return-map 89 --transfer-map 182 --max-age 7
+advance_plateau office 15 venture --region 182=10 10=140 181=275 236=425 207=525 208=700 212=880 235=1040 --silph --evolve --trainer-credit --graph --stable --reverse-walks --return-map 235 --unexplored 2 --refresh 3
+advance_plateau chief 39 venture --region 212=50 235=210 --silph --trainer-credit --evolve --vitality 14 --unexplored 1 --refresh 5
+advance_plateau postchief 19 survey --region 235=10 212=95 208=220 207=345 236=495 181=650 10=820 182=995 --silph --doors --graph --stable --reverse-walks --return-map 182 --evolve --unexplored 2 --refresh 3
+advance_plateau center4 10 care --region 10=60 182=200 --interaction --restore-hp --return-map 89 --transfer-map 182 --max-age 7
+advance_plateau marsh 60 venture --region 182=20 10=160 178=340 --trainer-credit --doors --vitality 16 --unexplored 4 --refresh 5
+advance_plateau sabrina 32 venture --region 178=175 --gym-leader --trainer-credit --vitality 20 --max-age 19
+advance_plateau psychic 44 venture --region 178=250 --gym-leader --trainer-credit --unexplored 3 --refresh 3 --vitality 14
+advance_plateau badge6 4 venture --region 178=90 --finish --max-age 6
+advance_plateau home6 10 survey --region 178=10 10=140 182=300 --graph --stable --reverse-walks --return-map 182 --doors --unexplored 3 --refresh 3 --max-age 14
+advance_plateau center6 10 care --region 10=60 182=200 --interaction --restore-hp --return-map 89 --transfer-map 182 --max-age 7
+advance_plateau diglett 80 survey --region 182=15 10=145 73=280 17=430 5=580 22=710 85=845 197=990 46=1130 13=1260 49=1310 1=1480 12=1610 0=1750 --doors --unexplored 4 --refresh 3
+advance_plateau trees2 21 survey --region 13=70 49=170 1=370 12=500 0=700 --trees --menus --doors --refresh 4 --unexplored 3
+advance_plateau cut2 22 survey --region 13=70 49=260 1=460 12=610 0=800 --cut --doors --menus --unexplored 2 --refresh 4 --max-age 14
+advance_plateau cut3 8 survey --region 49=30 13=92 1=270 12=450 0=630 --trees --unexplored 5 --refresh 4 --max-age 6
+advance_plateau cross2 11 survey --region 49=60 13=98 1=280 12=480 0=640 --unexplored 6 --refresh 3 --max-age 1 --revisit target/kanto/push/cut3.pt
+advance_plateau cut4 18 survey --region 13=98 1=280 12=480 0=640 --cut --menus --max-age 7 --unexplored 2 --refresh 4
+advance_plateau pallet 9 survey --region 1=70 12=210 0=360 32=560 8=790 171=940 --graph --stable --reverse-walks --return-map 0 --unexplored 2 --refresh 4 --field-move surf --menus
+advance_plateau pallet2 5 survey --region 1=70 12=210 0=360 32=560 8=790 171=940 --graph --stable --reverse-walks --return-map 0 --unexplored 2 --refresh 4
+advance_plateau ocean 15 survey --region 0=95 32=290 8=500 171=710 --field-move surf --menus --unexplored 2 --refresh 4
+advance_plateau island 6 survey --region 0=15 32=295 8=590 171=810 --axial --doors --unexplored 3 --refresh 4 --max-age 6
+advance_plateau mansion 20 survey --region 8=25 165=170 214=325 215=490 216=700 --doors --unexplored 4 --refresh 3
+advance_plateau secret 31 survey --region 165=40 214=75 215=75 216=215 --unexplored 9 --refresh 4 --max-age 23
+advance_plateau switch1 15 survey --region 214=35 215=65 165=78 216=280 --event 632=65 --doors --unexplored 6 --refresh 3 --max-age 21
+advance_plateau cellar 33 survey --region 216=250 --event 632=-70 --unexplored 6 --refresh 4
+advance_plateau statue1 7 survey --region 216=250 --event 632=-63 --statues --unexplored 1 --refresh 5 --max-age 32
+advance_plateau scientist 22 venture --region 216=240 --event 632=-95 --trainer-credit --unexplored 4 --refresh 4 --max-age 7 --vitality 10
+advance_plateau statue2 11 survey --region 216=250 --event 632=65 --statues --unexplored 1 --refresh 4 --max-age 4
+advance_plateau secret_key 4 survey --region 216=260 --event 632=46 --pickup 43 --unexplored 3 --refresh 4 --max-age 5
+advance_plateau exitkey 11 survey --region 216=105 165=265 8=435 171=600 --doors --graph --stable --reverse-walks --return-map 8 --unexplored 2 --refresh 4
+advance_plateau statue3 5 survey --region 216=105 165=265 8=435 171=600 --event 632=-52 --statues --max-age 11
+advance_plateau climb 26 survey --region 216=105 165=265 8=435 171=600 --event 632=-46 --doors --unexplored 2 --refresh 3 --max-age 5
+advance_plateau statue4 9 survey --region 216=235 165=190 8=480 171=640 --event 632=110 --statues --max-age 17 --unexplored 1 --refresh 3
+advance_plateau outside 17 survey --region 216=105 165=185 8=435 171=600 --event 632=120 --doors --unexplored 2 --refresh 3 --max-age 5
+advance_plateau outside2 8 survey --region 216=105 165=185 8=435 171=600 --event 632=120 --graph --stable --reverse-walks --return-map 165 --unexplored 3 --refresh 3 --max-age 7
+advance_plateau heal7entry 8 survey --region 8=250 171=440 --doors
+advance_plateau center7 10 care --region 8=60 171=200 --interaction --restore-hp --return-map 89 --transfer-map 171 --max-age 7
+advance_plateau volcano 66 venture --region 171=15 8=190 166=390 --doors --gym-leader --trainer-credit --vitality 17 --unexplored 4 --refresh 4
+advance_plateau home7 18 survey --region 166=50 8=200 171=360 --graph --stable --reverse-walks --return-map 171 --doors --unexplored 1 --refresh 3 --max-age 9 --event 685=95
+advance_plateau home7a 5 survey --region 166=50 8=200 171=360 --graph --stable --reverse-walks --return-map 171 --unexplored 1 --refresh 3 --max-age 9 --event 685=95 --max-age 5
+advance_plateau center8 10 care --region 8=60 171=200 --interaction --restore-hp --return-map 89 --transfer-map 171 --max-age 7
+advance_plateau blaine 38 venture --region 171=20 8=145 166=305 --gym-leader --trainer-credit --vitality 44 --unexplored 4 --refresh 4 --event 686=60 665=95
+advance_plateau blainetry 29 venture --region 166=185 --gym-leader --trainer-credit --vitality 12 --unexplored 1 --refresh 5 --event 686=60 665=95 --spread --max-age 18
+advance_plateau homevolcano 7 survey --region 166=80 8=260 171=440 --graph --stable --reverse-walks --return-map 171 --unexplored 2 --refresh 3 --max-age 6
+advance_plateau center9 10 care --region 8=60 171=200 --interaction --restore-hp --return-map 89 --transfer-map 171 --max-age 7
+advance_plateau north 9 survey --region 171=10 8=130 32=300 0=540 12=680 1=850 45=1040 --field-move surf --menus --unexplored 3 --refresh 4
+advance_plateau viridian 25 survey --region 32=180 0=370 12=520 1=680 41=840 --graph --stable --reverse-walks --return-map 41 --unexplored 2 --refresh 4 --max-age 6
+advance_plateau center10 10 care --region 1=60 41=200 --interaction --restore-hp --return-map 89 --transfer-map 41 --max-age 7
+advance_plateau earth 18 venture --region 41=20 1=175 45=360 --doors --gym-leader --event 81=120 --trainer-credit --vitality 14 --unexplored 4 --refresh 4 --max-age 5
+advance_plateau earth2 100 venture --region 41=20 1=175 45=360 --gym-leader --event 81=120 --trainer-credit --vitality 14 --unexplored 4 --refresh 4 --max-age 19
+advance_plateau chief2 63 venture --region 45=185 --gym-leader --event 81=100 87=65 89=85 --trainer-credit --vitality 15 --max-age 6 --unexplored 3 --refresh 4
+advance_plateau home8 7 survey --region 45=80 1=250 41=410 --graph --stable --reverse-walks --return-map 41 --unexplored 2 --refresh 4
+advance_plateau center11 10 care --region 1=60 41=200 --interaction --restore-hp --return-map 89 --transfer-map 41 --max-age 7
+advance_plateau rival22 43 venture --region 41=20 1=145 33=320 193=505 34=690 108=905 --event 1318=80 1328=20 1329=20 1330=20 --unexplored 4 --refresh 4 --max-age 5 --trainer-credit --vitality 23
+advance_plateau rival22b 87 venture --region 41=20 1=145 33=320 193=505 34=690 108=905 --event 1318=80 1328=20 1329=20 1330=20 --unexplored 1 --refresh 4 --max-age 5 --rival --trainer-credit --vitality 22 --max-age 32
+advance_plateau home22 6 survey --region 33=90 1=240 41=420 --graph --stable --reverse-walks --return-map 41 --event 1318=170 --unexplored 2 --refresh 4 --max-age 8
+advance_plateau center12 10 care --region 1=60 41=200 --interaction --restore-hp --return-map 89 --transfer-map 41 --max-age 7
+advance_plateau gates 20 survey --region 41=20 1=145 33=320 193=505 34=690 108=905 --event 1318=80 1328=25 1329=25 1330=25 1331=25 1332=25 1333=25 1334=25 --unexplored 4 --refresh 4 --max-age 5 --doors
+advance_plateau gates2 52 survey --region 41=20 1=145 33=320 193=505 34=690 108=905 --event 1318=80 1328=25 1329=25 1330=25 1331=25 1332=25 1333=25 1334=25 --unexplored 7 --refresh 4 --max-age 5 --revisit target/kanto/push/gates.pt
+advance_plateau gates3 15 survey --region 41=20 1=145 33=320 193=505 34=690 108=905 --event 1318=80 1328=25 1329=25 1330=25 1331=25 1332=25 1333=25 1334=25 --unexplored 1 --refresh 4 --max-age 5 --entrances --max-age 22
+advance_plateau gates4 11 survey --region 193=25 34=245 108=615 --event 1328=25 1329=25 1330=25 1331=25 1332=25 1333=25 1334=25 --unexplored 3 --refresh 4 --max-age 6 --axial --field-move surf
+advance_plateau gates5 9 survey --region 193=25 34=245 108=615 --event 1328=25 1329=25 1330=25 1331=25 1332=25 1333=25 1334=25 --unexplored 3 --refresh 4 --max-age 6 --axial --entrances
+advance_plateau strength1 3 survey --region 108=210 --field-move strength --menus --event 2327=40 --max-age 6
+advance_plateau rock1 12 survey --region 108=260 194=800 --boulders --event 2327=285 --max-age 12
+advance_plateau road2 20 survey --region 108=105 194=390 198=640 --event 2327=75 1336=75 --doors --unexplored 4 --refresh 3 --max-age 6
+advance_plateau road2b 19 venture --region 108=105 194=390 198=640 --event 2327=78 1336=75 --trainer-credit --unexplored 5 --refresh 4 --max-age 10 --vitality 15
+advance_plateau ladder2 5 survey --region 108=90 194=400 198=660 --event 2327=120 --doors --max-age 21
+advance_plateau strength2 2 survey --region 194=240 --field-move strength --menus --max-age 9
+advance_plateau rock2 4 survey --region 194=320 198=945 --boulders --event 1336=285 1343=285 --max-age 14
+advance_plateau road3 18 survey --region 194=150 198=425 --event 1336=90 --doors --unexplored 4 --refresh 4 --max-age 6
+advance_plateau road3b 10 venture --region 194=150 198=465 --event 1336=100 --trainer-credit --unexplored 6 --refresh 4 --max-age 17 --spread --vitality 14
+advance_plateau strength3 5 survey --region 198=260 --field-move strength --menus --max-age 5
+advance_plateau rock3 20 survey --region 198=390 --boulders --event 1632=280 1638=280 --max-age 9
+advance_plateau drop 21 survey --region 198=375 194=120 --drop --event 1632=100 1638=680 --unexplored 5 --refresh 3 --max-age 6
+advance_plateau cross3 40 venture --region 198=375 194=120 --event 1632=110 1638=650 --trainer-credit --unexplored 8 --refresh 4 --max-age 23 --vitality 12
+advance_plateau descent 2 survey --region 198=80 194=400 --event 1638=130 1343=320 --unexplored 3 --refresh 4 --max-age 3
+advance_plateau strength4 5 survey --region 194=315 --event 1638=60 --field-move strength --menus --max-age 3
+advance_plateau rock4 8 survey --region 194=460 --boulders --event 1638=130 1343=850 --max-age 8 --unexplored 1 --refresh 3
+advance_plateau lastladder 3 survey --region 194=90 198=380 34=750 9=950 174=1160 --event 1343=100 --doors --unexplored 4 --refresh 3 --max-age 5
+advance_plateau indigo 18 survey --region 198=180 194=200 34=495 9=700 174=930 --doors --unexplored 5 --refresh 3 --max-age 2
+advance_plateau indigo2 12 survey --region 198=180 194=179 34=550 9=765 174=965 --unexplored 7 --refresh 3 --max-age 4 --revisit target/kanto/push/indigo.pt
+advance_plateau lobby 8 survey --region 9=210 174=415 --doors
+advance_plateau center13 10 care --region 9=60 174=200 --interaction --restore-hp --return-map 89 --transfer-map 174 --max-age 7
+advance_plateau mart2 29 survey --region 174=280 --medicine buy --menus --max-age 20
+advance_plateau mart3 40 survey --region 174=280 --medicine buy --menus --max-age 21
+advance_plateau shop 2 survey --region 174=280 --medicine buy --max-age 31
+advance_plateau lorelei 14 reserve --region 174=170 245=520 246=620 --medicine buy --event 2273=140 --vitality 29 --trainer-credit --max-age 6 --doors --unexplored 2 --refresh 4
+advance_plateau lorelei2 23 reserve --region 174=170 245=510 246=560 --event 2273=110 --vitality 26 --trainer-credit --max-age 5 --doors --unexplored 2 --refresh 4
+advance_plateau ice 23 reserve --region 245=290 --event 2273=130 --trainer-credit --max-age 6
+advance_plateau bruno 20 reserve --region 245=100 246=370 --event 2281=120 --trainer-credit --vitality 12 --max-age 7
+advance_plateau agatha 103 reserve --region 246=100 247=360 --event 2289=120 --trainer-credit --vitality 26 --max-age 12
+advance_plateau ghosts 18 reserve --revisit target/kanto/push/agatha.pt --region 246=100 247=360 --event 2289=120 --trainer-credit --vitality 62 --keep-pp 75=13 22=6 --max-age 10
+advance_plateau spare 62 reserve --region 247=360 --event 2289=120 --trainer-credit --vitality 22 --keep-pp 75=11 22=3 --max-age 7
+advance_plateau lance 49 reserve --region 247=100 113=380 --event 2297=150 2302=120 --trainer-credit --vitality 25 --max-age 10 --keep-pp 75=17 22=5
+advance_plateau drain 52 survey --revisit target/kanto/push/lance.pt --region 247=245 113=221 --event 2289=135 --teach-tm 21 --menus --keep-pp 75=12 22=9 --max-age 8
+advance_plateau drain2 6 survey --revisit target/kanto/push/lance.pt --region 247=245 113=210 --event 2289=135 --teach-tm 21 --keep-pp 75=12 22=9 --max-age 6
+advance_plateau dragons 7 reserve --region 247=90 113=360 --event 2297=150 2302=120 --trainer-credit --vitality 29 --max-age 10 --keep-pp 75=20 72=5 22=3
+advance_plateau aero 16 reserve --revisit target/kanto/push/dragons.pt --region 247=100 113=170 --event 2297=150 2302=120 --trainer-credit --vitality 29 --max-age 8 --teach-tm 21 --keep-pp 75=19 72=5 22=3
+advance_plateau lance2 4 reserve --region 113=200 --event 2297=150 2302=150 --trainer-credit --vitality 21 --max-age 8
+advance_plateau dragonhp 5 reserve --region 113=260 --event 2297=140 2302=140 --trainer-credit --vitality 114 --max-age 4 --keep-pp 72=6
+advance_plateau health2 40 reserve --revisit target/kanto/push/dragonhp.pt --region 113=260 --event 2297=140 2302=140 --trainer-credit --vitality 103 --max-age 2 --keep-pp 72=6
+advance_plateau recover 6 survey --region 113=250 120=120 --event 2297=120 --medicine heal --menus --max-age 7
+advance_plateau toxic 6 survey --region 113=250 120=120 --event 2297=120 --teach-tm 6 --max-age 2 --vitality 67 --keep-pp 15=4
+advance_plateau rival 12 reserve --region 113=200 120=275 118=500 --event 2305=155 --trainer-credit --vitality 23 --teach-tm 6 --max-age 3
+advance_plateau champ 18 reserve --region 120=300 118=590 --event 2305=155 --trainer-credit --vitality 112 --keep-pp 15=14 --max-age 4
+advance_plateau champ2 72 reserve --revisit target/kanto/push/champ.pt --region 120=300 118=590 --event 2305=155 --finish --vitality 96 --keep-pp 15=9 --max-age 5
+advance_plateau fire 24 venture --region 120=240 118=530 --event 2305=155 --finish --vitality 42 --max-age 7
+)
+```
+
+</details>
 
 ## Audit and playback
 
-The following commands use the four-badge node from this experiment. The audit reads every saved parent edge. It checks the root hashes, initial observations, step continuity, monotonic stages, agreement of recorded actions with the next observation, complete feature equality at branch joins and agreement of occupied GPU slots with their saved endpoints. The edge digest covers the seed actions, IDs, parent IDs and actions. This is an internal consistency check across the archive. The selected paths have independent end-to-end playthroughs. Other archive branches receive structural checks only. The continuous training lanes use an evolving stochastic policy and are separate from the frozen evaluation.
+Run these commands from the repository root with the local game files, the matching seed and plateau archive, and the shared library built by `blood/build_rl.sh`. They use the Hall of Fame node from this experiment. The default output paths replace any earlier policy and recording. Preserve existing runs before reusing those paths. The audit reads every saved parent edge. It checks the root hashes, initial observations, step continuity, monotonic stages, agreement of recorded actions with the next observation, complete feature equality at branch joins and agreement of occupied GPU slots with their saved endpoints. The edge digest covers the seed actions, IDs, parent IDs and actions. This is an internal consistency check across the archive. The selected paths have independent end-to-end playthroughs. Other archive branches receive structural checks only. The continuous training lanes use an evolving stochastic policy and are separate from the frozen evaluation.
 
 To avoid assembling a fictional trajectory from different population peaks, the audit also traces one retained branch. Among occupied slots it prioritizes Hall of Fame teams, badges, stage, event count, lead level, total wins and party HP in that order, breaking ties by newest node. This is the `representative` field. Its map coverage includes the intermediate observations of its own ancestors only. Its inventory and HP are from that slot's WRAM. The independent `peaks` field may refer to several nodes. The representative’s `timeline` records the first observation of each milestone, changes of party size, and the most recent trainer victory with its individual knockouts before each new badge. The separate party list includes both the roster ID and the per-member record, moves, PP, level and health. The audit checks the party level sum and actual HM move flags in every occupied slot.
 
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
-uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/tunnel --output target/kanto_tunnel.json
-flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/distill_blood_kanto.py 273665 --path target/kanto/tunnel
+export GBXCULE_SKIP_WARP_WARMUP=1 OMP_NUM_THREADS=4
+CUDA_VISIBLE_DEVICES="" uv run --no-sync python tools/audit_blood_kanto.py --path target/kanto/plateau --output target/kanto_plateau.json
+flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/distill_blood_kanto.py 566657 --path target/kanto/plateau
 flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/eval_blood_kanto.py --record 2 --audit
-uv run --no-sync python tools/render_blood_kanto.py
-uv run --no-sync python tools/render_blood_kanto.py --verify-only
-uv run --no-sync python tools/verify_blood_kanto.py --path target/kanto/tunnel --video
-flock /tmp/t3-gb10-gpu.lock uv run --no-sync pytest -q tests/test_blood_ppo.py tests/test_blood_kanto.py tests/test_blood_kanto_cpu.py
+CUDA_VISIBLE_DEVICES="" uv run --no-sync python tools/render_blood_kanto.py
+CUDA_VISIBLE_DEVICES="" uv run --no-sync python tools/render_blood_kanto.py --verify-only
+CUDA_VISIBLE_DEVICES="" uv run --no-sync python tools/verify_blood_kanto.py --path target/kanto/plateau --video
 ```
 
-Evaluation without `--audit` needs only the exported policy, the root, the ROM and the built library. Video encoding needs ffmpeg with libx264, ffprobe and DejaVu fonts. The renderer uses the native PPU captures from the same live evaluation. It samples two frames per decision, scales 160 × 144 pixels to 640 × 576 with nearest neighbor, and adds the HUD below. The video is silent and accelerated. Chapter markers point to the recorded frames used for the main milestone screenshots. The first and last frames are held briefly. During an in-game fade, the PNG index records both the triggering decision and the nearby clear screenshot. The full video retains the fades.
+Evaluation without `--audit` needs only the exported policy, the root, the ROM and the built library. Video encoding needs ffmpeg with libx264, ffprobe and DejaVu fonts. The renderer uses the native PPU captures from the same live evaluation. It samples two frames per decision, scales 160 × 144 pixels to 640 × 576 with nearest neighbor, and adds the HUD below. The video is silent and accelerated. Chapter markers point to the recorded frames used for the main milestone screenshots. The first and last frames are held briefly. For short fades the PNG index distinguishes the triggering decision from the nearby clear screenshot. At the end, the game registers the team during a longer fade. The Hall of Fame chapter starts on the last clear dialogue frame. The separate registration still shows the pale screen and the updated HUD. The video retains the fade and ends at registration, before the credits.
 
 | Local file under `target/` | Contents |
 | --- | --- |
-| `kanto/seed.pt` and `kanto/rocket/lineage-*.pt` | Bootstrap machines and observations, then per-generation observations, decisions and parent links |
+| `kanto/seed.pt` and `kanto/plateau/lineage-*.pt` | Bootstrap machines and observations, then per-generation observations, decisions and parent links |
 | `kanto/league/frontier.pt` and `kanto/league/train.jsonl` | Resumable bank, continuous lanes, optimizer and RNG state, plus experiment log |
 | `kanto_league.json` | Verified three-badge parent tree, map coverage and per-metric maxima over archived endpoints |
 | `kanto/tunnel/frontier.pt` and `kanto/tunnel/train.jsonl` | Four-badge bank and cumulative log used to select node 273665 |
 | `kanto_tunnel.json` | Parent and coverage audit for the four-badge archive |
-| `kanto/rocket/frontier.pt` and `kanto/rocket/train.jsonl` | Resumable bank and cumulative log after Celadon Gym |
-| `kanto_frontier.json` | Latest archive audit, including one retained lineage and independent population peaks |
+| `kanto/rocket/frontier.pt` and `kanto/rocket/train.jsonl` | Original five-badge bank and cumulative log at Fuchsia Center |
+| `kanto_frontier.json` | Five-badge archive audit |
+| `kanto/{marsh,volcano,earth,indigo}/` | Training snapshots after badges six, seven and eight and arrival at Indigo Plateau |
+| `kanto/plateau/frontier.pt` and `kanto/plateau/train.jsonl` | Final bank and cumulative search history |
+| `kanto_plateau.json` | Hall of Fame archive audit, including a representative lineage and independent population peaks |
+| `kanto/celadon/` | Earlier continuous recording, policy and evidence at four badges |
 | `kanto/thunder/` | Earlier continuous recording, policy and evidence at three badges |
 | `kanto/cascade/` | Earlier continuous recording, policy and evidence at two badges |
 | `kanto_proof.json` | CPU cross-check of the checkpoint, archive ancestry, greedy actions, trace and frame hashes |
@@ -605,12 +857,35 @@ Evaluation without `--audit` needs only the exported policy, the root, the ROM a
 | `kanto_rl_run.milestones.json` | Screenshot filenames, timestamps, video frame numbers and SHA-256 digests |
 | `kanto_rl_run.mp4`, `kanto_rl_run.ffprobe.json` and `kanto_milestones/` | H.264 recording, stream metadata and PNG stills |
 
-For each trace row, base64-decode `wram_xor_zlib`, decompress with zlib and XOR the result with the previous image. Start from 8,192 zero bytes. The SHA-256 of the reconstructed image must equal `wram_sha256`. Address C000 is offset zero. The verifier reads map, coordinates, badge mask, quest flags, bag slots, Hall of Fame count and the event-bit union again from those bytes. It checks each party and battle field against raw WRAM, verifies the parcel transaction, the first four gym leaders’ teams and defeat flags, the fossil and ticket, and obtaining, teaching and using Cut. The lock bits must both be set in the Gym before the Thunder Badge. Each knockout and victory must match the battle RAM.
+For each trace row, base64-decode `wram_xor_zlib`, decompress with zlib and XOR the result with the previous image. Start from 8,192 zero bytes. The SHA-256 of the reconstructed image must equal `wram_sha256`. Address C000 is offset zero. The verifier reads map, coordinates, badge mask, quest flags, bag slots, Hall of Fame count and the event-bit union again from those bytes. It checks each party and battle field against raw WRAM, verifies the parcel transaction, all eight gym teams and defeat flags, the fossil and ticket, and obtaining, teaching and using Cut. It also checks the two earlier Giovanni fights, the Silph and Route 22 rival fights, the five League rosters, the order of their defeat flags and the Hall of Fame registration. The lock bits must both be set in the Gym before the Thunder Badge. Each knockout and victory must match the battle RAM.
 
-The additional CPU checker traces the archived parent files back to the original bootstrap, checks the audit sidecar and computes every greedy action once more from the policy and those observations. It does not change the inputs to the live game. With `--video` it checks each PNG against the corresponding native capture, verifies chapter timing and frame counts, and compares the decoded H.264 frames with those PNGs. The movie comparison allows for lossy encoding. The ROM, save, training snapshots and media are local only.
+The additional CPU checker traces the archived parent files back to the original bootstrap, checks the audit sidecar and computes every greedy action once more from the policy and those observations. When the selected node still occupies a bank slot, the checker also compares the entire final WRAM against that slot. A continued search can reuse slots while retaining immutable parent links. It does not change the inputs to the live game. With `--video` it checks each PNG against the corresponding native capture, verifies chapter timing and frame counts, and compares the decoded H.264 frames with those PNGs. The movie comparison allows for lossy encoding. The ROM, save, training snapshots and media are local only.
 
 ## Verification on GB10
 
-- Blood check and lint passed, along with 35 CPU/CLI and 10 CUDA tests.
-- All 63 tests across the parcel, Kanto CUDA and Kanto CPU files passed in the CUDA-enabled environment. These include rollouts with PyTorch synchronization debugging enabled and updates, archive integrity, synthetic signal fixtures and native recording parity.
-- The CPU project check passed with 510 tests, 101 skips and two Dreamer configuration warnings. Ruff passed. Pyright had zero errors and six missing-source warnings for optional Gymnasium and PufferLib imports.
+For the Python tests, use the same inherited lock as the trainer. On the shared GB10 the following pytest hook yielded between tests. The separate `blood/test_cuda.sh` runner locks its own executables.
+
+```sh
+flock --no-fork /tmp/t3-gb10-gpu.lock uv run --no-sync python - <<'PYTHON'
+import time
+import pytest
+from gbxcule.rl.blood_kanto_env import share_gpu
+
+class Handoff:
+    last = 0.0
+
+    def pytest_runtest_teardown(self, item, nextitem):
+        if time.monotonic() - self.last >= 1.5:
+            share_gpu()
+            self.last = time.monotonic()
+
+raise SystemExit(pytest.main([
+    "-q", "tests/test_blood_ppo.py", "tests/test_blood_kanto.py",
+    "tests/test_blood_kanto_cpu.py",
+], plugins=[Handoff()]))
+PYTHON
+```
+
+- Blood check and lint passed. All 48 Blood tests passed with the shared GPU lock on the test executables. The separate CUDA suite passed all 10 tests.
+- The three Python files above passed 86 tests, including recording parity, archive integrity, trainer introduction, terrain, item and move selection scores, and bitwise equivalence of the fixed recurrence.
+- Ruff format and lint passed for the Makefile's `src bench tools tests` scope. Pyright reported zero errors and six missing-source warnings for optional Gymnasium and PufferLib imports.

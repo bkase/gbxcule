@@ -13,7 +13,14 @@ import numpy as np
 import torch
 
 from gbxcule.core.action_codec import POKERED_PUFFER_V1_ID, get_action_codec
-from gbxcule.rl.blood_kanto_env import ROM_SHA, START_SHA, STORY, KantoEnv, share_gpu
+from gbxcule.rl.blood_kanto_env import (
+    ROM_SHA,
+    START_SHA,
+    STORY,
+    KantoEnv,
+    cpu_phase,
+    share_gpu,
+)
 from gbxcule.rl.blood_kanto_policy import Student
 
 ACTIONS = get_action_codec(POKERED_PUFFER_V1_ID).action_names
@@ -51,7 +58,7 @@ def play(checkpoint: Path, record: int, extra: int = 0):
         obs[t + 1].copy_(env.senses[0])
         ram[t + 1].copy_(env.wram[0])
         actions[t].copy_(a[0])
-        if t % 320 == 319 or t + 1 == count:
+        if t % 96 == 95 or t + 1 == count:
             torch.cuda.set_sync_debug_mode("default")
             row = obs[t + 1].cpu()
             print(
@@ -128,7 +135,12 @@ def audit(ram, obs, actions):
                 cut_tile=w[0xD4D],
                 gym_locks=w[0x1773] & 3,
                 bag=bag,
+                quantities=list(w[0x131F : 0x131F + 2 * len(bag) : 2]),
                 party=w[0x1163],
+                surfing=w[0x1700] == 2,
+                strength=bool(w[0x1728] & 1),
+                guard_pass=bool(w[0x1728] & 64),
+                active_species=w[0x1014],
                 species=w[0x116B],
                 level=lead,
                 hp=hp,
@@ -179,6 +191,11 @@ def audit(ram, obs, actions):
 
 def evaluate(args):
     ram, obs, actions, frames = play(args.checkpoint, args.record, args.extra)
+    with cpu_phase():
+        write_results(args, ram, obs, actions, frames)
+
+
+def write_results(args, ram, obs, actions, frames):
     # Optional training provenance is accessed only after the last decision.
     comparison = None
     if args.audit:

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from gbxcule.rl.blood_cuda import LIBRARY
+from gbxcule.rl.blood_cuda import LIBRARY, kanto_memory
 from gbxcule.rl.blood_dyna import KantoDyna
 from gbxcule.rl.blood_kanto_env import FEATURES, SENSES, Frontier, KantoEnv
 from gbxcule.rl.blood_kanto_policy import Student
@@ -30,6 +30,20 @@ def env():
 def sense(env):
     # Exercise only the detector, without executing any game instructions.
     env.observe(torch.zeros(env.n, dtype=torch.uint8, device="cuda"))
+
+
+@torch.no_grad()
+def test_native_student_memory_matches_every_recurrent_step():
+    model = Student().cuda()
+    x = torch.randn(1031, 512, device="cuda")
+    h = torch.zeros_like(x[:1])
+    expected = []
+    for row in x.split(1):
+        h = model.memory(row, h)
+        expected.append(h)
+    assert torch.equal(kanto_memory(x, model.sign), torch.cat(expected))
+    with pytest.raises(ValueError):
+        kanto_memory(x[:, ::2], model.sign)
 
 
 def test_root(env):
@@ -275,3 +289,28 @@ def test_wild_reveal_rebases_full_hp_only_before_damage(env):
     w[:, 0x1057] = 0
     sense(env)
     assert env.senses[0, [80, 81, 86]].tolist() == [80, 1, 1]
+
+
+def test_trainer_intro_can_replace_stale_safari_opponent_once(env):
+    w = env.wram
+    w[:, 0x1057] = 2
+    w[:, 0xF0B] = 0
+    w[:, 0xFF3] = 25
+    w[:, 0xFE7] = w[:, 0xFF5] = 89
+    sense(env)
+    # Route 8 initially displayed the previous full-health Kangaskhan.
+    w[:, 0xFF3] = 24
+    w[:, 0xFE7] = w[:, 0xFF5] = 57
+    sense(env)
+    assert env.senses[0, 80].item() == 0
+    w[:, 0xFE7] = 15
+    sense(env)
+    assert env.senses[0, 80].item() == 42
+    w[:, 0xFE7] = w[:, 0xFF5] = 89
+    sense(env)
+    w[:, 0xFF5] = 57
+    w[:, 0xFE7] = 0
+    sense(env)
+    w[:, 0x1057] = 0
+    sense(env)
+    assert env.senses[0, [80, 81, 86]].tolist() == [57, 1, 1]

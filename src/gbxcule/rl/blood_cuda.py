@@ -36,6 +36,7 @@ def _lib() -> ct.CDLL:
         "fit": "uupppppppppffff",
         "kanto_fit": "uupppppppppffff",
         "kanto": "uuupppppppp",
+        "kanto_memory": "uppp",
     }.items():
         func = getattr(lib, "rl_" + name)
         func.argtypes = [ct.c_void_p, *(types[t] for t in signature)]
@@ -63,6 +64,15 @@ def check(x: Tensor, dtype: torch.dtype, shape: tuple[int, ...]) -> None:
         or x.numel() > 0xFFFFFFFF
     ):
         raise ValueError(f"Expected contiguous {dtype} {shape} on current CUDA device")
+
+
+def kanto_memory(x: Tensor, sign: Tensor) -> Tensor:
+    """Distillation-only batch equivalent of Student.memory from a zero state."""
+    check(x, torch.float32, (len(x), 512))
+    check(sign, torch.float32, (512,))
+    history = torch.empty_like(x)
+    launch("kanto_memory", len(x), x, sign, history)
+    return history
 
 
 def packed2bpp_to_bf16(

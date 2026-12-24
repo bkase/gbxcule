@@ -484,6 +484,26 @@ def test_trainer_progress_excludes_wild_victories_and_parent_damage():
     assert trainer_progress(s).tolist() == [0, 37, 8.5]
 
 
+def test_move_reserves_follow_observed_moves_across_slots_and_switches():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import move_reserves
+
+    s = np.zeros((4, 160), np.float32)
+    s[:, 72:76] = [
+        [75, 45, 15, 22],
+        [22, 75, 15, 45],
+        [75, 45, 15, 22],
+        [4, 99, 70, 57],
+    ]
+    s[:, 76:80] = [[2, 40, 30, 4], [4, 2, 0, 39], [0, 40, 30, 1], [15, 20, 15, 5]]
+    weights = np.zeros(256)
+    weights[[75, 22]] = [11, 3]
+    before = s.copy()
+    assert move_reserves(s, weights).tolist() == [34, 34, 3, 0]
+    np.testing.assert_array_equal(s, before)
+
+
 def test_tower_progress_separates_recovery_encounter_and_rescue():
     import numpy as np
 
@@ -640,3 +660,367 @@ def test_new_hm_requires_inventory_and_ignores_skills_known_by_any_member():
     before = w.copy()
     assert new_hm_progress(w).tolist() == [0, 24, 34, 39, 48, 0, 34, 48, 0]
     assert np.array_equal(before, w)
+
+
+def test_teaching_requires_the_machine_menu_or_a_live_move_on_the_lead():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import tm_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0x131D:0x1320] = [1, 221, 1]
+    w[:, 0x10E0] = 72
+    w[1:5, 0x107D] = 3
+    w[1, 0x131F] = 0
+    w[2, 0x1057] = 2
+    w[3, 0xF92] = 1
+    w[5:, 0x131D] = 0
+    w[5:, 0x1176] = 72
+    w[6, 0x1163] = 1
+    before = w.copy()
+    assert tm_progress(w, 21, 72).tolist() == [0, 0, 0, 48, 54, 0, 120]
+    np.testing.assert_array_equal(w, before)
+
+
+def test_saffron_permission_requires_drink_or_guard_flag():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import saffron_access
+
+    w = np.zeros((8, 8192), np.uint8)
+    w[:, 0x131D] = 1
+    w[:, 0x131E] = [0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x3C, 0x3D, 0]
+    w[:6, 0x131F] = 1
+    w[5, 0x131D] = 0
+    w[7, 0x1728] = 0x40
+    v = saffron_access(w)
+    assert v[1] == v[2] == v[3] < v[7]
+    assert (v[[0, 4, 5, 6]] == 0).all() and v[1] > 0
+
+
+def test_exit_bonus_uses_only_current_warps_and_priorities():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import door_progress
+
+    regions = np.zeros(256)
+    regions[[122, 127, 136, 255]] = [1, 2, 3, 4]
+    w = np.zeros((6, 8192), np.uint8)
+    w[:, 0x135E] = 127
+    w[:, 0x13AE] = 1
+    w[:, 0x13AF:0x13B3] = [8, 1, 0, 136]
+    w[:, 0x1361:0x1363] = [6, 1]
+    w[1, 0x1361] = 9
+    w[2, 0x13B2] = 122
+    w[3, 0x13B2] = 255
+    w[4, 0x13AE] = 0
+    w[5, 0x13AE] = 2
+    w[5, 0x13B3:0x13B7] = [6, 1, 0, 136]
+    before = w.copy()
+    v = door_progress(w, regions)
+    assert 0 < v[0] < v[1] < v[5]
+    assert (v[2:5] == 0).all()
+    np.testing.assert_array_equal(w, before)
+
+
+def test_item_ball_requires_live_sprite_or_inventory_slot():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import pickup_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0x14E1] = 1
+    w[:, 0x110] = 61
+    w[:, 0x1504] = 48
+    w[:, 0x214:0x216] = [9, 14]
+    w[:, 0x1361:0x1363] = [5, 9]
+    w[1, 0x1361] = 10
+    w[2, 0x14E1] = 0
+    w[3, 0x110] = 24
+    w[4, 0x1504] = 43
+    w[5:, 0x131E:0x1320] = [48, 1]
+    w[6, 0x131D] = 1
+    before = w.copy()
+    v = pickup_progress(w, 48)
+    assert 0 < v[1] < v[0] == v[5] < v[6]
+    assert (v[2:5] == 0).all()
+    np.testing.assert_array_equal(w, before)
+
+
+def test_silph_objective_keeps_doors_and_victories_distinct():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import silph_progress
+
+    w = np.zeros((6, 8192), np.uint8)
+    for row, event in enumerate([1800, 1801, 1856, 1928, 1935], 1):
+        w[row:, 0x1747 + event // 8] |= 1 << (event % 8)
+    scores = silph_progress(w)
+    assert scores[0] == 0
+    assert (np.diff(scores) > 0).all()
+
+
+@pytest.mark.parametrize(
+    ("skill", "move", "flag", "bit", "field"),
+    [("surf", 57, 0x1700, 2, 3), ("strength", 70, 0x1728, 1, 5)],
+)
+def test_field_credit_requires_a_learned_move_and_its_badge(
+    skill, move, flag, bit, field
+):
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import field_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0x1356] = 16 if skill == "surf" else 8
+    w[:, 0x1163] = 2
+    w[:, 0x1173 + 44 + 3] = move
+    w[:, 0x1367] = 0 if skill == "surf" else 17
+    w[:, 0xFC6] = 0x14
+    w[:, 0xD3D] = field
+    w[1:, 0xD41] = 1
+    w[2:5, flag] = bit
+    w[3, 0x1356] = 0
+    w[4, 0x1163] = 1
+    w[5, 0xD41] = 255
+    w[6, 0x1057] = 2
+    v = field_progress(w, skill)
+    assert 0 < v[0] == v[5] < v[1] < v[2]
+    assert v[3] == v[4] == v[6] == 0
+
+
+def test_evolution_priority_expires_on_cancellation():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import evolution_progress
+
+    w = np.zeros((6, 8192), np.uint8)
+    w[:, 0x116B] = 9
+    w[:, 0xCD3] = w[:, 0x1121] = 1
+    w[:4, 0x1057] = 2
+    w[0, 0xFE7] = 70
+    w[1, 0xCD3] = 0
+    w[2, 0x1121] = 0
+    w[5, 0x116B] = 154
+    credit = evolution_progress(w)
+    assert (credit[:3] == 0).all()
+    assert 0 == credit[4] < credit[3] < credit[5]
+
+
+def test_gym_credit_tracks_only_a_present_leader_or_completed_badge():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import leader_progress
+
+    w = np.zeros((8, 8192), np.uint8)
+    w[:, 0x135E] = 166
+    w[:, 0x14E1] = 1
+    w[:, 0x1504] = 200 + 39
+    w[:, 0x214:0x216] = [12, 12]
+    w[:, 0x1361:0x1363] = [8, 7]
+    w[1, 0x1362] = 6
+    w[2, 0x1362] = 4
+    w[3, 0x14E1] = 0
+    w[4, 0x1504] = 200 + 38
+    w[5, 0x135E] = 165
+    w[6, 0x1057] = 2
+    w[6, 0x1031] = 39
+    w[7, 0x1356] = 64
+    before = w.copy()
+    v = leader_progress(w)
+    assert (v[2:6] == 0).all()
+    assert 0 < v[1] < v[0] < v[6] < v[7]
+    np.testing.assert_array_equal(w, before)
+
+
+def test_gate_dialogue_and_lift_selection_can_span_generations():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import door_progress, saffron_access
+
+    w = np.zeros((4, 8192), np.uint8)
+    w[:, 0x135E] = [76, 236, 127, 123]
+    w[1, 0xC5C:0xC62:2] = [181, 207, 208]
+    w[2:, 0xC5C:0xC62:2] = [122, 123, 124]
+    assert saffron_access(w).tolist() == [105, 0, 0, 0]
+    assert door_progress(w, np.zeros(256)).tolist() == [0, 7, 7, 0]
+
+
+def test_live_map_changes_affect_only_the_matching_outside_door_and_switch():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import door_progress, statue_progress
+
+    regions = np.zeros(256)
+    regions[8] = 100
+    w = np.zeros((4, 8192), np.uint8)
+    w[:, 0x135E] = 165
+    w[:, 0x13AE] = 1
+    w[:, 0x13B2] = 255
+    w[:, 0x1365] = [8, 10, 255, 0]
+    w[:, 0x1367] = 22
+    w[:, 0xFC6] = 0x3D
+    w[1, 0x1367] = 0
+    w[2, 0x1057] = 1
+    w[3, 0xFC6] = 1
+    before = w.copy()
+    assert door_progress(w, regions).tolist() == [20, 0, 0, 0]
+    assert statue_progress(w).tolist() == [21, 0, 0, 0]
+    np.testing.assert_array_equal(w, before)
+
+
+def test_boulder_score_requires_space_for_the_push_and_respects_walls():
+    import numpy as np
+
+    from gbxcule.rl.blood_kanto_terrain import terrain_distances
+
+    floor = np.ones((5, 8), dtype=bool)
+    floor[:, 5] = False
+    targets = np.zeros_like(floor)
+    targets[2, 3] = True
+    distance = terrain_distances(floor, targets, pushing=True)
+    assert distance[2, 3] == 0
+    assert distance[2, 2] == 1
+    assert distance[1, 1] == 3
+    assert np.isinf(distance[:, 0]).all()
+    assert np.isinf(distance[:, 4:]).all()
+    # A player could stand against a wall and walk left, but a boulder
+    # next to that wall cannot be pushed away from it.
+    floor[2, 2] = False
+    blocked = terrain_distances(floor, targets, pushing=True)
+    assert np.isinf(blocked[2, 2]) and blocked[2, 1] > distance[2, 1]
+
+
+def test_rival_approach_needs_both_the_local_encounter_and_waiting_flag():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import rival_progress
+
+    w = np.zeros((4, 8192), np.uint8)
+    w[:, 0x135E] = [33, 33, 33, 34]
+    w[:, 0x160A] = [0, 4, 4, 4]
+    w[:, 0x1747 + 1319 // 8] = [128, 128, 64, 128]
+    assert rival_progress(w).tolist() == [0, 26, 0, 0]
+
+
+def test_cave_bonus_reads_only_active_and_present_boulders(tmp_path, monkeypatch):
+    import numpy as np
+
+    from gbxcule.rl.blood_kanto_terrain import CaveBoulders
+
+    monkeypatch.chdir(tmp_path)
+    rom = bytearray(0x70000)
+    rom[0x17AC:0x17AF] = bytes([5, 0x2D, 255])
+    rom[0x6D0C0:0x6D0E0] = bytes([5] * 32)
+    rom[0x6D0D4] = 0x2D
+    (tmp_path / "red.gb").write_bytes(rom)
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0x135E] = 108
+    w[:, 0x1367:0x136A] = [17, 3, 4]
+    w[:, 0x6E8 + 4 * 10 + 5] = 1
+    w[:, 0x1728] = 1
+    w[:, 0x14E1] = 1
+    w[:, 0x110] = 63
+    w[:, 0x214:0x216] = [6, 6]
+    w[1, 0x215] = 7
+    w[2, 0x215] = 4
+    w[3, 0x1728] = 64
+    w[4, 0x14E1] = 0
+    w[5, 0x1057] = 2
+    w[6, 0x135E] = 197
+    before = w.copy()
+    scores = CaveBoulders()(w)
+    assert 0 < scores[0] < scores[1]
+    assert (scores[2:] == 0).all()
+    np.testing.assert_array_equal(w, before)
+
+
+def test_outdoor_distance_respects_one_way_ledges():
+    import numpy as np
+
+    from gbxcule.rl.blood_kanto_terrain import terrain_distances
+
+    floor = np.array([[1], [0], [1], [1]], dtype=bool)
+    goal = np.array([[0], [0], [0], [1]], dtype=bool)
+    ledges = ~floor
+    downhill = terrain_distances(floor, goal, ledges=ledges)
+    uphill = terrain_distances(floor, goal[::-1], ledges=ledges)
+    assert downhill[0, 0] == 2 and np.isinf(uphill[3, 0])
+
+
+def test_medicine_score_checks_live_stacks_and_restored_health():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import medicine_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0x131D] = 1
+    w[:, 0x131E] = 16
+    w[:, 0x131F] = [0, 1, 9, 9, 9, 9, 9]
+    w[3, 0x131D] = 0
+    w[4, 0x131D] = 20
+    w[4, 0x131E] = 17
+    w[:, 0x118E] = 200
+    w[5:, 0x116D] = 200
+    w[6, 0x116F] = 0x40
+    before = w.copy()
+    supply = medicine_progress(w, "buy")
+    assert supply[4] < supply[0] == supply[3] < supply[1] < supply[2]
+    heal = medicine_progress(w, "heal")
+    assert heal[2] == heal[6] < heal[5]
+    np.testing.assert_array_equal(w, before)
+
+
+@pytest.mark.parametrize("flag", [2297, 2302])
+def test_league_proof_checks_duplicate_dragonair_and_requires_all_wins(
+    monkeypatch, flag
+):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from tools.render_blood_kanto import verify_league
+
+    rows: list[dict[str, object]] = [dict(step=0, battle=0, wins=0, kos=0, hof=0)]
+    for species, level in [(22, 58), (89, 56), (89, 56), (171, 60), (66, 62)]:
+        rows.append(
+            dict(
+                step=len(rows),
+                wins=0,
+                kos=len(rows),
+                battle=2,
+                trainer=47,
+                enemy_species=species,
+                enemy_level=level,
+                new_event_ids=[],
+            )
+        )
+    rows.append(dict(step=6, map_id=113, wins=1, hof=0, new_event_ids=[flag]))
+    verify_league(rows, {flag: 6})
+    with pytest.raises(AssertionError):
+        verify_league(rows, {flag: 6, 2305: 5})
+    rows[3]["enemy_level"] = 55
+    with pytest.raises(AssertionError):
+        verify_league(rows, {flag: 6})
+    rows[3]["enemy_level"] = 56
+    rows.append(dict(step=7, hof=1, map_id=118, mask=255))
+    with pytest.raises(AssertionError):
+        verify_league(rows, {flag: 6})
+
+
+def test_post_play_proof_reads_the_matching_slot_only(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    from tools.verify_blood_kanto import retained_wram
+
+    assert retained_wram(tmp_path, 16) is None
+    ram = torch.zeros(2, 24576, dtype=torch.uint8)
+    ram[1].fill_(123)
+    ram[1, 8192:16384].fill_(42)
+    torch.save(
+        dict(ids=torch.tensor([17, 16]), bank=dict(ram=ram)),
+        tmp_path / "frontier.pt",
+    )
+    assert retained_wram(tmp_path, 16) == hashlib.sha256(bytes([42]) * 8192).hexdigest()
+    assert retained_wram(tmp_path, 15) is None
