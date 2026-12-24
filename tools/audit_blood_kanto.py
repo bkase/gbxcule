@@ -101,6 +101,11 @@ def audit(path: Path):
         active_slots=int(valid.sum()),
         maps=sorted(seen_maps),
         endpoint_maps=np.unique(locations[:, 0]).tolist(),
+        # Histograms cover all 384 branch endpoints before selection. They
+        # include candidates whose full trajectories were not kept.
+        sampled_endpoint_maps=sorted(
+            {int(m) for row in log.values() for m in row["maps"]}
+        ),
         continuous_training_lanes=dict(
             lanes=len(continuous),
             decisions_per_lane=int(continuous[0, 85]),

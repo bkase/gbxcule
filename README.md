@@ -6,7 +6,7 @@ Adapting [CuLE: GPU-Accelerated Atari Emulation for Reinforcement Learning](http
 
 **24 million FPS. 400,000x realtime. >3x faster than SOTA. On a home GPU.**
 
-Pokemon Red complete. Built in 5 days with a cybernetic forge (LLM-assisted development with strong automated verification). Read more in [the blog post](https://bkase.dev/posts/cuda-gameboy-emulator).
+The emulator supports Pokémon Red. Built in 5 days with a cybernetic forge (LLM-assisted development with strong automated verification). Read more in [the blog post](https://bkase.dev/posts/cuda-gameboy-emulator).
 
 ## Performance
 
@@ -25,6 +25,12 @@ No cheating: the GPU executes divergent instruction streams across warp lanes vi
 | PyBoy + PufferLib | 5,366      | 64        |
 
 For the separate Blood CPU and CUDA backends, the [GB10 benchmarks](blood/README.md#cuda) report emulated frames per second on Tetris and Pokémon Red with preloaded actions, including packed rendering.
+
+## Kanto exploration with Blood CUDA
+
+A frozen recurrent policy earned **the Boulder and Cascade Badges in one continuous game** from the post-starter save. It delivered Oak's Parcel, crossed Viridian Forest, defeated Brock, obtained the Helix Fossil in Mt. Moon and beat Misty with a level-22 Ivysaur. The 13,264-decision run reproduced a trajectory discovered by neural policies exploring from their own saved experiences. The result covers one deterministic start. Six badges and the Pokémon League remain open.
+
+The [Kanto experiments and playback guide](blood/KANTO.md) describes the training curriculum, the archive and continuous evaluation separately, and how to verify the recorded WRAM and video.
 
 ## Oak's Parcel from reinforcement learning
 
@@ -210,7 +216,7 @@ The emulator was built to enable GPU-native RL training on Pokemon Red. While I 
 **Training scripts** in `tools/`:
 
 ```bash
-# Sync PPO for Oak's Parcel quest (most recent, recommended starting point)
+# Original sync PPO for Oak's Parcel
 uv run python tools/rl_train_ppo_parcel.py
 
 # Async PPO variant
@@ -220,11 +226,11 @@ uv run python tools/rl_train_async_parcel.py
 uv run python tools/rl_train_gpu.py
 ```
 
-### What Didn't Work (and Why)
+### Earlier experiments
 
 We tried PPO, A2C, and DreamerV3 on the Oak's Parcel delivery quest. DreamerV3 could learn a world model but was sample-inefficient for this shaped problem. PPO with exploration bonuses showed promise on short navigation stages but hit walls on the full quest. Pokemon Red RL remains hard due to long credit assignment and sparse rewards.
 
-The emulator and training infrastructure work. The RL problem is unsolved. If you're excited about Pokemon RL, this is a solid foundation — start with Stage 1 (Exit Oak's lab) and the sync PPO setup.
+The later [Blood PPO and Dyna run](blood/PPO.md) solved parcel delivery from the post-starter save. [Kanto exploration](blood/KANTO.md) builds on that checkpoint. Full-game completion remains open.
 
 ## Project Structure
 

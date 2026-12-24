@@ -277,11 +277,82 @@ def render(args):
     total = log["steps"]
     assert stride and frames.shape == (1 + total * stride, 144, 160)
     args.screens.mkdir(exist_ok=True, parents=True)
-    for j, (i, label) in enumerate(sorted(milestones(rows, frames, stride)), 1):
+    # Seekable chapters refer to the exact captured frame used for the PNG.
+    # The first frame is held for 30 ticks, hence 29 extra ticks thereafter.
+    titles = {
+        "parcel_pickup": "Oak's Parcel",
+        "pokedex": "Delivery and Pokédex",
+        "first_wild_win": "First wild victory",
+        "brock_geodude": "Brock · Geodude",
+        "brock_onix": "Brock · Onix",
+        "badge_1": "Boulder Badge",
+        "evolution_9": "Ivysaur",
+        "mt_moon_fossil": "Mt. Moon fossil",
+        "misty_staryu": "Misty · Staryu",
+        "misty_starmie": "Misty · Starmie",
+        "badge_2": "Cascade Badge",
+    }
+    chapters = {0: name(rows[0])}
+    index = []
+    for j, (event_step, label) in enumerate(
+        sorted(milestones(rows, frames, stride)), 1
+    ):
+        # The game's fade to white often coincides with the RAM update.
+        # Evolution text precedes that update. Victory is visible after it.
+        # Keep the event and screenshot timestamps separate in the index.
+        direction = -1 if label.startswith("evolution_") else 1
+        i = event_step
+        for distance in range(6):
+            candidate = event_step + direction * distance
+            if (
+                not 0 <= candidate <= total
+                or rows[candidate]["map_id"] != rows[event_step]["map_id"]
+            ):
+                break
+            if np.std(frames[candidate * stride]) >= 0.6:
+                i = candidate
+                break
         stem = re.sub("[^a-z0-9]+", "_", label.lower())
-        compose(frames[i * stride], rows[i], total).save(
-            args.screens / f"{j:02}_{stem}_{i:05}.png"
+        path = args.screens / f"{j:02}_{stem}_{i:05}.png"
+        compose(frames[i * stride], rows[i], total).save(path)
+        tick = i * stride + 29 if i else 0
+        index.append(
+            dict(
+                step=i,
+                event_step=event_step,
+                file=path.name,
+                seconds=round(tick / 30, 3),
+                frame=tick,
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
         )
+        if label in titles:
+            chapters[tick] = titles[label]
+        elif label in {
+            "Route 2",
+            "Viridian Forest",
+            "Pewter City",
+            "Pewter Gym",
+            "Route 3",
+            "Mt. Moon 1F",
+            "Mt. Moon B2F",
+            "Cerulean City",
+            "Cerulean Gym",
+        }:
+            chapters[tick] = label
+    args.output.with_suffix(".milestones.json").write_text(
+        json.dumps(index, indent=2) + "\n"
+    )
+    metadata = args.output.with_suffix(".ffmetadata")
+    starts = sorted(chapters)
+    ends = [*starts[1:], len(frames) + 88]
+    metadata.write_text(
+        ";FFMETADATA1\n"
+        + "".join(
+            f"[CHAPTER]\nTIMEBASE=1/30\nSTART={t}\nEND={end}\ntitle={chapters[t]}\n"
+            for t, end in zip(starts, ends, strict=True)
+        )
+    )
     cmd = [
         "ffmpeg",
         "-nostdin",
@@ -298,6 +369,14 @@ def render(args):
         "30",
         "-i",
         "pipe:0",
+        "-f",
+        "ffmetadata",
+        "-i",
+        str(metadata),
+        "-map",
+        "0:v:0",
+        "-map_chapters",
+        "1",
         "-an",
         "-c:v",
         "libx264",
@@ -324,10 +403,23 @@ def render(args):
             raise RuntimeError("Encoding failed")
     info = json.loads(
         subprocess.check_output(
-            ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(args.output)]
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_streams",
+                "-show_chapters",
+                "-of",
+                "json",
+                str(args.output),
+            ]
         )
     )
-    (stream,) = info["streams"]
+    (stream,) = [s for s in info["streams"] if s["codec_type"] == "video"]
+    assert all(s["codec_type"] != "audio" for s in info["streams"])
+    assert [c["tags"]["title"] for c in info["chapters"]] == [
+        chapters[t] for t in starts
+    ]
     assert (
         stream["codec_name"] == "h264" and (stream["width"], stream["height"]) == SIZE
     )
