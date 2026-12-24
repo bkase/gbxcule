@@ -72,12 +72,75 @@ def check_snapshots(bank, ids, initial: bytes):
         np.frombuffer(initial[0x1747:0x1887], dtype=np.uint8), bitorder="little"
     )
     assert np.all((initial_flags ^ flags) <= seen)
+    # A key drop and its pickup are separate. Report possession in current
+    # machines, ignoring unused slots and counting each item once per bag.
+    bag = ram[:, 0x131E:0x1346:2]
+    quantity = ram[:, 0x131F:0x1347:2]
+    occupied = (np.arange(20) < ram[:, 0x131D, None]) & (quantity > 0)
+    presence = {
+        f"0x{item:02X}": int(((bag == item) & occupied).any(1).sum())
+        for item in np.unique(bag[occupied])
+    }
     return dict(
         wram_sha256=hashlib.sha256(ram.tobytes()).hexdigest(),
         slots=len(s),
+        bags_with_item=presence,
         changed_event_ids=np.flatnonzero(seen.any(0)).tolist(),
         flags_set_in_every_slot=np.flatnonzero(flags.all(0)).tolist(),
         slot_ids=ids[valid].tolist(),
+    )
+
+
+def frontier_branch(bank, active, parent, trainer_counts, root_maps, segments):
+    """Report a single retained path, separate from independent metric maxima."""
+    valid = np.flatnonzero(active > 0)
+    senses = bank["senses"].numpy()
+    priority = (
+        "hof_teams",
+        "badges",
+        "stage",
+        "events",
+        "lead_level",
+        "wins",
+        "party_hp",
+    )
+    rank = tuple(senses[valid, FEATURES.index(k)] for k in reversed(priority))
+    slot = valid[np.lexsort((active[valid], *rank))[-1]]
+    node = int(active[slot])
+    s = senses[slot]
+    w = bank["ram"][slot, 8192:16384].numpy().tobytes()
+    branch = []
+    cursor = node
+    while cursor > root_maps.shape[1]:
+        g, i = divmod(cursor - root_maps.shape[1] - 1, 64)
+        branch.append(segments[g][:, i])
+        cursor = int(parent[cursor])
+    assert 0 < cursor <= root_maps.shape[1]
+    # Each segment's initial observation matches the preceding endpoint and
+    # has already been checked. Count it only once at the join.
+    path = np.concatenate([root_maps[:, cursor - 1], *reversed(branch)])
+    assert len(path) == s[85] + 1 and path[-1] == w[0x135E]
+    count = min(w[0x131D], 20)
+    items = [w[0x131E + 2 * i] for i in range(count) if w[0x131F + 2 * i]]
+    return dict(
+        node=node,
+        bootstrap=cursor,
+        ancestors=len(branch) + 1,
+        steps=len(path) - 1,
+        map=int(path[-1]),
+        maps=np.unique(path).tolist(),
+        transitions=int(np.count_nonzero(path[1:] != path[:-1])),
+        metrics={k: int(s[FEATURES.index(k)]) for k in METRICS},
+        trainer_victories=int(trainer_counts[node]),
+        milestones=[k for j, k in enumerate(STORY) if s[113 + j]],
+        bag=items,
+        badge_mask=w[0x1356],
+        species=w[0x116B],
+        hp=int.from_bytes(w[0x116C:0x116E], "big"),
+        max_hp=int.from_bytes(w[0x118D:0x118F], "big"),
+        moves=list(w[0x1173:0x1177]),
+        pp=list(w[0x1188:0x118C]),
+        wram_sha256=hashlib.sha256(w).hexdigest(),
     )
 
 
@@ -93,7 +156,9 @@ def audit(path: Path):
     assert np.array_equal(roots[0], np.broadcast_to(roots[0, 0], roots[0].shape))
     assert roots[0, 0, 85] == 0 and roots[0, 0, 48] == 0
     assert np.array_equal(roots[-1], seed["machines"]["senses"].numpy())
-    seen_maps = set(np.rint(roots[..., 0] * 255).astype(int).ravel().tolist())
+    root_maps = np.rint(roots[..., 0] * 255).astype(np.uint8)
+    seen_maps = set(root_maps.ravel().tolist())
+    segments = []
     total = ckpt["gen"]
     ends = np.zeros((n + 1 + total * 64, len(FEATURES)), np.float32)
     ends[1 : n + 1] = roots[-1]
@@ -113,7 +178,8 @@ def audit(path: Path):
         assert np.array_equal(ids, n + 1 + 64 * g + np.arange(64))
         assert (ancestors > 0).all() and (ancestors < ids[0]).all()
         assert np.array_equal(obs[0], ends[ancestors]), g
-        seen_maps.update(np.rint(obs[..., 0] * 255).astype(int).ravel().tolist())
+        segments.append(np.rint(obs[1:, :, 0] * 255).astype(np.uint8))
+        seen_maps.update(segments[-1].ravel().tolist())
         ends[ids] = obs[-1]
         parent[ids] = ancestors
         trainer_counts[ids] = trainer_counts[ancestors] + trainer_wins(obs)
@@ -168,6 +234,9 @@ def audit(path: Path):
         ),
         milestones=milestones,
         peaks=peaks,
+        representative=frontier_branch(
+            ckpt["bank"], active, parent, trainer_counts, root_maps, segments
+        ),
         parents=parent.tolist(),
     )
 

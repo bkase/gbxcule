@@ -161,6 +161,11 @@ def test_snapshot_audit_validates_ram_and_history():
     bank["senses"][0, 51] = 1
     data = check_snapshots(bank, ids, bytes(8192))
     assert data["slots"] == 1
+    bank["ram"][0, 8192 + 0x131D : 8192 + 0x1326] = torch.tensor(
+        [3, 0x4A, 1, 0x4A, 1, 0x48, 0, 0x49, 1]
+    )
+    inventory = check_snapshots(bank, ids, bytes(8192))
+    assert inventory["bags_with_item"] == {"0x4A": 1}
     assert data["flags_set_in_every_slot"] == data["changed_event_ids"] == [152]
     bank["history"][0, 4] = 0
     with pytest.raises(AssertionError):
@@ -393,3 +398,73 @@ def test_tree_crossing_is_learned_per_map_from_local_observations():
     assert seen(w).tolist() == [14, 24, 0, 0, 0]
     w[0, 0x1362] = 255
     assert seen(w)[0] == 0
+
+
+def test_hideout_ranking_separates_key_drop_from_actual_inventory():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import hideout_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    # A stale bag slot and a zero quantity give no possession bonus.
+    w[:, 0x131E] = 0x4A
+    w[1:, 0x1747 + 0x6A0 // 8] = [64, 64, 64, 96, 224, 224]
+    w[2:, 0x131D] = 1
+    w[3:, 0x131F] = 1
+    w[6, 0x131D] = 2
+    w[6, 0x1320:0x1322] = [0x48, 1]
+    before = w.copy()
+    assert hideout_progress(w).tolist() == [0, 40, 40, 140, 165, 200, 300]
+    assert np.array_equal(before, w)
+
+
+def test_lift_uses_in_game_warp_destinations_and_ignores_cursor():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import lift_progress
+
+    w = np.zeros((7, 8192), np.uint8)
+    w[:, 0x135E] = 203
+    w[:, 0x13AE] = 2
+    w[:, 0x13B2] = w[:, 0x13B6] = 200
+    w[1:3, 0xC5C:0xC62:2] = [199, 200, 202]
+    w[2, 0xC26] = 2
+    w[3:, 0x13B2] = 202
+    w[4:, 0x13B6] = 202
+    w[5, 0x13AE] = 3
+    w[6, 0x135E] = 200
+    regions = np.zeros(256)
+    regions[203], regions[202] = 100, 200
+    before = w.copy()
+    assert lift_progress(w, regions).tolist() == [0, 8, 8, 0, 40, 0, 0]
+    assert np.array_equal(before, w)
+
+
+def test_frontier_branch_keeps_map_counts_and_metrics_on_one_lineage():
+    import numpy as np
+
+    from tools.audit_blood_kanto import frontier_branch
+
+    bank = dict(
+        ram=torch.zeros(3, 16384, dtype=torch.uint8), senses=torch.zeros(3, SENSES)
+    )
+    ids = np.array([3, 67, -1])
+    parent = np.zeros(68, int)
+    parent[3], parent[67] = 2, 3
+    counts = np.zeros(68, int)
+    counts[67] = 1
+    roots = np.array([[40, 40], [1, 0]], np.uint8)
+    segments = [np.array([[0], [2]]), np.array([[54], [54]])]
+    s = bank["senses"]
+    s[:, 85] = torch.tensor([3, 5, 0])
+    s[:, 50] = torch.tensor([0, 1, 8])
+    s[:, 51] = torch.tensor([55, 10, 0])
+    bank["ram"][1, 8192 + 0x135E] = 54
+    bank["ram"][1, 8192 + 0x1356] = 1
+    out = frontier_branch(bank, ids, parent, counts, roots, segments)
+    assert out["node"] == 67 and out["bootstrap"] == 2
+    assert out["steps"] == 5 and out["transitions"] == 3
+    assert out["maps"] == [0, 2, 40, 54]
+    metrics = out["metrics"]
+    assert isinstance(metrics, dict)
+    assert metrics["events"] == 10 and out["trainer_victories"] == 1

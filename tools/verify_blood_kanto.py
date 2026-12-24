@@ -247,7 +247,7 @@ def verify_media(base: Path, proof):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--path", type=Path, default=Path("target/kanto/league"))
+    parser.add_argument("--path", type=Path, default=Path("target/kanto/tunnel"))
     parser.add_argument("--base", type=Path, default=Path("target"))
     parser.add_argument(
         "--video", action="store_true", help="Check H.264 and indexed PNGs"

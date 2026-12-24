@@ -50,6 +50,8 @@ NAMES = {
     72: "Day Care",
     73: "Route 6 Gate",
     74: "South Entrance",
+    77: "West Entrance",
+    80: "East Entrance",
     81: "Rock Tunnel Center",
     82: "Rock Tunnel 1F",
     88: "Bill's House",
@@ -70,12 +72,16 @@ NAMES = {
     103: "Cabins 2F",
     104: "Cabins B1F",
     119: "Underground",
-    121: "Underground",
+    121: "West Underground",
     133: "Celadon Center",
     134: "Celadon Gym",
+    135: "Game Corner",
     141: "Lavender Center",
+    **{141 + i: f"Pokémon Tower {i}F" for i in range(1, 8)},
     163: "Old Rod House",
     196: "Trade House",
+    **{198 + i: f"Rocket Hideout B{i}F" for i in range(1, 5)},
+    203: "Hideout Lift",
     232: "Rock Tunnel B1F",
 }
 QUEST_EVENTS = {
@@ -211,6 +217,7 @@ def verify(log):
         (1, 54, 34, 119, ((169, 12), (34, 14))),
         (2, 65, 35, 191, ((27, 18), (152, 21))),
         (4, 92, 36, 359, ((6, 21), (84, 18), (85, 24))),
+        (8, 134, 37, 425, ((190, 29), (30, 24), (187, 29))),
     ]:
         if not last & bit:
             continue
@@ -250,6 +257,12 @@ def verify(log):
             assert any(
                 r["map_id"] == 92 and r["gym_locks"] == 3 for r in rows[entered:thunder]
             )
+    if last & 8:
+        rainbow = next(r["step"] for r in rows if r["mask"] & 8)
+        assert any(
+            r["map_id"] == 134 and r["tileset"] == 7 and r["cut_tile"] == 0x50
+            for r in rows[:rainbow]
+        )
     print("Verified WRAM at", len(rows), "decisions including reset")
 
 
@@ -258,10 +271,14 @@ def name(r):
     return NAMES.get(m, f"Map {m}")
 
 
+def game_image(shades):
+    game = Image.fromarray(PALETTE[shades])
+    return game.resize((640, 576), Image.Resampling.NEAREST)
+
+
 def compose(shades, r, total):
     canvas = Image.new("RGB", SIZE, INK)
-    game = Image.fromarray(PALETTE[shades])
-    canvas.paste(game.resize((640, 576), Image.Resampling.NEAREST))
+    canvas.paste(game_image(shades))
     d = ImageDraw.Draw(canvas)
 
     def text(x, y, label, size=16, color=LIGHT, mono=False, anchor="lm"):
@@ -283,7 +300,7 @@ def compose(shades, r, total):
         )
     )
     if r["badges"] and not r["hof"]:
-        phase = {1: "BOULDER", 3: "CASCADE", 7: "THUNDER"}.get(
+        phase = {1: "BOULDER", 3: "CASCADE", 7: "THUNDER", 15: "RAINBOW"}.get(
             r["mask"], f"{r['badges']} BADGES"
         )
         if "fossil" in r["milestones"] and r["mask"] == 1:
@@ -301,6 +318,7 @@ def compose(shades, r, total):
                 34: "BROCK",
                 35: "MISTY",
                 36: "SURGE",
+                37: "ERIKA",
                 42: "RIVAL",
             }.get(r["trainer"], phase)
     d.rounded_rectangle((360, 592, 619, 626), 7, fill=GOLD if r["battle"] else ACCENT)
@@ -387,6 +405,14 @@ def milestones(rows, frames, stride):
             and "cut" in r["milestones"]
         ):
             yield t, "cut_tree"
+        if (
+            r["map_id"] == 134
+            and r.get("cut_tile") == 0x50
+            and prev.get("cut_tile") != 0x50
+        ):
+            yield t, "gym_cut"
+        if r["map_id"] == 21 and prev["map_id"] == 82:
+            yield t, "rock_tunnel_exit"
         if 117 in r["moves"] and 117 not in prev["moves"]:
             yield t, "bide"
         if 75 in r["moves"] and 75 not in prev["moves"]:
@@ -402,6 +428,9 @@ def milestones(rows, frames, stride):
                 (36, 6): "surge_voltorb",
                 (36, 84): "surge_pikachu",
                 (36, 85): "surge_raichu",
+                (37, 190): "erika_victreebel",
+                (37, 30): "erika_tangela",
+                (37, 187): "erika_vileplume",
             }
             if (
                 enemy in labels
@@ -468,6 +497,12 @@ def render(args):
         "second_switch": "Both switches",
         "surge_raichu": "Lt. Surge · Raichu",
         "badge_3": "Thunder Badge",
+        "rock_tunnel_exit": "Rock Tunnel exit",
+        "gym_cut": "Cut in Celadon Gym",
+        "erika_victreebel": "Erika · Victreebel",
+        "erika_tangela": "Erika · Tangela",
+        "erika_vileplume": "Erika · Vileplume",
+        "badge_4": "Rainbow Badge",
     }
     chapters = {0: name(rows[0])}
     index = []
@@ -524,6 +559,16 @@ def render(args):
             "S.S. Anne 1F",
             "Captain's Room",
             "Vermilion Gym",
+            "Route 9",
+            "Route 10",
+            "Rock Tunnel 1F",
+            "Rock Tunnel B1F",
+            "Lavender Town",
+            "Route 8",
+            "West Underground",
+            "Route 7",
+            "Celadon City",
+            "Celadon Gym",
         }:
             chapters[tick] = label
     args.output.with_suffix(".milestones.json").write_text(
@@ -578,9 +623,16 @@ def render(args):
     ]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
         assert proc.stdin is not None
+        # The HUD is constant within a decision. Only the native image
+        # changes between its samples.
+        canvas = None
         for i, frame in enumerate(frames):
             t = (i + stride - 1) // stride
-            buf = compose(frame, rows[t], total).tobytes()
+            if canvas is None or (i - 1) % stride == 0:
+                canvas = compose(frame, rows[t], total)
+            else:
+                canvas.paste(game_image(frame))
+            buf = canvas.tobytes()
             proc.stdin.write(
                 buf * (30 if i == 0 else 60 if i == len(frames) - 1 else 1)
             )

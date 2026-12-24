@@ -129,6 +129,39 @@ def hm_progress(w):
     return 8 * visiting + 13 * selected + 34 * teaching
 
 
+def hideout_progress(w):
+    """Distinguish the Lift Key drop from possession and the boss reward."""
+    flags = w[:, 0x1747 + 0x6A0 // 8]
+    items = w[:, 0x131E:0x1346:2]
+    occupied = (np.arange(20) < w[:, 0x131D, None]) & (w[:, 0x131F:0x1347:2] != 0)
+    key = (occupied & (items == 0x4A)).any(1)
+    scope = (occupied & (items == 0x48)).any(1)
+    return (
+        40 * ((flags & 0x40) != 0)
+        + 100 * key
+        + 25 * ((flags & 0x20) != 0)
+        + 35 * ((flags & 0x80) != 0)
+        + 100 * scope
+    )
+
+
+def lift_progress(w, regions):
+    """Credit a floor selected by the game before the actor leaves the lift.
+
+    The two exit records are updated by the floor menu. Never set an exit,
+    supply a menu index, or assume that entering the lift reached a floor.
+    """
+    room = w[:, 0x135E]
+    first, second = w[:, 0x13B2], w[:, 0x13B6]
+    ready = (room == 203) & (w[:, 0x13AE] == 2) & (first == second)
+    # wElevatorWarpMaps is scratch memory outside the menu. Recognize all
+    # three destination IDs together, independent of the current cursor.
+    floors = np.sort(w[:, 0xC5C:0xC62:2], axis=1)
+    menu = (floors == [199, 200, 202]).all(1)
+    selected = np.clip((regions[first] - regions[room]) * 0.4, 0, 60)
+    return np.where(ready, 8 * menu + selected, 0)
+
+
 def lock_progress(w):
     """Prefer still-open locks over a past attempt that was reset."""
     flags = w[:, 0x1747 + 352 // 8]
@@ -1048,6 +1081,14 @@ def train(args):
         context = hm_progress
     elif args.cut:
         context = cut_progress
+    elif args.lift:
+
+        def lift_score(w):
+            return hideout_progress(w) + lift_progress(w, regions)
+
+        context = lift_score
+    elif args.hideout:
+        context = hideout_progress
     elif args.trees:
         context = ObservedTrees()
     elif args.locks:
@@ -1325,6 +1366,16 @@ if __name__ == "__main__":
         help="Include facing and menu state in observed return contexts",
     )
     field_context = parser.add_mutually_exclusive_group()
+    field_context.add_argument(
+        "--lift",
+        action="store_true",
+        help="Include the hideout lift's selected destination",
+    )
+    field_context.add_argument(
+        "--hideout",
+        action="store_true",
+        help="Credit the Lift Key, door and Silph Scope",
+    )
     field_context.add_argument(
         "--locks", action="store_true", help="Prefer current lock state in Vermilion"
     )
