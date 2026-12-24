@@ -516,3 +516,38 @@ def test_revisit_cutoff_follows_node_ids_and_survives_resume():
         eligible_slots(bank, 0)
     with pytest.raises(ValueError, match="Invalid"):
         eligible_slots(bank, 3)
+
+
+def test_flute_progress_uses_adjacent_live_sprites_and_occupied_bag_slots():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import flute_progress
+
+    w = np.zeros((10, 8192), np.uint8)
+    w[:, 0x135E] = 23
+    w[:, 0x1361] = 9
+    w[:, 0x1362] = 12
+    w[:, 0x214:0x216] = [13, 17]
+    w[:, 0x110] = 67
+    w[1:, 0x14E1] = 1
+    w[1, 0x215] = 18
+    w[:, 0x1324:0x1326] = [0x49, 1]
+    w[3:, 0x131D] = 4
+    w[3:, 0xF8B:0xF8D] = [0x1D, 0xD3]
+    w[3:, 0x112A] = 4
+    w[3:, 0xC28] = 2
+    w[4:, 0xC36] = 2
+    w[4:, 0xC26] = 1
+    w[5:, 0xC2C] = 1
+    w[5:, 0xF91] = 0x49
+    w[6, 0x1325] = 0
+    w[7, 0x1747 + 1166 // 8] = 64
+    w[8, 0x135E] = 27
+    w[8, 0x1747 + 1224 // 8] = 1
+    w[9, 0x1747 + 1166 // 8] = 128
+    before = w.copy()
+    assert flute_progress(w).tolist() == [0, 0, 0, 50, 56, 61, 0, 65, 65, 0]
+    assert np.array_equal(w, before)
+    w[7:, 0x1057] = 1
+    w[7:, 0xFE5] = 0x84
+    assert flute_progress(w)[-3:].tolist() == [78, 78, 0]

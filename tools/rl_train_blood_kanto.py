@@ -162,6 +162,53 @@ def lift_progress(w, regions):
     return np.where(ready, 8 * menu + selected, 0)
 
 
+def flute_progress(w):
+    """Rank interactions with a sleeping Snorlax, independent of its location.
+
+    Picture 67 is the one-based index of SnorlaxSprite in this ROM's
+    SpriteSheetPointerTable. Sprite map coordinates include a 4-tile border.
+    Only an adjacent object and a real inventory slot can give menu credit.
+    """
+    sprite = w[:, 0x110:0x200:16]
+    present = (sprite == 67) & (np.arange(15) < w[:, 0x14E1, None])
+    dy = w[:, 0x214:0x300:16].astype(int) - 4 - w[:, 0x1361, None]
+    dx = w[:, 0x215:0x300:16].astype(int) - 4 - w[:, 0x1362, None]
+    adjacent = (present & (np.abs(dx) + np.abs(dy) == 1)).any(1)
+    index = np.arange(20)
+    flute = (
+        (w[:, 0x131E:0x1346:2] == 0x49)
+        & (w[:, 0x131F:0x1347:2] > 0)
+        & (index < w[:, 0x131D, None])
+    )
+    scroll = w[:, 0xC36, None].astype(int)
+    line = scroll + w[:, 0xC26, None]
+    # wListPointer must point to the actual bag and wListCount must
+    # agree with the live inventory. Other menus share the cursor and
+    # scroll fields. Rank partial progress through the observed listing.
+    bag_list = (
+        (w[:, 0xF8B] == 0x1D)
+        & (w[:, 0xF8C] == 0xD3)
+        & (w[:, 0x112A] == w[:, 0x131D])
+        & (w[:, 0xC28] == 2)
+    )
+    distance = np.where(flute, np.abs(index - line), 20).min(1)
+    access = bag_list * (10 + 2 * np.maximum(0, 12 - distance))
+    saved = (flute & (index == scroll + w[:, 0xC2C, None])).any(1)
+    selected = saved & (w[:, 0xF91] == 0x49)
+    active = (w[:, 0x1057] == 0) & adjacent & flute.any(1)
+    asleep = active * (22 + np.maximum(access, 39 * selected))
+    route12 = w[:, 0x1747 + 1166 // 8] >> 6
+    route16 = w[:, 0x1747 + 1224 // 8] & 3
+    event = np.where(
+        w[:, 0x135E] == 23, route12, np.where(w[:, 0x135E] == 27, route16, 0)
+    )
+    encounter = (w[:, 0x1057] == 1) & (w[:, 0xFE5] == 0x84)
+    # The wake-up flag is transient. The wild-battle penalty would
+    # otherwise favor replaying the dialogue over entering the battle.
+    awake = np.where(encounter, 78, np.where(event & 1, 65, asleep))
+    return np.where(event & 2, 0, awake)
+
+
 def tower_progress(w):
     """Score the scripted ghost encounter and rescue from live flags.
 
@@ -1141,6 +1188,8 @@ def train(args):
         context = hideout_progress
     elif args.tower:
         context = tower_progress
+    elif args.flute:
+        context = flute_progress
     elif args.trees:
         context = ObservedTrees()
     elif args.locks:
@@ -1444,6 +1493,11 @@ if __name__ == "__main__":
         help="Include facing and menu state in observed return contexts",
     )
     field_context = parser.add_mutually_exclusive_group()
+    field_context.add_argument(
+        "--flute",
+        action="store_true",
+        help="Credit local Poké Flute menu interactions and awakening Snorlax",
+    )
     field_context.add_argument(
         "--tower",
         action="store_true",
