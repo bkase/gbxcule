@@ -14,7 +14,7 @@ fn unpack(word: u64) -> [u8; 5] {
     bytes
 }
 
-fn encode(m: gbxcule_core.Machine) -> Wire {
+pub fn encode(m: gbxcule_core.Machine) -> Wire {
     let c: view gbxcule_core.Cpu = m.cpu
     let t = m.timer
     let p: view gbxcule_core.Ppu = m.ppu

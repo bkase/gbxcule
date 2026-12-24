@@ -2,6 +2,8 @@
 
 The workspace includes the pure Blood emulator in `gbxcule_core`, the `gbxcule_cuda` library, and the shared `gbxcule_cli` executable. Blood runs cartridge and state loading, action generation, benchmarking, and trace serialization for both backends. The CUDA package uses a small C ABI to run the emulator, renderer and reset kernels on a GB10.
 
+The [native PPO trainer and GB10 comparison](NO_PYTORCH.md) cover the pooled parcel policy, CUDA Graphs, gradient checks and live throughput. The Blood executable runs without Python or PyTorch.
+
 ## Build and run
 
 Use Blood 0.0.21 and Clang 20. The combined CLI also needs Linux, CUDA 13.0 and a CUDA runtime on the loader search path. Run from the repository root.
