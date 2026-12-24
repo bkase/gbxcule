@@ -39,6 +39,7 @@ def _git_info() -> tuple[str, bool]:
 @dataclass(frozen=True)
 class Config:
     """Training configuration."""
+
     rom: str
     state: str
     num_envs: int
@@ -226,7 +227,9 @@ def main() -> int:
         facing_y = y.int() + dy
 
         # Hash the facing tile position (what we're interacting with)
-        hash_idx = ((facing_x * HASH_PRIME_X) ^ (facing_y * HASH_PRIME_Y)) % INTERACTION_HASH_SIZE
+        hash_idx = (
+            (facing_x * HASH_PRIME_X) ^ (facing_y * HASH_PRIME_Y)
+        ) % INTERACTION_HASH_SIZE
 
         # Check if this facing tile is new for interaction
         stored_epoch = interaction_table.gather(1, hash_idx.unsqueeze(1)).squeeze(1)
@@ -238,7 +241,7 @@ def main() -> int:
             interaction_table.scatter_(
                 1,
                 hash_idx[update_mask].unsqueeze(1),
-                interaction_epoch[update_mask].unsqueeze(1)
+                interaction_epoch[update_mask].unsqueeze(1),
             )
 
         # Reward: bonus only if A pressed at novel facing tile
@@ -250,7 +253,9 @@ def main() -> int:
         if not mask.any():
             return
         new_epoch = interaction_epoch + 1
-        interaction_epoch = torch.where(mask, new_epoch.to(torch.int16), interaction_epoch)
+        interaction_epoch = torch.where(
+            mask, new_epoch.to(torch.int16), interaction_epoch
+        )
         # Handle overflow
         overflowed = mask & (interaction_epoch == 0)
         if overflowed.any():
@@ -315,7 +320,6 @@ def main() -> int:
     )
 
     # RAM addresses for position and facing
-    MAP_ID_ADDR = 0xD35E
     PLAYER_X_ADDR = 0xD362
     PLAYER_Y_ADDR = 0xD361
     PLAYER_FACING_ADDR = 0xC109  # 0=down, 4=up, 8=left, 12=right
@@ -326,8 +330,9 @@ def main() -> int:
     pixels = obs["pixels"]
 
     iterations = max(
-        1, (cfg.total_env_steps + cfg.num_envs * cfg.steps_per_rollout - 1)
-        // (cfg.num_envs * cfg.steps_per_rollout)
+        1,
+        (cfg.total_env_steps + cfg.num_envs * cfg.steps_per_rollout - 1)
+        // (cfg.num_envs * cfg.steps_per_rollout),
     )
     env_steps = resume_env_steps
     train_steps = 0
@@ -381,12 +386,14 @@ def main() -> int:
                     )
                     done = terminated | truncated
 
-                    # Compute interaction curiosity bonus (for facing tile, not standing tile)
+                    # Reward interaction with the tile the player faces.
                     mem = base_env.backend.memory_torch()
                     x = mem[:, PLAYER_X_ADDR]
                     y = mem[:, PLAYER_Y_ADDR]
                     facing = mem[:, PLAYER_FACING_ADDR]
-                    interaction_bonus = compute_interaction_curiosity(actions, x, y, facing)
+                    interaction_bonus = compute_interaction_curiosity(
+                        actions, x, y, facing
+                    )
                     reward = reward + interaction_bonus
                     iter_interaction_bonus += interaction_bonus.sum().item()
 
@@ -534,13 +541,17 @@ def main() -> int:
                 "timing/rollout_s": rollout_time,
                 "timing/gae_s": gae_time,
                 "timing/ppo_s": ppo_time,
-                "timing/rollout_pct": 100.0 * rollout_time / iter_time if iter_time > 0 else 0,
+                "timing/rollout_pct": 100.0 * rollout_time / iter_time
+                if iter_time > 0
+                else 0,
                 "timing/gae_pct": 100.0 * gae_time / iter_time if iter_time > 0 else 0,
                 "timing/ppo_pct": 100.0 * ppo_time / iter_time if iter_time > 0 else 0,
                 # Losses
                 "Loss/policy": avg_policy_loss,
                 "Loss/value": avg_value_loss,
-                "Loss/total": avg_policy_loss + cfg.value_coef * avg_value_loss - cfg.entropy_coef * avg_entropy,
+                "Loss/total": avg_policy_loss
+                + cfg.value_coef * avg_value_loss
+                - cfg.entropy_coef * avg_entropy,
                 # Policy stats
                 "entropy": avg_entropy,
                 "clipfrac": avg_clipfrac,
@@ -586,7 +597,7 @@ def main() -> int:
                 f"entropy={avg_entropy:.4f} | "
                 f"int_bonus={iter_interaction_bonus:.1f} | "
                 f"picked={parcels_picked} | delivered={parcels_delivered}",
-                flush=True
+                flush=True,
             )
 
             # Checkpoint

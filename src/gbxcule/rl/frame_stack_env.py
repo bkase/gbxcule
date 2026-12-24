@@ -113,6 +113,8 @@ class FrameStackEnv:
         if mask.any() and self._frame_buffer is not None:
             # Get current packed pixels for reset envs
             packed = self.env._pixels
+            if packed is None:
+                raise RuntimeError("Missing pixels after masked reset")
             frame = self._unpack_pixels(packed)
 
             # Reset buffer for masked envs (fill with current frame)
