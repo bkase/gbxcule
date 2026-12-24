@@ -110,7 +110,13 @@ __global__ void post(U n, U slots, U limit, const B *ram, const B *initial,
         e.saw_enemy = e.enemy_max = e.turns = 0;
         e.enemy_slot = 255;
     }
-    if (valid && enemy && (!e.enemy_max || (battle == 2 && slot != e.enemy_slot && !e.enemy_min))) {
+    // The Silph Scope reveal regenerates the wild opponent at full HP.
+    // Rebase only an untouched opponent. Healing after any damage cannot
+    // move the low-water mark back up or grant another knockout.
+    bool reveal = battle == 1 && e.enemy_min == e.enemy_max &&
+                  enemy == maximum && maximum != e.enemy_max;
+    if (valid && enemy && (!e.enemy_max || reveal ||
+                          (battle == 2 && slot != e.enemy_slot && !e.enemy_min))) {
         e.enemy_slot = slot;
         e.enemy_min = enemy;
         e.enemy_max = maximum;

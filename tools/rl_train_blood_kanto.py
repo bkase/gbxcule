@@ -162,6 +162,32 @@ def lift_progress(w, regions):
     return np.where(ready, 8 * menu + selected, 0)
 
 
+def tower_progress(w):
+    """Score the scripted ghost encounter and rescue from live flags.
+
+    The starter cannot use Normal damage against ghosts. On 5F, value
+    the resources recovered by the game regardless of which tile gave
+    them. The transient purified-zone flag alone is not a recovery.
+    """
+    room = w[:, 0x135E]
+    battle = w[:, 0x1057]
+    pp = w[:, 0x1188:0x118C] & 63
+    reserves = np.log1p(pp.astype(float)).sum(1)
+    restored = (room == 146) * (4 * reserves)
+    encounter = (room == 147) & (battle == 1) & (w[:, 0xFE5] == 0x91)
+    defeated = (w[:, 0x1747 + 271 // 8] & 128) != 0
+    rescue = ((w[:, 0x1747 + 279 // 8] | w[:, 0x1747 + 1231 // 8]) & 128) != 0
+    return restored + 25 * encounter + 65 * defeated + 100 * rescue
+
+
+def trainer_progress(segment):
+    """Accumulate only trainer damage and victories for branch selection."""
+    hit = np.where(segment[1:, :, 56] == 2, segment[1:, :, 159], 0)
+    # The win is registered on the first overworld step after the KO.
+    won = np.where(segment[:-1, :, 56] == 2, np.diff(segment[:, :, 81], axis=0), 0)
+    return 0.85 * hit.sum(0) + 20 * won.sum(0)
+
+
 def lock_progress(w):
     """Prefer still-open locks over a past attempt that was reset."""
     flags = w[:, 0x1747 + 352 // 8]
@@ -913,7 +939,28 @@ def in_transition(s):
     return np.any(s[-3:-1, :, 0] != s[-1, :, 0], axis=0)
 
 
+def eligible_slots(snapshot, before=None):
+    """Limit an experiment to retained parents predating a generation.
+
+    Use immutable node IDs because a previous revisit may have reset the
+    age used for ranking. The mask persists until the ring is overwritten.
+    """
+    ids = snapshot["ids"].cpu().numpy()
+    eligible = np.ones(len(ids), bool)
+    if "eligible" in snapshot:
+        eligible &= snapshot["eligible"].cpu().numpy()
+    if before is not None:
+        if not 0 <= before <= snapshot["gen"]:
+            raise ValueError("Invalid starting generation")
+        eligible &= (ids > 0) & (ids <= N + KEEP * before)
+        if not eligible.any():
+            raise ValueError("No retained parents before that generation")
+    return eligible
+
+
 def train(args):
+    if args.revisit_before is not None and not args.revisit:
+        raise ValueError("--revisit-before requires --revisit")
     torch.manual_seed(7654)
     rng = np.random.default_rng(581)
     env = KantoEnv(N)
@@ -928,6 +975,7 @@ def train(args):
     path.mkdir(exist_ok=True, parents=True)
     latest = path / "frontier.pt"
     supply_state = None
+    eligible = np.ones(CAP, bool)
     if not latest.exists():
         data = torch.load(ROOT / "seed.pt", map_location="cuda", weights_only=True)
         assert data["root"] == START_SHA and data["rom"] == ROM_SHA
@@ -950,6 +998,7 @@ def train(args):
         bank.ids.copy_(state["ids"])
         restore_buffers(env.buffers(), state["roots"], slice(FIXED))
         births = state["births"].cpu().numpy()
+        eligible = eligible_slots(state)
         visits = state["visits"]
         meta = bank.data["senses"].cpu().numpy()
         model.load_state_dict(state["model"])
@@ -970,6 +1019,7 @@ def train(args):
         check_bank(path, previous, seeds=N, keep=KEEP)
         restore_buffers(bank.data, previous["bank"])
         bank.ids.copy_(previous["ids"])
+        eligible = eligible_slots(previous, args.revisit_before)
         births = previous["births"].cpu().numpy() + start - previous["gen"]
         meta = bank.data["senses"].cpu().numpy()
         del previous
@@ -1089,6 +1139,8 @@ def train(args):
         context = lift_score
     elif args.hideout:
         context = hideout_progress
+    elif args.tower:
+        context = tower_progress
     elif args.trees:
         context = ObservedTrees()
     elif args.locks:
@@ -1096,6 +1148,16 @@ def train(args):
     context_score = None
     if context is not None:
         context_score = context(bank.data["ram"][:, 8192:16384].cpu().numpy())
+
+    # Relative to the inherited bank at the start of this experiment.
+    # Same-generation branches can have different parents and battle types.
+    earned = np.zeros(CAP) if args.trainer_credit else None
+    if earned is not None and (
+        args.focus not in ("reserve", "venture") or cycle is not None
+    ):
+        raise ValueError(
+            "--trainer-credit requires reserve or venture without --resupply"
+        )
 
     def objective(s):
         if cycle is not None and cycle.recovering:
@@ -1116,7 +1178,11 @@ def train(args):
             extra = extra + menus.score(s)
         if args.unexplored and novelty_field is not None:
             extra = extra + args.unexplored * novelty_field(s)
-        if args.finish:
+        if earned is not None:
+            # Remove the cumulative all-battle damage term in these two
+            # objectives. Add trainer-only credit to each lineage below.
+            extra = extra - 0.85 * s[:, 80]
+        elif args.finish:
             # The unique trainer set can collide. Give branch selection
             # a reason to finish a fight even when its credit is suppressed.
             extra = extra + 20 * s[:, 81]
@@ -1135,7 +1201,9 @@ def train(args):
         b = meta[:filled]
         count = np.array([visits.get(int(k), 0) for k in tiles(b)])
         age = g - births[:filled]
-        allowed = (age <= args.max_age) if args.max_age else np.ones(filled, bool)
+        allowed = eligible[:filled].copy()
+        if args.max_age:
+            allowed &= age <= args.max_age
         if cycle is not None:
             allowed = cycle.select(b, births[:filled], g, allowed)
         if not allowed.any():
@@ -1145,6 +1213,8 @@ def train(args):
             rank -= 60 * transient[:filled]
         if context_score is not None:
             rank += context_score[:filled]
+        if earned is not None:
+            rank += earned[:filled]
         rank[~allowed] = -np.inf
         if args.focus == "explore":
             rank -= 1.8 * b[:, 3]
@@ -1217,6 +1287,10 @@ def train(args):
         )
         if args.settled:
             score -= 60 * in_transition(s)
+        candidate_credit = None
+        if earned is not None:
+            candidate_credit = earned[parents] + trainer_progress(s)
+            score += candidate_credit
         context_candidates = None
         if context is not None:
             context_candidates = context(env.wram[FIXED:].cpu().numpy())
@@ -1245,10 +1319,13 @@ def train(args):
         parent_ids = bank.parents[to_gpu(elite + FIXED)].cpu()
         bank.save(to_gpu(slots), to_gpu(elite + FIXED), to_gpu(ids))
         births[slots] = g
+        eligible[slots] = True
         if args.settled:
             transient[slots] = in_transition(s)[elite]
         if context_score is not None and context_candidates is not None:
             context_score[slots] = context_candidates[elite]
+        if earned is not None and candidate_credit is not None:
+            earned[slots] = candidate_credit[elite]
         meta[slots] = f[elite]
         torch.save(
             dict(
@@ -1282,6 +1359,7 @@ def train(args):
                     ids=bank.ids,
                     roots={k: v[:FIXED].clone() for k, v in env.buffers().items()},
                     births=torch.from_numpy(births),
+                    eligible=torch.from_numpy(eligible),
                     visits=visits,
                     resupply=cycle.snapshot() if cycle else None,
                     model=model.state_dict(),
@@ -1367,6 +1445,11 @@ if __name__ == "__main__":
     )
     field_context = parser.add_mutually_exclusive_group()
     field_context.add_argument(
+        "--tower",
+        action="store_true",
+        help="Credit resources on 5F, the ghost encounter and Mr. Fuji's rescue",
+    )
+    field_context.add_argument(
         "--lift",
         action="store_true",
         help="Include the hideout lift's selected destination",
@@ -1397,7 +1480,13 @@ if __name__ == "__main__":
         action="store_true",
         help="Explore uncommon menu contexts within this training invocation",
     )
-    parser.add_argument(
+    combat_credit = parser.add_mutually_exclusive_group()
+    combat_credit.add_argument(
+        "--trainer-credit",
+        action="store_true",
+        help="Score trainer damage and wins in this reserve or venture run",
+    )
+    combat_credit.add_argument(
         "--finish",
         action="store_true",
         help="Prioritize completed battles despite trainer hash collisions",
@@ -1443,6 +1532,11 @@ if __name__ == "__main__":
         "--transfer-map",
         type=int,
         help="Test previously observed healing contexts in another Center",
+    )
+    parser.add_argument(
+        "--revisit-before",
+        type=int,
+        help="Restrict --revisit to parents created before this generation",
     )
     parser.add_argument(
         "--revisit",

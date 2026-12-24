@@ -468,3 +468,51 @@ def test_frontier_branch_keeps_map_counts_and_metrics_on_one_lineage():
     metrics = out["metrics"]
     assert isinstance(metrics, dict)
     assert metrics["events"] == 10 and out["trainer_victories"] == 1
+
+
+def test_trainer_progress_excludes_wild_victories_and_parent_damage():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import trainer_progress
+
+    s = np.zeros((5, 3, SENSES))
+    s[0, :, 159] = 300
+    s[1:3, :, 56] = [1, 2, 2]
+    s[1:3, :, 159] = [10, 10, 5]
+    s[3:, :, 81] = [1, 1, 0]
+    s[3:, 2, 56] = 2
+    assert trainer_progress(s).tolist() == [0, 37, 8.5]
+
+
+def test_tower_progress_separates_recovery_encounter_and_rescue():
+    import numpy as np
+
+    from tools.rl_train_blood_kanto import tower_progress
+
+    w = np.zeros((8, 8192), np.uint8)
+    w[:, 0x135E] = [145, 146, 146, 146, 147, 147, 148, 149]
+    w[:4, 0x1188] = [25, 0, 25, 25]
+    w[3:5, 0x1057] = 1
+    w[3:5, 0xFE5] = 0x91
+    w[5:, 0x1747 + 271 // 8] = 128
+    w[6, 0x1747 + 279 // 8] = 128
+    w[7, 0x1747 + 1231 // 8] = 128
+    before = w.copy()
+    assert tower_progress(w).tolist() == pytest.approx(
+        [0, 0, 4 * np.log(26), 4 * np.log(26), 25, 65, 165, 165]
+    )
+    assert np.array_equal(w, before)
+
+
+def test_revisit_cutoff_follows_node_ids_and_survives_resume():
+    from tools.rl_train_blood_kanto import eligible_slots
+
+    bank = dict(ids=torch.tensor([513, 576, 577, -1]), gen=2)
+    selected = eligible_slots(bank, 1)
+    assert selected.tolist() == [True, True, False, False]
+    bank["eligible"] = torch.from_numpy(selected)
+    assert eligible_slots(bank).tolist() == selected.tolist()
+    with pytest.raises(ValueError, match="No retained"):
+        eligible_slots(bank, 0)
+    with pytest.raises(ValueError, match="Invalid"):
+        eligible_slots(bank, 3)

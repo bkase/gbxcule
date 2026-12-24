@@ -232,3 +232,30 @@ def test_story_and_independent_snow_epochs(env):
     sense(env)
     assert env.reward[0].item() == pytest.approx(0.03)
     assert env.reward[1:].tolist() == [0, 0]
+
+
+def test_wild_reveal_rebases_full_hp_only_before_damage(env):
+    w = env.wram
+    w[:, 0x1057] = 1
+    w[:, 0xF0B] = 0
+    w[:, 0xFF3] = 30
+    w[:, 0xFE7] = w[:, 0xFF5] = 81
+    sense(env)
+    # Marowak's maximum changes from 81 to 80 on the Scope reveal.
+    w[:, 0xFE7] = w[:, 0xFF5] = 80
+    sense(env)
+    assert not env.reward.any().item()
+    w[:, 0xFE7] = 20
+    sense(env)
+    assert env.senses[0, 80].item() == 60
+    w[:, 0xFE7] = w[:, 0xFF5] = 81
+    sense(env)
+    w[:, 0xFF5] = 80
+    w[:, 0xFE7] = 20
+    sense(env)
+    assert env.senses[0, 80].item() == 60
+    w[:, 0xFE7] = 0
+    sense(env)
+    w[:, 0x1057] = 0
+    sense(env)
+    assert env.senses[0, [80, 81, 86]].tolist() == [80, 1, 1]
