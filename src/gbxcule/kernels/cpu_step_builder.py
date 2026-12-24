@@ -165,6 +165,7 @@ _CPU_STEP_SKELETON = textwrap.dedent(
     MBC_KIND_ROM_ONLY = {MBC_KIND_ROM_ONLY}
     MBC_KIND_MBC1 = {MBC_KIND_MBC1}
     MBC_KIND_MBC3 = {MBC_KIND_MBC3}
+    MBC_KIND_MBC5 = {MBC_KIND_MBC5}
     OBS_DIM = {OBS_DIM}
     SERIAL_MAX = {SERIAL_MAX}
     DEBUG_TRAP_RST38 = {DEBUG_TRAP_RST38}
@@ -579,6 +580,8 @@ _CPU_STEP_SKELETON = textwrap.dedent(
                     bank = (rom_bank_hi << 5) | rom_bank_lo
                     if bank == 0:
                         bank = wp.int32(1)
+                elif mbc_kind == MBC_KIND_MBC5:
+                    bank = ((rom_bank_hi & 1) << 8) | (rom_bank_lo_raw & 0xFF)
                 else:
                     bank = rom_bank_lo_raw & 0x7F
                     if bank == 0:
@@ -645,6 +648,8 @@ _CPU_STEP_SKELETON = textwrap.dedent(
                     ram_bank = cart_state[state_base + CART_STATE_RAM_BANK] & 0x03
             elif mbc_kind == MBC_KIND_MBC3:
                 ram_bank = cart_state[state_base + CART_STATE_RAM_BANK] & 0x03
+            elif mbc_kind == MBC_KIND_MBC5:
+                ram_bank = cart_state[state_base + CART_STATE_RAM_BANK] & 0x0F
             ram_bank = clamp_bank(ram_bank, ram_bank_count, wp.int32(-1))
             ram_env_bytes = ram_bank_count * CART_RAM_BANK_SIZE
             if ram_env_bytes <= 0:
@@ -804,6 +809,8 @@ _CPU_STEP_SKELETON = textwrap.dedent(
                     ram_bank = cart_state[state_base + CART_STATE_RAM_BANK] & 0x03
             elif mbc_kind == MBC_KIND_MBC3:
                 ram_bank = cart_state[state_base + CART_STATE_RAM_BANK] & 0x03
+            elif mbc_kind == MBC_KIND_MBC5:
+                ram_bank = cart_state[state_base + CART_STATE_RAM_BANK] & 0x0F
             ram_bank = clamp_bank(ram_bank, ram_bank_count, wp.int32(-1))
             ram_env_bytes = ram_bank_count * CART_RAM_BANK_SIZE
             if ram_env_bytes <= 0:
@@ -832,6 +839,17 @@ _CPU_STEP_SKELETON = textwrap.dedent(
                     cart_state[state_base + CART_STATE_RAM_BANK] = bank
                 else:
                     cart_state[state_base + CART_STATE_BANK_MODE] = val & 0x01
+            elif mbc_kind == MBC_KIND_MBC5:
+                if addr16 < 0x2000:
+                    cart_state[state_base + CART_STATE_RAM_ENABLE] = (
+                        1 if (val & 0x0F) == 0x0A else 0
+                    )
+                elif addr16 < 0x3000:
+                    cart_state[state_base + CART_STATE_ROM_BANK_LO] = val & 0xFF
+                elif addr16 < 0x4000:
+                    cart_state[state_base + CART_STATE_ROM_BANK_HI] = val & 1
+                elif addr16 < 0x6000:
+                    cart_state[state_base + CART_STATE_RAM_BANK] = val & 0x0F
             elif mbc_kind == MBC_KIND_MBC3:
                 if addr16 < 0x2000:
                     cart_state[state_base + CART_STATE_RAM_ENABLE] = (

@@ -26,3 +26,16 @@ test "CUDA selects ABI 7 independent of option order" {
     args.push("sm83")
     assert (try parse(args)) is .Err(_)
 }
+
+test "trace inputs and physical cartridge RAM interval" {
+    let args = Vec.new<str>()
+    for arg in ["verify-trace","--rom","game.gb","--inputs","keys.bin","--cart-region","8000:818A","--wram-region","c000:dfff"] {
+        args.push(arg.clone())
+    }
+    let o = parse(args)?
+    assert o.inputs == "keys.bin" && o.cart_lo == 32768 && o.cart_hi == 33162
+    assert o.wram_lo == gbxcule_core.WRAM && o.wram_hi == gbxcule_core.WRAM + 8191
+    args.push("--cart-region")
+    args.push("0:20001")
+    assert (try parse(args)) is .Err(_)
+}

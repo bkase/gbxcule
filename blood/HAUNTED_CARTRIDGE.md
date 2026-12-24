@@ -32,56 +32,106 @@ This merges two projects:
 
 ---
 
+## Compile and run
+
+Use a clean local US Red dump with SHA-256 `5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b`. From the repository root, build the [Blood CLI](README.md#build-and-run) for the emulator tests. The compiler itself only needs the Python environment.
+
+```sh
+uv run python tools/compile_haunted_rom.py --dummy 8 --out target/haunted_test.gb
+uv run python tools/compile_haunted_rom.py --checkpoint path/to/haunted_ckpt \
+    --out target/haunted_red.gb --state states/rl_oak_parcel/start.state
+GBXCULE_SKIP_WARP_WARMUP=1 uv run pytest -s tests/test_haunted_cartridge.py
+```
+
+Each build writes a local 8 MiB MBC5 ROM plus BPS and IPS patches. Share the patches only. Their literals contain modifications and generated banks. Unchanged bytes come from the recipient's own ROM. The BPS footer checks all three CRCs. The optional `--state` produces an adjacent PyBoy state by appending four blank SRAM banks before the state trailer. Blood accepts the stock state directly. Keep original saves separate.
+
+The conformance tests use seeded synthetic checkpoints with 64 channels, 128 hidden units, 8 or 32 experts and 25% nonzero trits. Set `HAUNTED_CUDA_TEST=1` for two additional short CPU/CUDA comparisons. Each CUDA invocation takes the shared GPU lock and has a 2.8 second timeout. Set `HAUNTED_PARCEL_CKPT` to H2's `s2/hard-0050` directory for an optional end-to-end quest test. To reproduce that ROM, add `--capture-frame 16 --sampling-scale 0.032 --seed 1989` to the checkpoint command. Its manifest SHA-256 is `883ca1d13d81f85eb207551835a45ecee2c06e7293c56da0d7c63109dfe39e63`.
+
 ## Hardware & Cartridge Contract (`HAUNTED_ABI_V1`)
 
-### 1. ROM Patch & `ReadJoypad` Hook (`red.gb` US, SHA-256 `5ca7ba01...`)
-- **Original `ReadJoypad` at `00:015f`:**
-  - Computes active-high physical joypad byte in register `A` (`or b` at `0x0191`) and stores it to `hJoyInput` (`$FFF8`) at `0x0192` (`e0 f8`).
-- **Bank 0 trampoline (`$3FA6..$3FFF`, 90 free bytes in Bank 0):**
-  - Replace `0x0192` with `jp $3FA6` (3 bytes).
-  - Trampoline checks physical `A`:
-    - **If `A != 0` (Human Sabotage Active):** Immediately pass `A` through to `hJoyInput` (`$FFF8`), set `human_active = 1` in private SRAM, reset the ghost's frame divider so the ghost reacts immediately on release, and return in ~15 M-cycles.
-    - **If `A == 0` (Ghost Driving):** Preserve registers & `hLoadedROMBank` (`$FFB8`), bank-switch to Haunted Driver bank (`0x40`), enable SRAM + select private SRAM bank:
-      - Advance frame counter (`0..23` for 24-frame decisions, or `0..15` for 16-frame decisions).
-      - On tick `0` (or immediately when `human_active` transitions `1 → 0`): run C.1 VRAM/OAM extraction + SM83 neural forward pass → store chosen action `0..7` (`NOOP, A, B, START, UP, DOWN, LEFT, RIGHT` or hardware button bitmask).
-      - Hold chosen button on frames `0..7`, release (`0x00`) on frames `8..23` (exact `gbxcule` action cadence!).
-      - Restore `hLoadedROMBank`, disable SRAM, write ghost button byte to `hJoyInput`, and return cleanly to Pokémon Red.
-  - **Safety guard:** Never run inference while LCD is off or mid-VBlank-DMA; trigger safely from `ReadJoypad` (which Pokémon Red calls once per frame right after VBlank!).
-- **ROM Banking & Expansion:**
-  - **Phase A (Stock MBC3 2 MiB, `cart_type=0x13`, `rom_size=0x06`):** Banks `0x00..0x3F` untouched Pokémon Red; **Banks `0x40..0x7F` (64 banks = 1,024 KiB)** free for SM83 inference engine + Sparse MoE ternary weights. Already supported by `gbxcule` CPU & CUDA (`low & 127`)!
-  - **Phase B (Optional MBC5 8 MiB + 64 KiB SRAM, `cart_type=0x1B`, `rom_size=0x08`, `ram_size=0x05`):** Banks `0x40..0x1FF` (**448 banks = 7 MiB** free for 32–128 experts) + **SRAM Banks `4–7`** (32 KiB 100% private RAM, never touched by Pokémon Red's Banks `0–3`). Adding MBC5 support to `gbxcule_core` and `gbxcule_cuda` takes ~25 lines.
-  - **Stock MBC3 Private Scratchpad:** SRAM Bank 3 `$B800..$BFFF` (2,048 bytes, strictly above Pokémon Red's Box 7–12 end `$B580` and untouched by `SaveSAVtoSRAM` / `EmptyAllSRAMBoxes`) holds activations, MT4 recurrent state, frame divider, and RNG/sabotage flags.
+### 1. ROM patch and scheduling
+
+* In this exact revision, `ReadJoypad` begins at `00:015f`. The `OR B` at `$0192` and `LDH [$FFF8],A` at `$0193` become a jump to `$3FA6`. The trampoline replays both instructions. Every nonzero physical input takes priority, including simultaneous buttons. A burst cancels in-flight work, freezes the last committed state, resets the countdown and latches the takeover bit. Release schedules a fresh capture immediately. The driver emits NOOP until the fresh decision is ready.
+* On an uninterrupted run the button is held for polls 0–7. The driver emits NOOP for the rest of the `--cadence` interval (24 by default, also 16). It computes the next decision during that interval. `--capture-frame` specifies the earliest offset from the previous commitment, defaulting to 6 or 1 respectively. Later captures can see completed movement. If work runs past the deadline, the driver extends the NOOP interval. Profile each trained checkpoint and capture setting.
+* A second hook at `DelayFrame` (`$20AF`) spends idle cycles between interrupts. In input loops that skip this call, the driver can also do work after polling. It checks LCD enable and scanline deadlines, waits for safe PPU modes to read VRAM and OAM, and stores a bank and resume address between slices. Only completed decisions update the recurrent state. The patched entry point clears stale continuation data on boot.
+* Cartridge header bytes `1B 08 05` select MBC5 with 8 MiB ROM and 64 KiB battery RAM. The driver, normalization tables and unrolled code occupy banks `$040..$1FF` as needed. The linker retries without optional scale tables before reporting an oversized model. ROM0 also contains a helper at `$00BE` to mirror the game's SRAM bank selections. The policy uses SRAM bank 4 for its stack, state and scratch. Game banks 0–3 remain separate. No actor input comes from WRAM.
+
+#### Telemetry in SRAM bank 4
+
+Use banked reads in PyBoy or `verify-trace --cart-region 8000:818a` in Blood. All words are little endian. Read the observation when the decision count changes, before the next capture replaces it.
+
+| CPU address | Value |
+|---|---|
+| `$A000..01` | ASCII `H1` after initialization |
+| `$A002` | 0 idle, 1 human override, 2 awaiting capture, 3 computing, 4 ready |
+| `$A003..05` | Last ghost action and expert per block |
+| `$A006..09` | Two u16 counters for decisions and physical takeover bursts |
+| `$A00A..0B` | Approximate active work in DIV increments, each worth 64 M-cycles |
+| `$A00C..0E` | Remaining polls, takeover latch, last ghost button mask |
+| `$A020` | Committed signed int8 MT4 vector of length `d_model` |
+| `$A0A0..B1` | Eight signed int16 head logits followed by u16 sampler state |
+| `$A100..A189` | Current 138-byte `OBS_V1` |
 
 ### 2. C.1 Pure Screen-Honest Observation Spec (`OBS_V1`)
-Computed **bit-for-bit identically** in both SM83 assembly (`ReadJoypad` driver) and CUDA (`gbxcule_haunted.cu`):
+The SM83 driver and Python reference use the following byte order.
 - **Composed Visible Tilemap (`10 × 9 = 90` metatile samples + `20` HUD/dialogue row samples = `110` uint8 tile IDs):**
   - Helper `sample_tile(row, col)` for `0 ≤ row < 18, 0 ≤ col < 20`:
     - If `(LCDC & 0x20)` and `row >= (WY >> 3)` and `col >= max(0, ((WX - 7) >> 3))`: read Window tilemap (`$9C00` if `LCDC & 0x40` else `$9800`) at `(row - (WY >> 3), col - max(0, (WX - 7) >> 3))`.
     - Else: read BG tilemap (`$9C00` if `LCDC & 0x08` else `$9800`) at `((row + (SCY >> 3)) & 31, (col + (SCX >> 3)) & 31)`.
-  - **90 metatile cells**: for `r in 0..9`, `c in 0..10`, sample `(2*r + 1, 2*c)` (bottom-left 8×8 tile of each 16×16 Pokémon Red metatile — uniquely distinguishes walkables, walls, grass, trees, ledges, doors, water, NPCs, battle frames, and menus).
+  - **90 metatile cells**: for `r in range(9)`, `c in range(10)`, sample `(2*r + 1, 2*c)` (bottom-left 8×8 tile of each 16×16 Pokémon Red metatile — uniquely distinguishes walkables, walls, grass, trees, ledges, doors, water, NPCs, battle frames, and menus).
   - **20 fine HUD/dialogue/cursor tiles**: rows `13` and `15`, cols `0, 2, 4, ..., 18` (20 tiles capturing text-box borders, battle HP bars, menu arrows `▶`, and fight/bag/pkmn/run cursor!).
 - **OAM Sprite Summary (`8` visible sprites × `3` bytes = `24` uint8 values):**
   - Scan `$FE00..$FE9F` (40 sprites, 4 bytes each: `y, x, tile, attr`).
   - Collect the first 8 sprites with `8 <= y < 152` and `8 <= x < 168`, emitting `(y >> 3, x >> 3, tile)` (padded with `0, 0, 0` if fewer than 8 visible).
 - **Control Metadata (`4` uint8 values):**
   - `prev_action` (`0..7`), `sabotage_flag` (`1` if human pressed buttons since last ghost decision, else `0`), `lcdc_flags` (`(LCDC >> 3) & 0x0F`), `scroll_phase` (`((SCY >> 3) & 1) | (((SCX >> 3) & 1) << 1)`).
-- **Total raw C.1 observation:** `110 + 24 + 4 = 138 bytes` — **0 bytes from Pokémon Red WRAM**, takes **< 6,000 M-cycles** to extract on a real 1989 Game Boy!
+- **Total raw C.1 observation:** `110 + 24 + 4 = 138 bytes`, with no Pokémon Red WRAM input.
 
-### 3. Neural Architecture (`HAUNTED_NET_V1`, Exact `gbllm` Arithmetic)
-Mirrors `/home/bkase/Documents/gbllm/training/gbtrain/model.py` & `gbf-kernel/src/state_model_ref.rs`:
-- **Constants:** `ACT_RANGE = 8.0`, `QMAX = 127.0`, `NORM_EPS = 1e-5`, `MT4_RATES = (0.5, 0.75, 0.875, 0.9375)` (Q8.8 raws `128, 192, 224, 240`).
-- **Encoder (`138 bytes → d_model`):**
-  - Shared `256 × E_tile` Int8 tile embedding table (e.g. `E_tile = 4` → 1 KiB ROM), pooled across spatial sub-regions + OAM sprite embeddings + metadata embedding → projected via ternary `W_enc` (`{-1, 0, +1}` + Q8.8 scale) into residual stream `x ∈ R^{d_model}` (`d_model = 64` for v1 fast-60fps, scalable to `96` or `128`).
-- **MT4 Multi-Band Recurrent State Block:**
-  - `state_slots = d_model` (4 equal bands with bit-shift decays `0.5, 0.75, 0.875, 0.9375` — zero multiplies on SM83!).
-  - Exact `gbllm` `rms_norm_clip` + Int8 activation quant + ternary `W_in` / `W_out` residual update.
-- **Sparse Top-1 Ternary MoE FFN (`n_blocks = 1..2`, `n_experts = 8..32`, `d_ff = 128..256`):**
-  - Compact Int8 router selects `e* = argmax(router(normed))` (top-1 routing).
-  - Executes **only expert `e*`** using unrolled SM83 ternary machine code (`+1` → `ADD`, `-1` → `SUB`, `0` → omitted) + `gelu_approx` 256-byte LUT + Q8.8 row scale!
-  - Active ops per decision (`d_model=64, d_ff=128, 1 block`): ~25k–45k ternary ops → **~40k–70k M-cycles** (comfortably inside the 200k-cycle idle `HALT` budget!).
-- **Action Head:** `d_model → 8` Int8/ternary projection → `argmax` (or deterministic xorshift top-k if desired; greedy `argmax` for clean bit-exact testing).
-- **Hardened Export Format (`haunted_ckpt.v1`):**
-  - Directory with `manifest.json` (config, architecture dims, SHA-256 of every tensor) + contiguous little-endian `.bin` files (`int8` ternary weights `{-1, 0, +1}`, `uint16` Q8.8 scales, `int8` embeddings/router/head).
+### 3. Integer network and checkpoint (`HAUNTED_NET_V1`)
+
+[haunted_spec.py](../src/gbxcule/rl/haunted_spec.py) defines the wire format, observation, reference forward pass and sampling. `save_checkpoint` and `load_checkpoint` validate shapes and types. The directory contains `manifest.json` with format `haunted_ckpt.v1`, configuration, tensor filenames, shapes, types and SHA-256 digests, plus one contiguous row-major little-endian `.bin` per tensor.
+
+| Tensor | Shape and representation |
+|---|---|
+| `embed` | `[8,256]` signed bytes, one scalar per position. Shared tile table 0, OAM tables 1–3, control tables 4–7 |
+| `enc`, `state_in`, `state_out` | `[d,138]`, `[d,d]`, `[d,d]` ternary signed bytes |
+| `up`, `down` | `[b,e,f,d]`, `[b,e,d,f]` ternary signed bytes |
+| `<projection>_scale` | For each of those five projections, remove the final input dimension. Store one unsigned Q8.8 word per row |
+| `router`, `head` | `[b,e,d]`, `[8,d]` ternary signed bytes, unscaled signed dots |
+
+Here `d` is a multiple of four in 4–128, `f` is 1–256, `e` is 1–128 and `b` is 1 or 2. The program must fit in 448 expansion banks. A quantized value `q` represents `8q/127`. Clip to signed `[-127,127]` and round integer divisions to nearest with ties away from zero. The first maximum wins all ties. The compiler emits `ADD [HL]` or `SUB [HL]` with carry correction for nonzero weights and skips zero weights.
+
+```text
+P(w, x) = round((w @ x) * w_scale / 256)
+norm(x) = clip(round(127*x / (8*isqrt(floor(mean(x*x)) + 1))))
+x = clip(P(enc, embedded_obs))
+h = clip(round(h * decay / 256) + P(state_in, norm(x)))
+x = clip(x + clip(P(state_out, h)))
+for each block:
+    n = norm(x)
+    k = argmax(router @ n)
+    hidden = GELU_LUT[clip(P(up[k], n))]
+    x = clip(x + clip(P(down[k], hidden)))
+logits = head @ norm(x)
+```
+
+MT4 uses four equal contiguous bands with decay numerators 128, 192, 224 and 240. Lookup tables fold the rounded bit shifts and the quantized tanh GELU into byte operations. The greedy default takes the largest logit in action order NOOP, A, B, Start, Up, Down, Left, Right. Optional `--sampling-scale` adds discrete Gumbel noise using eight xorshift16 draws per committed decision. Human input never advances the RNG.
+
+### 4. Verification scope
+
+[The conformance suite](../tests/test_haunted_cartridge.py) compares every committed action, logit, expert and state byte against the integer reference. PyBoy hooks also compare independent PPU snapshots, all 8 KiB of WRAM and preserved registers across driver calls. Timings use the emulated cycle counter divided by four. Active cycles measure capture and inference slices. Full driver cycles include polling, scheduling and bank restoration between consecutive commits or since the end of a takeover. The DIV telemetry is a lower-precision estimate of active work.
+
+The 8- and 32-expert synthetic runs require 24 polls between uninterrupted commitments and fewer than 120,000 full driver M-cycles per decision. The optional Parcel test scores pickup and delivery from occupied bag slots and event flags outside the actor, independently in each emulator. A seeded controller can follow different paths when emulator timing changes the observed screen. These tests measure execution in emulators. Physical cartridge timing, higher-density models and other checkpoints need independent validation.
+
+The following PyBoy measurements use the Parcel start state. The first two runs each cover 6,000 frames and 60 physical takeover bursts. The third uses the nine-burst Parcel test. Bank counts exclude Red's 64 original banks.
+
+| Build | Added banks | Decisions | Active M-cycles min / mean / max | Full driver M-cycles min / mean / max |
+|---|---:|---:|---:|---:|
+| Synthetic 8 experts | 44 | 235 | 92,577 / 95,141 / 97,786 | 97,114 / 104,675 / 110,107 |
+| Synthetic 32 experts | 142 | 225 | 95,690 / 96,404 / 97,138 | 101,842 / 107,176 / 109,578 |
+| Sparse Parcel, capture 16, seed 1989 | 44 | 562 | 97,625 / 100,452 / 102,602 | 103,645 / 111,977 / 116,744 |
+
+The sparse policy delivered at frame 14,825 in PyBoy and 13,241 in Blood CPU with PyBoy timing. On the same button sequence with Blood's SM83 timing, seeds 1, 2 and 3 delivered within 28,000 frames. Seeds 4 and 1989 missed that deadline. All five runs matched the integer reference. The denser `s1/hard-0060` policy also delivered in PyBoy at capture 24 and scale 0.02, but averaged 192,893 full driver M-cycles. The 120,000-cycle target depends on sparsity.
 
 ---
 

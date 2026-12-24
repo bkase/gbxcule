@@ -18,6 +18,9 @@ class CartType(IntEnum):
     MBC3 = 0x11
     MBC3_RAM = 0x12
     MBC3_RAM_BATTERY = 0x13
+    MBC5 = 0x19
+    MBC5_RAM = 0x1A
+    MBC5_RAM_BATTERY = 0x1B
 
 
 ROM_SIZE_MAP: dict[int, int] = {
@@ -51,6 +54,7 @@ BOOTROM_SIZE = 0x100
 MBC_KIND_ROM_ONLY = 0
 MBC_KIND_MBC1 = 1
 MBC_KIND_MBC3 = 2
+MBC_KIND_MBC5 = 3
 
 # Per-env cart state layout (int32 array)
 CART_STATE_STRIDE = 20
@@ -160,12 +164,15 @@ def parse_cartridge_header(rom: bytes) -> CartridgeSpec:
         CartType.MBC3_RAM,
         CartType.MBC3_RAM_BATTERY,
         CartType.MBC3_TIMER_RAM_BATTERY,
+        CartType.MBC5_RAM,
+        CartType.MBC5_RAM_BATTERY,
     }
     has_battery = cart_type in {
         CartType.MBC1_RAM_BATTERY,
         CartType.MBC3_TIMER_BATTERY,
         CartType.MBC3_TIMER_RAM_BATTERY,
         CartType.MBC3_RAM_BATTERY,
+        CartType.MBC5_RAM_BATTERY,
     }
     has_rtc = cart_type in {
         CartType.MBC3_TIMER_BATTERY,

@@ -86,6 +86,6 @@ def test_invalid_ram_size_code() -> None:
 
 
 def test_invalid_cart_type() -> None:
-    rom = _make_rom(cart_type=0x19, rom_size_code=0x00, ram_size_code=0x00)
+    rom = _make_rom(cart_type=0x77, rom_size_code=0x00, ram_size_code=0x00)
     with pytest.raises(ValueError):
         parse_cartridge_header(rom)

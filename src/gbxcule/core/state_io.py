@@ -403,8 +403,7 @@ def _load_pyboy_state_from_file(
         remaining_after_old = remaining - RENDERER_SIZE_V9_12 - min_after_renderer
         remaining_after_new = remaining - RENDERER_SIZE - min_after_renderer
 
-        # Valid cart RAM sizes: 0, 2KB, 8KB, 32KB, 128KB
-        valid_cart_ram_sizes = {0, 2048, 8192, 32768, 131072}
+        valid_cart_ram_sizes = {0, 2048, 8192, 32768, 65536, 131072}
 
         # Check which renderer size results in a valid cart RAM size
         old_is_valid = remaining_after_old in valid_cart_ram_sizes
@@ -452,7 +451,13 @@ def _load_pyboy_state_from_file(
         _timer_cycles_to_interrupt = _read_u64(f)  # Skip
 
     # Cartridge
-    rombank = _read_u16(f)
+    # The expanded MBC5 PyBoy state has a one-byte ROM bank field. The
+    # project v9 writer saves both bank registers. Preserve the legacy Warp
+    # layout on older cartridges to match Blood's Warp timing profile.
+    if expected_cart_ram_size == 65536 and version >= 15:
+        rombank = _read_u8(f)
+    else:
+        rombank = _read_u16(f)
     rambank = _read_u8(f)
     rambank_enabled = _read_u8(f)
     memorymodel = _read_u8(f)
@@ -694,9 +699,9 @@ def state_from_warp_backend(
     cart_state = backend._cart_state.numpy()
     cart_base = env_idx * CART_STATE_STRIDE
     bootrom_enabled = int(cart_state[cart_base + CART_STATE_BOOTROM_ENABLED]) & 0x01
-    rom_bank_lo = int(cart_state[cart_base + CART_STATE_ROM_BANK_LO]) & 0x7F
+    rom_bank_lo = int(cart_state[cart_base + CART_STATE_ROM_BANK_LO]) & 0xFF
     rom_bank_hi = int(cart_state[cart_base + CART_STATE_ROM_BANK_HI]) & 0x03
-    rombank = (rom_bank_hi << 5) | rom_bank_lo
+    rombank = (rom_bank_hi << 8) | rom_bank_lo
     rambank = int(cart_state[cart_base + CART_STATE_RAM_BANK]) & 0xFF
     rambank_enabled = int(cart_state[cart_base + CART_STATE_RAM_ENABLE]) & 0x01
     memorymodel = int(cart_state[cart_base + CART_STATE_BANK_MODE]) & 0x01
@@ -896,7 +901,7 @@ def apply_state_to_warp_backend(
     cart_state[cart_state_idx + CART_STATE_BOOTROM_ENABLED] = (
         1 if state.bootrom_enabled != 0 else 0
     )
-    # Preserve full 9-bit rombank (PyBoy uses 0-511 for 512KB ROMs).
+    # Match the two mapper register bytes in the v9 writer.
     cart_state[cart_state_idx + CART_STATE_ROM_BANK_LO] = state.rombank & 0xFF
     cart_state[cart_state_idx + CART_STATE_ROM_BANK_HI] = (state.rombank >> 8) & 0xFF
     cart_state[cart_state_idx + CART_STATE_RAM_BANK] = state.rambank & 0xFF

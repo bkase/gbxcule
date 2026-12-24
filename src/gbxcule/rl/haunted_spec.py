@@ -168,8 +168,11 @@ def load_checkpoint(path: str | Path) -> tuple[HauntedConfig, dict[str, NDArray[
     return cfg, tensors
 
 
+DEFAULT_CONFIG = HauntedConfig()
+
+
 def dummy_checkpoint(
-    cfg: HauntedConfig = HauntedConfig(), seed: int = 1989, density: float = 0.25
+    cfg: HauntedConfig = DEFAULT_CONFIG, seed: int = 1989, density: float = 0.25
 ) -> dict[str, NDArray[Any]]:
     """Reproducible sparse stress fixture, with distinct per-row scales."""
     rng = np.random.default_rng(seed)
@@ -211,12 +214,12 @@ def gelu_approx(q: int) -> int:
 GELU_LUT = np.array([gelu_approx((i ^ 128) - 128) for i in range(256)], dtype=np.int8)
 
 
-def forward(
+def forward_logits(
     cfg: HauntedConfig,
     tensors: Tensors,
     obs: ArrayLike | bytes,
     state: ArrayLike | None = None,
-) -> tuple[int, tuple[int, ...], NDArray[np.int8]]:
+) -> tuple[NDArray[np.int16], tuple[int, ...], NDArray[np.int8]]:
     """One integer decision. The caller freezes state and action during takeover."""
 
     def project(name: str, x: NDArray[Any], *index: int) -> NDArray[np.int64]:
@@ -244,5 +247,42 @@ def forward(
         experts.append(e)
         hidden = GELU_LUT[_clip(project("up", n, b, e))]
         x = _clip(x.astype(np.int16) + _clip(project("down", hidden, b, e)))
-    action = int(np.argmax(tensors["head"] @ rms_norm_clip(x).astype(np.int32)))
-    return action, tuple(experts), h
+    logits = tensors["head"] @ rms_norm_clip(x).astype(np.int32)
+    return logits.astype(np.int16), tuple(experts), h
+
+
+def forward(
+    cfg: HauntedConfig,
+    tensors: Tensors,
+    obs: ArrayLike | bytes,
+    state: ArrayLike | None = None,
+) -> tuple[int, tuple[int, ...], NDArray[np.int8]]:
+    logits, experts, h = forward_logits(cfg, tensors, obs, state)
+    return int(np.argmax(logits)), experts, h
+
+
+def gumbel_table(scale: float) -> tuple[int, ...]:
+    """Quantiles of standard Gumbel noise in raw head-score units."""
+    if not 0.001 <= scale <= 10:
+        raise ValueError("sampling scale must be in [0.001, 10]")
+    return tuple(
+        round(-math.log(-math.log((i + 0.5) / 256)) / scale) for i in range(256)
+    )
+
+
+def sample_action(logits: ArrayLike, seed: int, scale: float = 0.02) -> tuple[int, int]:
+    """Optional discrete Gumbel-max approximation to softmax(scale * logits).
+
+    Consume eight xorshift16 draws only when committing a ghost decision.
+    The returned second value is the next seed. Greedy inference uses no RNG.
+    """
+    if not 1 <= seed <= 65535:
+        raise ValueError("expected a nonzero 16-bit seed")
+    table = gumbel_table(scale)
+    scores = np.asarray(logits, np.int32).copy()
+    for i in range(8):
+        seed ^= (seed << 7) & 65535
+        seed ^= seed >> 9
+        seed ^= (seed << 8) & 65535
+        scores[i] += table[seed >> 8]
+    return int(np.argmax(scores)), seed

@@ -1,6 +1,6 @@
 namespace gbxcule_cli
 
-const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--block-size 64|128|256] [--reset] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --backend cpu|cuda --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
+const USAGE: str = "gbxcule roms [--out DIR]\ngbxcule bench --rom FILE [--state FILE] [--env-counts 1,8,64,256,1024] [--steps 100] [--warmup 10] [--stage full_step|emulate_only|obs_only|reward_only] [--render-packed] [--block-size 64|128|256] [--reset] [--json]\ngbxcule verify-trace --rom FILE [--state FILE] [--num-envs 1] [--steps N] [--mem-region LO:HI] [--cart-region LO:HI] [--wram-region LO:HI] [--inputs FILE] [--render-bg] [--action-gen noop|striped|seeded_random]\nShared options include --backend cpu|cuda --frames-per-step 24 --release-after-frames 8 --seed 1234 --timing warp|sm83|pyboy"
 
 struct Options {
     cuda: bool = false, reset: bool = false, block: u64 = 64,
@@ -8,6 +8,7 @@ struct Options {
     counts: str = "1,8,64,256,1024", count: u64 = 1, steps: u64 = 100,
     warmup: u64 = 10, seed: u64 = 1234, generator: gbxcule_core.Generator = .Noop,
     lo: u64 = 49152, hi: u64 = 57344, json: bool = false,
+    cart_lo: u64 = 0, cart_hi: u64 = 0, wram_lo: u64 = 0, wram_hi: u64 = 0, inputs: str = "",
     schedule: gbxcule_core.Schedule = gbxcule_core.Schedule {},
 }
 
@@ -57,6 +58,7 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
         match k {
             "--rom" => { o.rom = v },
             "--state" => { o.state = v },
+            "--inputs" => { o.inputs = v },
             "--out" => { o.out = v },
             "--env-counts" => { o.counts = v },
             "--num-envs" => { o.count = number(v)? },
@@ -97,16 +99,29 @@ fn parse(args: Vec<str>) -> Options fails { Invalid } {
                     _ => fail Invalid { arg: v },
                 }
             },
-            "--mem-region" => {
+            "--mem-region" | "--cart-region" | "--wram-region" => {
                 let parts = std.text.split(v, ":")
                 if parts.len() != 2 { fail Invalid { arg: v } }
-                o.lo = address(parts[0])?
-                o.hi = address(parts[1])?
-                if o.lo >= o.hi || o.hi > 65536 { fail Invalid { arg: v } }
+                let lo = address(parts[0])?
+                let hi = address(parts[1])?
+                if lo >= hi || hi > 131072 { fail Invalid { arg: v } }
+                if k == "--cart-region" {
+                    o.cart_lo = lo
+                    o.cart_hi = hi
+                } else if k == "--wram-region" {
+                    if lo < 0xc000 || hi > 0xe000 { fail Invalid { arg: v } }
+                    o.wram_lo = gbxcule_core.WRAM + lo - 0xc000
+                    o.wram_hi = gbxcule_core.WRAM + hi - 0xc000
+                } else {
+                    if hi > 65536 { fail Invalid { arg: v } }
+                    o.lo = lo
+                    o.hi = hi
+                }
             },
             _ => fail Invalid { arg: k },
         }
     }
+    if (o.inputs != "" || o.cart_hi > 0 || o.wram_hi > 0) && args[0] != "verify-trace" { fail Invalid { arg: "trace options" } }
     if o.cuda {
         if explicit_timing && o.schedule.timing != .Warp {
             fail Invalid { arg: "CUDA requires --timing warp" }
@@ -136,6 +151,7 @@ fn init(o: Options, n: u64) -> gbxcule_core.VecCpuEnv
     if n == 0 { fail Invalid { arg: "zero environments" } }
     let rom = std.sys.Fs.read(o.rom)?
     let cart = gbxcule_core.Cartridge.new(move rom)?
+    if o.cart_hi > cart.spec.ram_bytes { fail Invalid { arg: "cart-region exceeds RAM size" } }
     let v = gbxcule_core.VecCpuEnv.new(move cart, n)
     if o.state != "" {
         let data = std.sys.Fs.read(o.state)?
@@ -155,6 +171,14 @@ fn record(e: gbxcule_core.Env, cart: gbxcule_core.Cartridge, o: Options, id: u64
     let serial = std.enc.hex_str(e.memory.serial[0..e.state.serial_len])
     let s = "{\"env\":$id,\"action\":$action,\"cpu\":$cpu,\"cpu_hash\":\"$hash\",\"mem_hash\":\"$mem\",\"oam_hash\":\"$oam\",\"serial_hex\":\"$serial\""
     s.push(",\"trap\":${e.state.cpu.trap},\"serial_overflow\":${e.state.serial_overflow}")
+    if o.cart_hi > 0 {
+        let data = std.enc.hex_str(e.memory.cart_ram[o.cart_lo..o.cart_hi])
+        s.push(",\"cart_hex\":\"$data\",\"joy_input\":${e.memory.ram[gbxcule_core.IO+248]}")
+    }
+    if o.wram_hi > 0 {
+        let data = std.enc.hex_str(e.memory.ram[o.wram_lo..o.wram_hi])
+        s.push(",\"wram_hex\":\"$data\"")
+    }
     if id == 0 && o.schedule.render_bg {
         s.push(",\"frame_hash\":\"${gbxcule_core.hash_memory(e.frame)}\"")
     }
@@ -188,12 +212,11 @@ fn action_rows(o: Options, n: u64, count: u64) -> Vec<u8> {
     rows
 }
 
-fn cuda_trace(o: Options, mut v: gbxcule_core.VecCpuEnv)
+fn cuda_trace(o: Options, mut v: gbxcule_core.VecCpuEnv, rows: [u8])
     needs { std.sys.Stdio, gbxcule_cuda.CudaRuntime } fails { std.sys.IoError, gbxcule_cuda.Error } {
     let n = o.count
     let gpu = gbxcule_cuda.VecCudaEnv.new(v.cart, v.envs[0], n, o.block, std.num.max(1u64, o.steps))?
     defer gbxcule_cuda.VecCudaEnv.close(move gpu)
-    let rows = action_rows(o, n, o.steps)
     gpu.upload(rows)?
     for i in 0..o.steps {
         v.actions.copy_from_slice(0, rows, i*n, n)
@@ -207,12 +230,15 @@ fn cuda_trace(o: Options, mut v: gbxcule_core.VecCpuEnv)
 fn trace(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, gbxcule_cuda.CudaRuntime }
     fails { std.Malformed, std.sys.IoError, Invalid, gbxcule_cuda.Error } {
     let v = init(o, o.count)?
+    let rows = if o.inputs == "" { action_rows(o, o.count, o.steps) } else { std.sys.Fs.read(o.inputs)? }
+    if rows.len() != o.count * o.steps { fail Invalid { arg: "expected steps * num-envs action bytes" } }
+    for a in rows { if a > 7 { fail Invalid { arg: "action exceeds 7" } } }
     let timing = match o.schedule.timing { .Warp => "warp", .PyBoy => "pyboy", .Sm83 => "sm83" }
     std.sys.Stdio.write_out("{\"abi\":7,\"timing\":\"$timing\",\"steps\":[")?
-    if o.cuda { cuda_trace(o, mut v)? }
+    if o.cuda { cuda_trace(o, mut v, rows)? }
     else {
         for i in 0..o.steps {
-            gbxcule_core.generate(mut v.actions, o.generator, o.seed, i)
+            v.actions.copy_from_slice(0, rows, i*o.count, o.count)
             v.step(o.schedule)
             if i > 0 { std.sys.Stdio.write_out(",")? }
             std.sys.Stdio.write_out(records(v, o))?

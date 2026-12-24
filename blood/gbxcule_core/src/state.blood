@@ -42,6 +42,11 @@ fn layout(d: [u8], spec: Spec, v: u64, lcd: u64, warp: bool) -> Layout fails { s
     let ram_bytes = spec.ram_bytes
     let base = STATE_RAM + timer_size
     if tail == start + base + 4 + 8192 + extra && ram_bytes == 0 { ram_bytes = 8192 }
+    // A stock Red PyBoy state has four SRAM banks. Expanding the
+    // cartridge must neither shift the mapper bytes nor consume the tail.
+    if spec.kind == .Mbc5 && ram_bytes == 65536 && tail == start + base + 4 + 32768 {
+        ram_bytes = 32768
+    }
     if tail != start + base + 4 + ram_bytes + extra {
         // The v9-12 compatibility format supports both renderer widths.
         let legacy = lcd + 13 + 17 + 720
@@ -61,7 +66,7 @@ fn layout(d: [u8], spec: Spec, v: u64, lcd: u64, warp: bool) -> Layout fails { s
     if warp {
         // Reproduce state_io.py's register offsets, including its 16-bit
         // bank read from PyBoy files and its pre-v11 scanline order.
-        width = 5
+        if spec.kind != .Mbc5 { width = 5 }
         clock = lcd + 13 + (if v >= 13 { 8u64 } else { 0u64 })
         scan = clock + 17
     }
@@ -203,7 +208,7 @@ pub fn save_v9(e: Env) -> Vec<u8> {
     append(mut d, ram[IO+76..IO+128])
     append(mut d, [(m.timer.div >> 8).to_u8(), m.timer.tima.to_u8(), m.timer.div.to_u8(),
         0, 0, 0, m.timer.tma.to_u8(), m.timer.tac.to_u8()])
-    d.push_u16_le(((m.banks.hi << 5) | m.banks.lo).to_u16())
+    d.push_u16_le(((m.banks.hi << 8) | m.banks.lo).to_u16())
     append(mut d, [m.banks.ram.to_u8(), yes(m.banks.enabled), m.banks.mode.to_u8()])
     append(mut d, e.memory.cart_ram)
     append(mut d, [15u8, 15])

@@ -9,12 +9,15 @@ pub const MBC3_TIMER_RAM_BATTERY: u8 = 16
 pub const MBC3: u8 = 17
 pub const MBC3_RAM: u8 = 18
 pub const MBC3_RAM_BATTERY: u8 = 19
+pub const MBC5: u8 = 25
+pub const MBC5_RAM: u8 = 26
+pub const MBC5_RAM_BATTERY: u8 = 27
 pub const CART_ROM_BANK_SIZE: u64 = 16384
 pub const CART_RAM_BANK_SIZE: u64 = 8192
 pub const BOOTROM_SIZE: u64 = 256
 
 @derive(Copy, Eq)
-pub enum Mapper { RomOnly, Mbc1, Mbc3 }
+pub enum Mapper { RomOnly, Mbc1, Mbc3, Mbc5 }
 
 @derive(Copy, Eq)
 pub struct Spec {
@@ -35,6 +38,7 @@ pub fn parse_header(rom: [u8]) -> Spec fails { std.Malformed } {
         0 => Mapper.RomOnly,
         1 | 2 | 3 => Mapper.Mbc1,
         15 | 16 | 17 | 18 | 19 => Mapper.Mbc3,
+        25 | 26 | 27 => Mapper.Mbc5,
         _ => fail std.Malformed { at: 0x147 },
     }
     let size = rom[0x148].to_u64()
@@ -48,8 +52,8 @@ pub fn parse_header(rom: [u8]) -> Spec fails { std.Malformed } {
     Spec {
         kind, code, rom_size_code: rom[0x148], ram_size_code: rom[0x149],
         rom_banks: banks, ram_bytes: ram,
-        has_ram: code is 2 | 3 | 16 | 18 | 19,
-        has_battery: code is 3 | 15 | 16 | 19, has_rtc: code is 15 | 16,
+        has_ram: code is 2 | 3 | 16 | 18 | 19 | 26 | 27,
+        has_battery: code is 3 | 15 | 16 | 19 | 27, has_rtc: code is 15 | 16,
     }
 }
 
@@ -85,11 +89,13 @@ pub fn Banks.refresh(mut b: Banks, spec: Spec) {
         .RomOnly => 1,
         .Mbc1 => high | (b.lo & 31),
         .Mbc3 => b.lo & 127,
+        .Mbc5 => ((b.hi & 1) << 8) | (b.lo & 255),
     }
     b.rom0_off = (fixed % spec.rom_banks) << 14
-    b.rom1_off = (std.num.max(bank, 1) % spec.rom_banks) << 14
-    b.ram_off = if spec.ram_bytes > 0 && (alt || spec.kind == .Mbc3) {
-        ((b.ram & 3) << 13) % spec.ram_bytes
+    if spec.kind != .Mbc5 { bank = std.num.max(bank, 1) }
+    b.rom1_off = (bank % spec.rom_banks) << 14
+    b.ram_off = if spec.ram_bytes > 0 && (alt || spec.kind != .Mbc1) {
+        ((b.ram & (if spec.kind == .Mbc5 { 15u64 } else { 3u64 })) << 13) % spec.ram_bytes
     } else { 0 }
 }
 
@@ -135,7 +141,12 @@ pub fn Banks.control(mut b: Banks, spec: Spec, addr: u64, v: u64, now: u64) {
         b.enabled = (v & 15) == 10
         return
     }
-    if addr < 0x4000 {
+    if spec.kind == .Mbc5 {
+        if addr < 0x3000 { b.lo = v & 255 }
+        else if addr < 0x4000 { b.hi = v & 1 }
+        else if addr < 0x6000 { b.ram = v & 15 }
+        else { return }
+    } else if addr < 0x4000 {
         let mask: u64 = if spec.kind == .Mbc1 { 31 } else { 127 }
         b.lo = std.num.max(v & mask, 1)
     } else if spec.kind == .Mbc1 {

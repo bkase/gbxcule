@@ -156,7 +156,17 @@ D void mapper(Hot &s, Device v, Planes cold, U addr, U x) {
         cold.at(offsetof(State, enabled)) = (x & 15) == 10;
         return;
     }
-    if (addr < 0x4000)
+    bool mbc5 = v.kind == 5;
+    if (mbc5) {
+        if (addr < 0x3000)
+            cold.at(offsetof(State, lo)) = x;
+        else if (addr < 0x4000)
+            cold.at(offsetof(State, hi)) = x & 1;
+        else if (addr < 0x6000)
+            cold.at(offsetof(State, bank)) = x & 15;
+        else
+            return;
+    } else if (addr < 0x4000)
         cold.at(offsetof(State, lo)) = max(1u, x & (mbc1 ? 31 : 127));
     else if (mbc1) {
         if (addr < 0x6000)
@@ -181,9 +191,12 @@ D void mapper(Hot &s, Device v, Planes cold, U addr, U x) {
     U low = cold.at(offsetof(State, lo));
     U bank = mbc1 ? high | (low & 31) : low & 127;
     s.rom0 = alt ? (high % v.banks) << 14 : 0;
-    s.rom1 = (max(bank, 1u) % v.banks) << 14;
+    bank = mbc5 ? ((cold.at(offsetof(State, hi)) & 1) << 8) | (low & 255) : max(bank, 1u);
+    s.rom1 = (bank % v.banks) << 14;
     cold.at(offsetof(State, ram_off)) =
-        v.cart_size && (alt || !mbc1) ? ((cold.at(offsetof(State, bank)) & 3) << 13) % v.cart_size : 0;
+        v.cart_size && (alt || !mbc1)
+            ? ((cold.at(offsetof(State, bank)) & (mbc5 ? 15 : 3)) << 13) % v.cart_size
+            : 0;
 }
 
 D U period(U tac) {

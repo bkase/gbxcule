@@ -63,6 +63,7 @@ from gbxcule.core.cartridge import (
     CART_STATE_STRIDE,
     MBC_KIND_MBC1,
     MBC_KIND_MBC3,
+    MBC_KIND_MBC5,
     MBC_KIND_ROM_ONLY,
     CartType,
     parse_cartridge_header,
@@ -306,6 +307,12 @@ class WarpVecBaseBackend:
             CartType.MBC3_TIMER_RAM_BATTERY,
         }:
             mbc_kind = MBC_KIND_MBC3
+        elif spec.cart_type in {
+            CartType.MBC5,
+            CartType.MBC5_RAM,
+            CartType.MBC5_RAM_BATTERY,
+        }:
+            mbc_kind = MBC_KIND_MBC5
         for env_idx in range(self.num_envs):
             base = env_idx * CART_STATE_STRIDE
             cart_state_np[base + CART_STATE_MBC_KIND] = mbc_kind

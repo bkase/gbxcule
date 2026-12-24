@@ -35,6 +35,7 @@ from gbxcule.core.cartridge import (
     CART_STATE_STRIDE,
     MBC_KIND_MBC1,
     MBC_KIND_MBC3,
+    MBC_KIND_MBC5,
     MBC_KIND_ROM_ONLY,
 )
 from gbxcule.core.isa_sm83 import iter_cb, iter_unprefixed
@@ -317,6 +318,7 @@ def get_cpu_step_kernel(  # type: ignore[no-untyped-def]
         "MBC_KIND_ROM_ONLY": MBC_KIND_ROM_ONLY,
         "MBC_KIND_MBC1": MBC_KIND_MBC1,
         "MBC_KIND_MBC3": MBC_KIND_MBC3,
+        "MBC_KIND_MBC5": MBC_KIND_MBC5,
         "OBS_DIM": obs_dim,
         "SERIAL_MAX": SERIAL_MAX,
         "DEBUG_TRAP_RST38": debug_trap_rst38,

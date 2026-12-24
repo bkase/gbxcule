@@ -179,14 +179,14 @@ test "sprite selection respects ten-per-line, X priority, flips and BG priority"
 test "all cartridge types and malformed or incomplete headers" {
     let rom = Vec.filled(32768,0u8)
     let codes = [ROM_ONLY,MBC1,MBC1_RAM,MBC1_RAM_BATTERY,MBC3_TIMER_BATTERY,
-        MBC3_TIMER_RAM_BATTERY,MBC3,MBC3_RAM,MBC3_RAM_BATTERY]
+        MBC3_TIMER_RAM_BATTERY,MBC3,MBC3_RAM,MBC3_RAM_BATTERY,MBC5,MBC5_RAM,MBC5_RAM_BATTERY]
     for code in codes {
         rom[0x147] = code
         let spec = parse_header(rom)?
         assert spec.code == code && spec.rom_bytes() == 32768
         assert spec.has_rtc == (code == 15 || code == 16)
-        assert spec.has_ram == (code is 2 | 3 | 16 | 18 | 19)
-        assert spec.has_battery == (code is 3 | 15 | 16 | 19)
+        assert spec.has_ram == (code is 2 | 3 | 16 | 18 | 19 | 26 | 27)
+        assert spec.has_battery == (code is 3 | 15 | 16 | 19 | 27)
     }
     rom[0x147] = 0x77
     assert (try parse_header(rom)) is .Err(_)
@@ -194,4 +194,29 @@ test "all cartridge types and malformed or incomplete headers" {
     rom[0x147] = 0
     rom[0x148] = 1
     assert (try Cartridge.new(move rom)) is .Err(_)
+}
+
+test "MBC5 permits ROM bank zero, split nine-bit ROM and four-bit RAM" {
+    let rom = Vec.filled(8388608,0u8)
+    rom[0x147] = MBC5_RAM_BATTERY
+    rom[0x148] = 8
+    rom[0x149] = 4
+    rom[0] = 77
+    rom[511*16384] = 55
+    let cart = Cartridge.new(move rom)?
+    assert cart.spec.has_battery && cart.spec.has_ram && !cart.spec.has_rtc
+    let e = Env.new(cart,true)
+    e.state.banks.control(cart.spec,0x2000,0,0)
+    assert read8(mut e.state,e.memory,cart,0x4000) == 77
+    e.state.banks.control(cart.spec,0x3000,3,0)
+    e.state.banks.control(cart.spec,0x2fff,255,0)
+    assert read8(mut e.state,e.memory,cart,0x4000) == 55
+    e.state.banks.control(cart.spec,0,10,0)
+    for i in 0..16 {
+        e.state.banks.control(cart.spec,0x4000,i+16,0)
+        write8(mut e.state,mut e.memory,cart,0xa000,i)
+    }
+    for i in 0..16 { assert e.memory.cart_ram[i*8192].to_u64() == i }
+    let restored = load_state(save_v9(e),cart,.Warp)?
+    assert restored.state.banks.rom1_off == 511*16384 && restored.state.banks.ram_off == 15*8192
 }
