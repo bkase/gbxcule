@@ -1,0 +1,188 @@
+"""Conformance at power-on, physical control, release and late milestones."""
+
+import argparse
+import hashlib
+import json
+import subprocess
+import time
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from gbxcule.rl import haunted_sm83 as hw
+from gbxcule.rl.haunted_verify import Probe, boot, verify, word
+from tools.haunted_coldboot.verify import Progress
+
+from . import ROOT, log
+from .native import compile_cart, inputs, play
+
+
+class Score:
+    def __init__(self):
+        self.early = Progress()
+        self.marks = self.early.milestones
+        self.max_level = 0
+        self.badges = 0
+        self.held = 0
+
+    def record(self, frame, w):
+        if "delivered" not in self.marks:
+            self.early.update(frame, w)
+        if "delivered" in self.marks:
+            self.max_level = max(self.max_level, w[0xD18C - 0xD057])
+            self.badges |= w[0xD356 - 0xD057]
+            k = w[0xD35E - 0xD057]
+            if k in (13, 50, 51, 47, 2, 58, 54, 14, 15, 59, 60, 61, 3, 64, 65):
+                self.marks.setdefault(str(k), frame)
+            if self.badges & 1:
+                self.marks.setdefault("brock", frame)
+            if self.badges & 2:
+                self.marks.setdefault("misty", frame)
+
+
+def pyboy(cart, keys, score):
+    game = boot(cart.build.rom, "ff")
+    probe = Probe(game, cart)
+    try:
+        for frame, key in play(game, keys):
+            if probe.error is not None:
+                raise probe.error
+            if key >= 8:
+                score.held += 1
+            if frame % 4 == 0:
+                score.record(frame, game.memory[0xD057:0xD74F])
+    finally:
+        game.stop(save=False)
+    assert probe.captures >= probe.count and probe.count
+    if score.held:
+        assert {4, 20} <= probe.inputs
+    return probe.records, dict(
+        full_mean=round(float(np.mean(probe.full_costs)), 2),
+        full_max=max(probe.full_costs),
+        active_mean=round(float(np.mean(probe.costs)), 2),
+        captured=probe.captures,
+        register_checks=probe.slices,
+    )
+
+
+def blood(cart, keys, score):
+    path = ROOT / f"{cart.path.stem}.inputs"
+    path.write_bytes(keys)
+    cmd = [
+        "target/gbxcule-select",
+        "verify-trace",
+        "--backend",
+        "cpu",
+        "--timing",
+        "sm83",
+        "--rom",
+        str(cart.path),
+        "--sram-fill",
+        "ff",
+        "--steps",
+        str(len(keys)),
+        "--frames-per-step",
+        "1",
+        "--inputs",
+        str(path),
+        "--cart-region",
+        "8000:818a",
+        "--mem-region",
+        "c000:c001",
+        "--wram-region",
+        "d057:d74f",
+    ]
+    rows = []
+    result = json.loads(subprocess.check_output(cmd))
+    assert len(result["steps"]) == len(keys)
+    polls = 0
+    observed = set()
+    for frame, (item,) in enumerate(result["steps"]):
+        assert not item["trap"]
+        data = bytes.fromhex(item["cart_hex"])
+        if item["polls"] != polls and data[:2] == b"H1":
+            polls = item["polls"]
+            key = item["physical"]
+            observed.add(key)
+            button = item["joy_input"]
+            if key:
+                assert data[2] == hw.HUMAN and button == (key & ~hw.SELECT_MASK), (
+                    frame,
+                    key,
+                    button,
+                    data[:16],
+                )
+                score.held += int(bool(key & hw.SELECT_MASK))
+            rows.append((data, button))
+        if frame % 4 == 0:
+            score.record(frame, bytes.fromhex(item["wram_hex"]))
+    if 9 in keys:
+        assert {4, 20} <= observed
+    return rows, {}
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("checkpoint", type=Path)
+    p.add_argument("--out", type=Path, default=Path("target/haunted_wave1_red.gb"))
+    p.add_argument("--frames", type=int, default=42000)
+    p.add_argument("--seed", type=int, default=2)
+    p.add_argument("--scale", type=float, default=0.17)
+    p.add_argument("--capture", type=int, default=20)
+    p.add_argument("--backend", choices=["pyboy", "blood"], required=True)
+    p.add_argument("--profile", default="select")
+    args = p.parse_args()
+    if not __debug__:
+        p.error("run with assertions enabled")
+    ROOT.mkdir(exist_ok=True, parents=True)
+    cart = compile_cart(args.checkpoint, args.out, args.seed, args.scale, args.capture)
+    keys = inputs(args.profile, args.backend, args.frames)
+    score = Score()
+    start = time.monotonic()
+    rows, cost = (pyboy if args.backend == "pyboy" else blood)(cart, keys, score)
+    elapsed = time.monotonic() - start
+    print(score.marks, "held", score.held, flush=True)
+    # Record shortfalls in routing coverage separately. Conformance still
+    # checks every decision and abort, including in a stalled trajectory.
+    decisions = verify(cart, iter(rows), minimum=1)
+    commits = []
+    last = 0
+    for data, _ in rows:
+        d = word(data, hw.DECISIONS)
+        if last != d:
+            commits.append(data)
+            last = d
+    counts = Counter(data[4] for data in commits)
+    assert decisions == len(commits)
+    releases = sum(d[391] for d in commits)
+    if args.profile == "select" or args.profile.startswith("hold"):
+        assert score.held and releases >= 1
+    cycles = [word(data, hw.TICKS) * 64 for data in commits]
+    log(
+        name=f"{args.checkpoint.name}-{args.backend}-{args.profile}-{args.frames}",
+        hypothesis="Recompute every cartridge decision under physical inputs",
+        config=vars(args) | {"checkpoint": str(args.checkpoint), "out": str(args.out)},
+        native_backend=args.backend,
+        rom=hashlib.sha256(cart.build.rom).hexdigest(),
+        inputs_sha256=hashlib.sha256(keys).hexdigest(),
+        verified=decisions,
+        coverage=decisions >= 200 and len(counts) >= 3,
+        sps=round(decisions / elapsed),
+        rates=score.marks,
+        badges=score.badges,
+        max_level=score.max_level,
+        held_select=score.held,
+        releases=releases,
+        expert_share={e: n / decisions for e, n in counts.items()},
+        mcycles=cost | {"mean_div_estimate": round(float(np.mean(cycles)), 2)},
+        banks=cart.build.banks_used,
+    )
+
+    assert decisions >= 200 and len(counts) >= 3, (
+        "Insufficient decision or routing coverage"
+    )
+
+
+if __name__ == "__main__":
+    main()

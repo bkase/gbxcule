@@ -507,3 +507,49 @@ def test_cuda_generic_rewards_are_independent_of_quest_bits(lease):
     assert not env.critic[:, 84].any()
     assert not env.critic[:, 83].any()
     lease.tick()
+
+
+def test_wave1_value_depends_on_observed_directed_edges():
+    from tools.haunted_wave1.critic import Value
+
+    value = Value(np.array([[9, 4, 13], [9, 5, 8], [13, 6, 16]]), 16)
+    q = value.labels(np.array([9, 8, 13, 16, 12, 99]))
+    assert np.isclose(q[0, 4], 0.995**2) and not q[0, 5]
+    assert np.isclose(q[2, 6], 0.995)
+    assert q[3, 1] == 1
+    assert not q[[1, 4, 5]].any()
+
+
+def test_wave1_hard_qat_matches_cartridge():
+    from tools.haunted_wave1.student import CFG, Experts, extend, features
+
+    torch.manual_seed(157)
+    net = Experts()
+    t = net.tensors(extend())
+    x = np.full((7, 138), 127, np.uint8)
+    x[:, 110:] = 0
+    x[:, 134] = np.arange(len(x))
+    x[:4, 95:99] = np.where(np.eye(4), 237, 127)
+    data = np.stack([features(t, x, i) for i in range(3)])
+    pred = net(torch.from_numpy(data), True).detach().numpy()
+    for i in range(3):
+        h = np.zeros(CFG.d_model, np.int8)
+        h[118 : 121 + i] = 8
+        for row, estimate in zip(x, pred[i], strict=True):
+            logits, route, _ = forward_logits(CFG, t, row, h)
+            assert route == (2 - i,)
+            np.testing.assert_array_equal(estimate, logits)
+
+
+def test_wave1_cartridge_and_select_schedule():
+    from tools.haunted_wave1.native import inputs
+    from tools.haunted_wave1.student import CFG
+
+    cfg, t = load_checkpoint(Path("tools/haunted_wave1/brock"))
+    assert cfg == CFG and cfg.compact
+    for name in ("enc", "router", "up", "down", "state_in", "state_out", "head"):
+        assert np.isin(t[name], [-1, 0, 1]).all()
+    for backend in ("pyboy", "blood"):
+        keys = inputs("hold11", backend, 46000)
+        assert keys[45000:45240] == bytes([8]) * 120 + bytes([9]) * 120
+        assert keys[:45000] == inputs("11", backend, 45000)
