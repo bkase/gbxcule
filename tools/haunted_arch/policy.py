@@ -44,6 +44,7 @@ class Policy:
     # pages. A page may tail-call a shared specialist, e.g. the battle gate.
     pages: dict[int, list[Rule]] = field(default_factory=dict)
     prelude: list[Rule] = field(default_factory=list)
+    early_only: list[Rule] = field(default_factory=list)
 
     def route(self, tests: list[Test], name: str, *updates: Test) -> None:
         self.rules.append(Rule(tests, name, updates))
@@ -84,7 +85,8 @@ class Policy:
         if state[0] in self.pages:
             rules = self.pages[state[0]]
         elif self.prelude:
-            if state[0]>=18: return self._classify(self.prelude[:-2]+rules,z,pending)
+            if rules is self.rules:
+                rules = self.early_only + rules
             rules = self.prelude + rules
         return self._classify(rules, z, pending)
 

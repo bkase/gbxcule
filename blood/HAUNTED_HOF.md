@@ -67,3 +67,20 @@ respectively. Mean active M-cycles were 10,705, 10,644 and 10,668.
 Those runs still stalled on water or in the Cinnabar gym. Subsequent
 continuation tests reached eight badges, cleared Victory Road and healed
 at Indigo. The ledger retains the earlier failures separately.
+
+## Winning the League
+
+The Indigo shop policy sells TM34 to make bag space and buys a Full Restore.
+The League policy uses the automatic heal after a blackout and recognizes
+the Center entrance to restart at Lorelei. It keeps the levels gained in
+each unsuccessful attempt. The first development run reached the Hall at
+level 97. Learning to handle the fifth Cinnabar door uncovered another
+problem in an earlier room. When an interaction is interrupted and the
+door remains locked, the visible door tile now routes back to the trainer.
+
+The release uses 204 experts, 143 goal pages and 200 of the available 448
+expansion banks. It crosses MBC5 bank 255. A clean CPU training run reproduced
+the diagnostic ROM byte for byte. Blood recorded the first team at frame
+3,277,233 with clean input, 3,195,813 with fixed input and 2,806,054 with
+periodic input on zero-filled SRAM. The final decision before each counter
+change was in map 118 with all eight badges.

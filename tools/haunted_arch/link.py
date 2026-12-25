@@ -278,7 +278,12 @@ class _VisualLink(hw._Link):
                     start = r.here
 
         if bank <= hw.DRIVER + 3 and self.policy.prelude:
-            dispatch(self.policy.prelude if bank == hw.DRIVER + 1 else self.policy.prelude[:-2], 0)
+            dispatch(
+                self.policy.prelude + self.policy.early_only
+                if bank == hw.DRIVER + 1
+                else self.policy.prelude,
+                0,
+            )
         if bank == hw.DRIVER + 2 and self.policy.precheck:
             # First, a rare glyph check. A mismatch costs exactly the 10 M
             # saved by dropping the redundant copy of the repeat counter.
