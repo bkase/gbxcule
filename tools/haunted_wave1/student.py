@@ -72,12 +72,12 @@ def features(t, x, e):
 class Experts(nn.Module):
     lut: torch.Tensor
 
-    def __init__(self):
+    def __init__(self, count=3):
         super().__init__()
-        self.up = nn.Parameter(torch.randn(3, 160, 128) * 0.32)
-        self.down = nn.Parameter(torch.randn(3, 7, 160) * 0.4)
-        self.us = nn.Parameter(torch.full((3, 160), 0.18))
-        self.ds = nn.Parameter(torch.full((3, 7), 0.115))
+        self.up = nn.Parameter(torch.randn(count, 160, 128) * 0.32)
+        self.down = nn.Parameter(torch.randn(count, 7, 160) * 0.4)
+        self.us = nn.Parameter(torch.full((count, 160), 0.18))
+        self.ds = nn.Parameter(torch.full((count, 7), 0.115))
         self.register_buffer("lut", torch.tensor(GELU_LUT, dtype=torch.float32))
 
     def project(self, x, w, s, hard):
@@ -90,17 +90,18 @@ class Experts(nn.Module):
         y = self.project(norm(x), self.up, self.us, hard)
         h = ste(F.gelu(y * 8 / 127, approximate="tanh") * (127 / 8), self.lut[y.long()])
         z = self.project(h, self.down, self.ds, hard)
+        z = (x[:, :, 113:120] + z).clamp(-127, 127)
         return norm(torch.cat((x[:, :, :113], z, x[:, :, 120:]), 2))[:, :, 112:120]
 
     @torch.no_grad()
-    def tensors(self, t):
-        for e in range(3):
-            t["up"][0, 2 - e] = ternary(self.up[e], True).cpu().numpy()
-            t["up_scale"][0, 2 - e] = (
+    def tensors(self, t, routes=(2, 1, 0)):
+        for e, route in enumerate(routes):
+            t["up"][0, route] = ternary(self.up[e], True).cpu().numpy()
+            t["up_scale"][0, route] = (
                 rounded(self.us[e].clamp(0.01, 0.5) * 256).cpu().numpy()
             )
-            t["down"][0, 2 - e, 113:120] = ternary(self.down[e], True).cpu().numpy()
-            t["down_scale"][0, 2 - e, 113:120] = (
+            t["down"][0, route, 113:120] = ternary(self.down[e], True).cpu().numpy()
+            t["down_scale"][0, route, 113:120] = (
                 rounded(self.ds[e].clamp(0.01, 0.5) * 256).cpu().numpy()
             )
         return t
@@ -221,7 +222,7 @@ def train(args, lease):
         if args.refit:
             from .dagger import refit
 
-            data = refit(t, data, args.native)
+            data = refit(t, data, args.collisions or args.native)
         if args.rest:
             from .dagger import rest
 
@@ -267,6 +268,7 @@ def train(args, lease):
             flee=args.flee,
             conserve=args.conserve,
             refit=args.refit,
+            collisions=args.collisions,
             rest=args.rest,
             rage=args.rage,
             detours=args.detours,

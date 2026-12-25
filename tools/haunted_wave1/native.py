@@ -19,6 +19,8 @@ from tools.haunted_coldboot.verify import TAKEOVERS
 
 from . import BASE, ROOT, log
 
+PROGRESS_MAPS = (13, 50, 51, 47, 2, 58, 54, 14, 15, 59, 60, 61, 3, 64, 65, 35, 36, 88)
+
 
 def compile_cart(checkpoint: Path, path: Path, seed=2, scale=0.17, capture=20):
     cfg, t = load_checkpoint(checkpoint)
@@ -130,7 +132,7 @@ def trial(item) -> dict[str, Any]:
                 marks.setdefault("delivery", i)
             if "delivery" in marks:
                 level = max(party_level, level)
-                if k in (13, 50, 51, 47, 2, 58, 54, 14, 15, 59, 60, 61, 3, 64, 65):
+                if k in PROGRESS_MAPS:
                     marks.setdefault(str(k), i)
                 if m[0xD356] & 1:
                     marks.setdefault("brock", i)
@@ -142,7 +144,9 @@ def trial(item) -> dict[str, Any]:
             profile=profile,
             marks=marks,
             level=level,
-            decisions=prev,
+            # The cartridge's 16-bit counter can wrap in a long run.
+            # Every commit is sampled at least once at four-frame cadence.
+            decisions=counts.total(),
             mcycles=ticks * 64,
             experts=dict(counts),
             frequent=locs.most_common(4),

@@ -13,13 +13,12 @@ from . import ROOT
 from .learn import COLUMNS
 
 
-def history():
+def history(badge_count=2):
     w = archive("ram")
-    # Stop after two badge transitions. Derive all curriculum boundaries from
-    # achieved returns, never from target coordinates or a scripted path.
+    # Derive curriculum boundaries from achieved returns.
     flags = w[:, 8192 + 0x1356]
     badges = np.nonzero(np.diff(flags.astype(int)) > 0)[0] + 1
-    end = badges[1] + 1
+    end = badges[badge_count - 1] + 1
     w = w[:end]
     acts = archive("actions")[: end - 1]
     x = observe(ppu(w), np.r_[np.uint8(0), acts], 0, version="compact")
@@ -39,7 +38,7 @@ def history():
         & (s[1:, 4] == 0)
     )
     heal = np.flatnonzero(recovered)[0] + 1
-    return x, s, acts, np.r_[heal, badges[:2]]
+    return x, s, acts, np.r_[heal, badges[:badge_count]]
 
 
 def location(s):

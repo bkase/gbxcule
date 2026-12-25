@@ -37,8 +37,10 @@ COLUMNS = (
 def collect(args, lease):
     n = args.trials
     with lease.offline():
-        w = archive("ram")[:13264, 8192:16384]
-        ids = np.flatnonzero((w[:, 0x1057] == 0) & (np.arange(len(w)) >= 455))
+        w = archive("ram")[:, 8192:16384]
+        badges = np.flatnonzero(np.diff(w[:, 0x1356].astype(int)) > 0) + 1
+        lo, hi = (badges[1], badges[2]) if args.late else (455, badges[1])
+        ids = lo + np.flatnonzero(w[lo : hi + 1, 0x1057] == 0)
         rng = np.random.default_rng(args.seed)
         ids = rng.choice(ids, size=n, replace=True)
         ids.sort()
@@ -50,7 +52,7 @@ def collect(args, lease):
         auto_reset=False,
         limit=args.horizon,
     )
-    lease.tick()
+    lease.tick(True)
     branch(env, ids)
     lease.tick()
     start = lease.seconds
@@ -87,6 +89,7 @@ def collect(args, lease):
             steps=n * args.horizon,
             sps=round(n * args.horizon / elapsed),
             seed=args.seed,
+            interval=[int(lo), int(hi)],
             lanes=n,
             horizon=args.horizon,
             trace=trace,

@@ -11,16 +11,32 @@ from gbxcule.rl.haunted_training import advance
 from . import ROOT, log
 from .critic import history
 from .learn import COLUMNS
-from .run import PROFILES, Swarm, branch
+from .run import PROFILES, Swarm, branch, check_seeds
 from .student import features
 
 STARTS = (460, 894, 1762, 2357, 2467, 2905, 4297, 4559, 5696, 8641, 12766)
+LATE_STARTS = (
+    12766,
+    13224,
+    13263,
+    13271,
+    13591,
+    14665,
+    16815,
+    17722,
+    17802,
+    18570,
+    20384,
+)
 
 
 def private(t, x):
-    # Reconstruct only the five memory writes from the preceding screens.
+    # Reconstruct the memory writes from the preceding screens.
     z = features(t, x, -1)
-    return np.maximum.accumulate(z[:, [108, 109, 120, 121, 122]] > -127, axis=0)
+    hits = z[:, [108, 109, 120, 121, 122]] > -127
+    if t["enc_scale"][115]:
+        hits = np.column_stack((hits, z[:, 115] < 127))
+    return np.maximum.accumulate(hits, axis=0)
 
 
 @torch.no_grad()
@@ -28,12 +44,14 @@ def evaluate(args, lease):
     with lease.offline():
         cfg, t = load_checkpoint(args.checkpoint)
         assert cfg.compact
-        x, _, _, _ = history()
+        starts = LATE_STARTS if args.late else STARTS
+        check_seeds(args.seed, len(starts) * args.trials)
+        x, _, _, _ = history(3 if args.late else 2)
         latches = private(t, x)
-        ids = np.tile(np.repeat(STARTS, args.trials), len(PROFILES))
+        ids = np.tile(np.repeat(starts, args.trials), len(PROFILES))
         print(
             "start gates",
-            latches[np.array(STARTS) - 1].astype(int).tolist(),
+            latches[np.array(starts) - 1].astype(int).tolist(),
             flush=True,
         )
     n = len(ids)
@@ -47,11 +65,14 @@ def evaluate(args, lease):
         capture=args.capture,
     )
     env.noise.cohorts(list(PROFILES.values()), args.seed)
-    lease.tick()
+    lease.tick(True)
     branch(env, ids)
+    lease.tick()
     policy = IntegerPolicy.load(args.checkpoint)
     h = policy.initial(n)
-    h[:, 118:123] = torch.tensor(latches[ids - 1] * 8, dtype=torch.int8, device="cuda")
+    h[:, 118 : 118 + latches.shape[1]] = torch.tensor(
+        latches[ids - 1] * 8, dtype=torch.int8, device="cuda"
+    )
     rng = torch.arange(
         args.seed, args.seed + n // 3, device="cuda", dtype=torch.int32
     ).repeat(3)
@@ -93,6 +114,7 @@ def evaluate(args, lease):
                 round((step + 1) * n / (lease.seconds - start)),
                 flush=True,
             )
+    lease.tick(True)
     elapsed = lease.seconds - start
     assert not env.machine.live.trapped.item()
     trace = swarm.save(args.name, lease)
@@ -119,14 +141,31 @@ def evaluate(args, lease):
         results = {}
         for profile, block in zip(PROFILES, np.split(np.arange(n), 3), strict=True):
             summary = {}
-            for idx in np.split(block, len(STARTS)):
+            for idx in np.split(block, len(starts)):
                 m = maps[:, idx]
                 score = s[:, idx]
                 badge = score[:, :, 5].astype(int)
                 summary[str(ids[idx[0]])] = dict(
                     reach={
                         k: int((m == k).any(0).sum())
-                        for k in (13, 51, 2, 58, 54, 14, 15, 59, 60, 61, 3, 64, 65)
+                        for k in (
+                            13,
+                            51,
+                            2,
+                            58,
+                            54,
+                            14,
+                            15,
+                            59,
+                            60,
+                            61,
+                            3,
+                            64,
+                            65,
+                            35,
+                            36,
+                            88,
+                        )
                         if (m == k).any()
                     },
                     gains=[

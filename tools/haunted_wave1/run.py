@@ -43,7 +43,9 @@ FIELDS = (
 
 def arguments():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=("s4", "bandit", "train", "eval", "collect"))
+    p.add_argument(
+        "mode", choices=("s4", "bandit", "train", "eval", "collect", "beyond")
+    )
     p.add_argument("--name", required=True)
     p.add_argument("--seed", type=int, default=6801)
     p.add_argument("--trials", type=int, default=32)
@@ -61,10 +63,17 @@ def arguments():
     p.add_argument("--flee", action="store_true")
     p.add_argument("--conserve", action="store_true")
     p.add_argument("--refit", action="store_true")
+    p.add_argument("--collisions", nargs="+", help="Limit refit to these recorded runs")
     p.add_argument("--rest", action="store_true")
     p.add_argument("--rage", action="store_true")
     p.add_argument("--detours", action="store_true")
+    p.add_argument("--late", action="store_true", help="After the second badge")
     return p.parse_args()
+
+
+def check_seeds(first, count):
+    if not 1 <= first <= 65536 - count or count <= 0:
+        raise ValueError("Every cartridge lane needs a nonzero 16-bit seed")
 
 
 def branch(env, ids):
@@ -131,6 +140,8 @@ def battle(args, lease):
     bandit = args.mode == "bandit"
     arms = 4 if bandit else 1
     per = len(BATTLES) * arms * args.trials
+    if not bandit:
+        check_seeds(args.seed, per)
     n = per * len(PROFILES)
     ids = np.tile(np.repeat(BATTLES, args.trials * arms), len(PROFILES))
     env = HauntedEnv(
@@ -270,6 +281,10 @@ def run(args, lease):
     ROOT.mkdir(exist_ok=True, parents=True)
     if args.mode in ("s4", "bandit"):
         battle(args, lease)
+    elif args.mode == "beyond":
+        from .beyond import train
+
+        train(args, lease)
     else:
         from .learn import rollout
 

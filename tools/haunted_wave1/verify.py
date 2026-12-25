@@ -11,11 +11,12 @@ from pathlib import Path
 import numpy as np
 
 from gbxcule.rl import haunted_sm83 as hw
+from gbxcule.rl.haunted_spec import ACTION_MASKS
 from gbxcule.rl.haunted_verify import Probe, boot, verify, word
 from tools.haunted_coldboot.verify import Progress
 
 from . import ROOT, log
-from .native import compile_cart, inputs, play
+from .native import PROGRESS_MAPS, compile_cart, inputs, play
 
 
 class Score:
@@ -33,7 +34,7 @@ class Score:
             self.max_level = max(self.max_level, w[0xD18C - 0xD057])
             self.badges |= w[0xD356 - 0xD057]
             k = w[0xD35E - 0xD057]
-            if k in (13, 50, 51, 47, 2, 58, 54, 14, 15, 59, 60, 61, 3, 64, 65):
+            if k in PROGRESS_MAPS:
                 self.marks.setdefault(str(k), frame)
             if self.badges & 1:
                 self.marks.setdefault("brock", frame)
@@ -41,9 +42,58 @@ class Score:
                 self.marks.setdefault("misty", frame)
 
 
-def pyboy(cart, keys, score):
+class PollProbe(Probe):
+    """Check every capture, poll and register restore in long playthroughs.
+
+    The full probe additionally compares the entire VRAM, OAM and WRAM at
+    every slice. This mode reads the PPU windows at capture time only.
+    """
+
+    def check(self, event: str) -> None:
+        if event not in ("joy", "idle", "restore"):
+            super().check(event)
+            return
+        g = self.g
+        m, r = g.memory, g.register_file
+        regs = r.B, r.C, r.D, r.E, r.HL, r.SP, m[0xFFB8]
+        if event != "restore":
+            self.entry, self.hook, self.registers = g._cycles(), event, regs
+            if event == "joy":
+                self.physical = r.A | r.B
+                self.inputs.add(self.physical)
+                if self.physical:
+                    self.elapsed = 0
+            return
+        assert self.registers == regs
+        self.slices += 1
+        self.outer += (g._cycles() - self.entry) // 4 + (
+            20 if self.hook == "joy" else 25
+        )
+        if self.hook != "joy":
+            return
+        data = bytes(m[4, hw.MAGIC : hw.OBS + 138])
+        button = m[0xFFF8]
+        if self.physical:
+            assert data[2] == hw.HUMAN and button == (self.physical & ~hw.SELECT_MASK)
+            self.held = self.outer = 0
+        elif not m[0xFF40] & 128:
+            assert not button
+        else:
+            count = word(data, hw.DECISIONS)
+            if count != self.count:
+                self.full_costs.append(self.outer)
+                self.costs.append(self.elapsed)
+                assert abs(word(data, hw.TICKS) * 64 - self.elapsed) < 2500
+                self.outer = self.elapsed = 0
+                self.count, self.held = count, 8
+            assert button == (ACTION_MASKS[data[3]] if self.held else 0)
+            self.held = max(0, self.held - 1)
+        self.records.append((data, button))
+
+
+def pyboy(cart, keys, score, *, polls_only=False):
     game = boot(cart.build.rom, "ff")
-    probe = Probe(game, cart)
+    probe = (PollProbe if polls_only else Probe)(game, cart)
     try:
         for frame, key in play(game, keys):
             if probe.error is not None:
@@ -52,6 +102,8 @@ def pyboy(cart, keys, score):
                 score.held += 1
             if frame % 4 == 0:
                 score.record(frame, game.memory[0xD057:0xD74F])
+            if (frame + 1) % 100000 == 0:
+                print(frame + 1, probe.count, score.marks, flush=True)
     finally:
         game.stop(save=False)
     assert probe.captures >= probe.count and probe.count
@@ -66,7 +118,31 @@ def pyboy(cart, keys, score):
     )
 
 
-def blood(cart, keys, score):
+def blood_events(cmd, steps, sparse):
+    if sparse:
+        # Same CPU and physical keys, with one line per decision or takeover.
+        with subprocess.Popen([*cmd, "--json"], stdout=subprocess.PIPE) as proc:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                frame, key, button, cart, wram = json.loads(line)
+                yield frame, key, button, bytes.fromhex(cart), bytes.fromhex(wram)
+            if proc.wait():
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+        return
+    result = json.loads(subprocess.check_output(cmd))
+    assert len(result["steps"]) == steps
+    polls = 0
+    for frame, (item,) in enumerate(result["steps"]):
+        assert not item["trap"]
+        wram = bytes.fromhex(item["wram_hex"]) if frame % 4 == 0 else None
+        data = None
+        if item["polls"] != polls and item["cart_hex"].startswith("4831"):
+            polls = item["polls"]
+            data = bytes.fromhex(item["cart_hex"])
+        yield frame, item["physical"], item["joy_input"], data, wram
+
+
+def blood(cart, keys, score, *, sparse=False):
     path = ROOT / f"{cart.path.stem}.inputs"
     path.write_bytes(keys)
     cmd = [
@@ -94,18 +170,11 @@ def blood(cart, keys, score):
         "d057:d74f",
     ]
     rows = []
-    result = json.loads(subprocess.check_output(cmd))
-    assert len(result["steps"]) == len(keys)
-    polls = 0
     observed = set()
-    for frame, (item,) in enumerate(result["steps"]):
-        assert not item["trap"]
-        data = bytes.fromhex(item["cart_hex"])
-        if item["polls"] != polls and data[:2] == b"H1":
-            polls = item["polls"]
-            key = item["physical"]
+    for frame, key, button, data, wram in blood_events(cmd, len(keys), sparse):
+        if data is not None:
+            assert data[:2] == b"H1"
             observed.add(key)
-            button = item["joy_input"]
             if key:
                 assert data[2] == hw.HUMAN and button == (key & ~hw.SELECT_MASK), (
                     frame,
@@ -115,8 +184,8 @@ def blood(cart, keys, score):
                 )
                 score.held += int(bool(key & hw.SELECT_MASK))
             rows.append((data, button))
-        if frame % 4 == 0:
-            score.record(frame, bytes.fromhex(item["wram_hex"]))
+        if wram is not None:
+            score.record(frame, wram)
     if 9 in keys:
         assert {4, 20} <= observed
     return rows, {}
@@ -132,15 +201,28 @@ def main():
     p.add_argument("--capture", type=int, default=20)
     p.add_argument("--backend", choices=["pyboy", "blood"], required=True)
     p.add_argument("--profile", default="select")
+    p.add_argument("--polls-only", action="store_true", help=PollProbe.__doc__)
+    p.add_argument(
+        "--sparse-trace",
+        action="store_true",
+        help="Blood CPU only. Stream decisions and physical takeover polls.",
+    )
     args = p.parse_args()
     if not __debug__:
         p.error("run with assertions enabled")
+    if (args.sparse_trace and args.backend != "blood") or (
+        args.polls_only and args.backend != "pyboy"
+    ):
+        p.error("Use --sparse-trace for Blood and --polls-only for PyBoy")
     ROOT.mkdir(exist_ok=True, parents=True)
     cart = compile_cart(args.checkpoint, args.out, args.seed, args.scale, args.capture)
     keys = inputs(args.profile, args.backend, args.frames)
     score = Score()
     start = time.monotonic()
-    rows, cost = (pyboy if args.backend == "pyboy" else blood)(cart, keys, score)
+    if args.backend == "pyboy":
+        rows, cost = pyboy(cart, keys, score, polls_only=args.polls_only)
+    else:
+        rows, cost = blood(cart, keys, score, sparse=args.sparse_trace)
     elapsed = time.monotonic() - start
     print(score.marks, "held", score.held, flush=True)
     # Record shortfalls in routing coverage separately. Conformance still

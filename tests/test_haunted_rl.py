@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -541,15 +542,185 @@ def test_wave1_hard_qat_matches_cartridge():
             np.testing.assert_array_equal(estimate, logits)
 
 
-def test_wave1_cartridge_and_select_schedule():
-    from tools.haunted_wave1.native import inputs
+@pytest.mark.parametrize("checkpoint", ["brock", "recovery", "cascade", "north2"])
+def test_wave1_cartridge(checkpoint):
+    from dataclasses import replace
+
     from tools.haunted_wave1.student import CFG
 
-    cfg, t = load_checkpoint(Path("tools/haunted_wave1/brock"))
-    assert cfg == CFG and cfg.compact
+    cfg, t = load_checkpoint(Path("tools/haunted_wave1") / checkpoint)
+    expected = replace(CFG, n_experts=7) if checkpoint == "north2" else CFG
+    assert cfg == expected and cfg.compact
     for name in ("enc", "router", "up", "down", "state_in", "state_out", "head"):
         assert np.isin(t[name], [-1, 0, 1]).all()
+
+
+def test_wave1_select_schedule():
+    from tools.haunted_wave1.native import inputs
+
     for backend in ("pyboy", "blood"):
         keys = inputs("hold11", backend, 46000)
         assert keys[45000:45240] == bytes([8]) * 120 + bytes([9]) * 120
         assert keys[:45000] == inputs("11", backend, 45000)
+    # Pin the full physical input stream of the verified two-badge trial.
+    keys = inputs("hold18", "pyboy", 860000)
+    assert keys.count(8) == keys.count(9) == 9240
+    assert hashlib.sha256(keys).hexdigest() == (
+        "fe5a32a7b5cbce0d5453b5f263bf62176e3d4b04190319dbc161a34a5b40516e"
+    )
+    blood_keys = inputs("hold6", "blood", 1481000)
+    assert hashlib.sha256(blood_keys).hexdigest() == (
+        "3dc8401cafe027c3fb8c53062893453cb533c2e134f49c38493ffe42093fb5af"
+    )
+    assert hashlib.sha256(inputs("hold6", "blood", 1100000)).hexdigest() == (
+        "5b66c85f45e8513b3dcbe455a083cd1ae55825fa9de2cab8599dee5f101b4627"
+    )
+
+
+@pytest.mark.parametrize(
+    "checkpoint,banks,digest",
+    [
+        (
+            "cascade",
+            38,
+            "106fb389bba1f601b37d5ba70c722ad5fef14f02dd26623be2865c57a73f363a",
+        ),
+        (
+            "north2",
+            43,
+            "9cabf57bc8d77e974aebf8d8583219dab19df65f720ac30dc04affed5b27f7e2",
+        ),
+    ],
+)
+def test_wave1_reproduce_cartridge(tmp_path, checkpoint, banks, digest):
+    from tools.haunted_wave1.native import compile_cart
+
+    if not Path("red.gb").exists():
+        pytest.skip("local ROM required")
+    cart = compile_cart(
+        Path("tools/haunted_wave1") / checkpoint, tmp_path / "cart.gb", seed=61
+    )
+    assert cart.build.banks_used == banks
+    assert hashlib.sha256(cart.path.read_bytes()).hexdigest() == digest
+
+
+def test_wave1_reject_invalid_sampler_seeds():
+    from tools.haunted_wave1.run import check_seeds
+
+    check_seeds(65534, 2)
+    for first, count in ((65534, 3), (65731, 264), (0, 1), (1, 0)):
+        with pytest.raises(ValueError, match="16-bit seed"):
+            check_seeds(first, count)
+
+
+def test_wave1_native_counter_wrap(monkeypatch, tmp_path):
+    from collections import defaultdict
+    from types import SimpleNamespace
+
+    from tools.haunted_wave1 import native
+
+    rom = tmp_path / "test.gb"
+    rom.write_bytes(b"")
+    memory = defaultdict(int)
+    memory[4, native.hw.MAGIC] = 72
+    game = SimpleNamespace(memory=memory, stop=lambda save: None)
+
+    def wrapped_counter(game, keys):
+        for i, d in enumerate((65534, 65535, 0, 1)):
+            game.memory[4, native.hw.DECISIONS] = d & 255
+            game.memory[4, native.hw.DECISIONS + 1] = d >> 8
+            yield 4 * i, 0
+
+    monkeypatch.setattr(native, "boot", lambda rom, fill: game)
+    monkeypatch.setattr(native, "play", wrapped_counter)
+    assert native.trial((rom, "clean", 16, False))["decisions"] == 4
+
+
+def test_wave1_post_badge_route_requires_a_visible_cue():
+    from tools.haunted_wave1.beyond import REFIT, append_expert
+
+    path = Path("tools/haunted_wave1/cascade")
+    base, original = load_checkpoint(path)
+    cfg, t = append_expert(path, refit=True)
+    x = np.zeros(138, np.uint8)
+    x[:110] = 127
+    h = np.zeros(128, np.int8)
+    h[118:123] = 8
+    before, _, _ = forward_logits(base, original, x, h)
+    after, route, h = forward_logits(cfg, t, x, h)
+    np.testing.assert_array_equal(after, before)
+    assert route == (0,) and not h[123]
+    cue = x.copy()
+    cue[list(REFIT[0])] = np.argmax(t["embed"][0])
+    cue[list(REFIT[1])] = np.argmin(t["embed"][0])
+    _, route, h = forward_logits(cfg, t, cue, h)
+    assert route == (6,) and h[123] > 0
+    for _ in range(100):
+        _, route, h = forward_logits(cfg, t, x, h)
+        assert route == (6,)
+    assert h[123] == 8
+
+
+def test_wave1_ghost_telemetry():
+    from tools.haunted_wave1.run import FIELDS
+
+    directory = Path("tools/haunted_wave1/traces")
+    for checkpoint in (
+        "live1",
+        "live2",
+        "holdout",
+        "recovery64",
+        "cascade64",
+        "north64",
+        "northLive",
+        "northHoldValid",
+    ):
+        with np.load(directory / f"swarm_trace_{checkpoint}.npz") as trace:
+            assert set(trace.files) == {"lane", *FIELDS}
+            assert np.unique(trace["lane"]).size == 64
+            steps = trace["step"]
+            assert steps.shape[1] == 64 and (np.diff(steps, axis=0) > 0).all()
+            for key in FIELDS:
+                assert trace[key].shape == steps.shape and trace[key].dtype == np.int32
+            human = trace["sabotage_active"].astype(bool)
+            assert human.any() and (~human).any()
+            np.testing.assert_array_equal(trace["expert_id"] == -1, human)
+            assert (trace["select"] <= human).all()
+            assert np.isin(trace["action"], range(8)).all()
+
+
+@pytest.mark.parametrize(
+    "run,frames,count,releases,furthest,digest",
+    [
+        (
+            "northExtra_hold22",
+            1980000,
+            59842,
+            189,
+            35,
+            "588d67ef95b92915a8c9fadd7428e0b7edb802a6d4da875899ea3861ee66d90c",
+        ),
+        (
+            "northLong_hold22_2080000",
+            2080000,
+            62767,
+            199,
+            36,
+            "47c61ab635cb409833fe7a380cd3c47cd81291fe63ad5f451319c6b8e8ef2243",
+        ),
+    ],
+)
+def test_wave1_verified_power_on_trace(run, frames, count, releases, furthest, digest):
+    from tools.haunted_wave1.native import inputs
+
+    directory = Path("tools/haunted_wave1/traces")
+    with np.load(directory / f"poweron_{run}.npz") as trace:
+        assert trace["physical"].tobytes() == inputs("hold22", "pyboy", frames)
+        assert hashlib.sha256(trace["physical"]).hexdigest() == digest
+        assert len(trace["frame"]) == count
+        assert (np.diff(trace["frame"]) > 0).all()
+        assert trace["released"].sum() == releases
+        assert np.unique(trace["expert_id"]).tolist() == list(range(7))
+        assert np.unique(trace["badges"]).tolist() == [0, 1, 3]
+        assert furthest in trace["map"]
+        assert (trace["badges"][trace["map"] == furthest] == 3).all()
