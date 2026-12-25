@@ -17,11 +17,11 @@ import numpy as np
 from PIL import Image
 
 from gbxcule.rl.haunted_spec import GRID, HUD_V1, HUD_V2C, MT4_DECAY_RAWS
-from tools.haunted_viz import OUT
+from tools.haunted_viz import OUT, hof
 from tools.haunted_viz.experiments import chart_data, load
 from tools.haunted_viz.media import FPS
 from tools.haunted_viz.render_kanto_trails import Trails
-from tools.haunted_viz.traces import NAMES, Track, generations, read, recorded
+from tools.haunted_viz.traces import DISTRICT, NAMES, Track, generations, read, recorded
 
 INDEX = Path("docs/haunted-report/index.html")
 LOGS = Path("target/haunted_experiments")
@@ -310,6 +310,84 @@ def recording(path: Path, clips: bool) -> dict:
     return data
 
 
+def hall_evidence(
+    root: Path, images: dict, manifest: dict, boots: list[dict], movie: dict
+) -> dict:
+    """Match the offline exhibits to the release ROM and its observer."""
+    from tools.haunted_viz.kanto import Kanto
+    from tools.haunted_viz.render_hof_atlas import Atlas, timeline, trails
+
+    for name, r in [
+        ("release", manifest),
+        ("haunted_hof_coldboot", movie),
+        *((hof.run_id(row), row) for row in boots),
+    ]:
+        if json.loads((root / f"{name}.json").read_text()) != r:
+            raise ValueError(f"Evidence disagrees with the ledger for {name}")
+    layout = hof.layout(root, manifest)
+    c = hof.campaign(root)
+    captured = images.copy()
+    route = session([c.track], "Hall of Fame · Blood · periodic · 00", captured)
+    hall = c.run["hall_frame"]
+    route.update(marks=c.marks, end=hall, unit="Frame", stride=960)
+    route["swarm"][0]["end"] = hall
+    atlas = Atlas(Kanto())
+    route["timeline"] = timeline(c, atlas).tolist()
+    cover = atlas.route(
+        c.track, trails(c.track), len(c.track.time) - 1, len(hof.GYMS), 0, True
+    )
+    # Keep the native game pixels. The film's separate HUD begins above and
+    # below this 4x integer-scaled rectangle, see hof_movie.annotated.
+    stills = {}
+    for shot in movie["milestones"]:
+        with Image.open(root / "milestones" / shot["path"]) as im:
+            lcd = im.crop((0, 96, 640, 672)).resize(
+                (160, 144), Image.Resampling.NEAREST
+            )
+            stills[shot["path"]] = backdrop(lcd)
+    return dict(
+        sha=manifest["rom_sha256"],
+        layout=layout,
+        route=route,
+        windows=c.windows,
+        observations=c.observations,
+        cover=backdrop(cover),
+        stills=stills,
+        indoors={k: v for k, v in captured.items() if k not in images},
+    )
+
+
+def wave_replays(images: dict) -> list[dict]:
+    """Preserve source lane IDs, step vs frame clocks and first observed marks."""
+    runs = []
+    for path in sorted((hof.WAVE / "traces").glob("*.npz")):
+        tracks = read(path)
+        title = path.stem.removeprefix("poweron_").removeprefix("swarm_trace_")
+        training = path.stem.startswith("swarm_trace_")
+        label = "Wave 1 · " + ("GPU · " if training else "PyBoy · ") + title
+        run = session(tracks, label, images)
+        run.update(
+            unit="Step" if training else "Frame",
+            stride=3 if training else 720,
+            file=str(path),
+            sha=hof.digest(path),
+        )
+        if not training:
+            with np.load(path, allow_pickle=False) as raw:
+                marks = {}
+                for i, name in enumerate(hof.BADGES):
+                    seen = np.flatnonzero(raw["badges"] & (1 << i))
+                    if len(seen):
+                        marks[name] = int(raw["frame"][seen[0]])
+                for area in (35, 36):
+                    seen = np.flatnonzero(raw["map"] == area)
+                    if len(seen):
+                        marks[NAMES[area]] = int(raw["frame"][seen[0]])
+                run.update(marks=marks, rom=str(raw["rom_sha256"]))
+        runs.append(run)
+    return runs
+
+
 def build(
     output: Path = INDEX,
     logs: Path = LOGS,
@@ -319,6 +397,8 @@ def build(
     kanto: Path | None = None,
     traces: list[Path] | None = None,
     history: list[Path] | None = None,
+    hall: Path | None = None,
+    journey: Path | None = None,
 ) -> dict:
     text = source.read_text()
     prefix, body = text.split(OPEN, 1)
@@ -341,7 +421,42 @@ def build(
         runs = [kanto_replay(p, reference["indoors"], final=False) for p in history]
         runs.sort(key=lambda r: r["node"])
     cached = {**archive["indoors"], **(reference or {}).get("indoors", {})}
+    manifest, boots, movie = hof.release()
+    evidence = (
+        hall_evidence(hall, cached, manifest, boots, movie)
+        if hall
+        else previous.get("evidence")
+    )
+    if not evidence or evidence["sha"] != manifest["rom_sha256"]:
+        raise ValueError("Refresh the release exhibits with --hof")
+    # A transcript refresh does not require re-encoding an unchanged film.
+    prior = previous.get("evidence", {})
+    if hall and prior.get("sha") == evidence["sha"] and "clips" in prior:
+        evidence["clips"] = prior["clips"]
+    if journey and clips:
+        film = json.loads(journey.with_suffix(".json").read_text())
+        if (
+            film["rom_sha256"] != manifest["rom_sha256"]
+            or film["sha256"] != hof.digest(journey)
+            or film["source"] != hof.PERIODIC
+            or film["stream"]["avg_frame_rate"] != f"{FPS}/1"
+        ):
+            raise ValueError("Expected the verified release atlas film")
+        chapters = {r["name"]: r["movie_frame"] / FPS for r in film["milestones"]}
+        evidence["clips"] = [
+            cut(journey, film["training"]["north64"] / FPS - 2, 6, 960),
+            cut(journey, chapters["Champion"] - 2, 7, 960),
+        ]
+    if not clips:
+        evidence.pop("clips", None)
+    cached.update(evidence["indoors"])
     assets = cached.copy()
+    # Preserve all previously decoded Wave 1 rooms for ROM-free rebuilds.
+    if not hall:
+        assets.update(previous.get("wave_rooms", {}))
+    wave = wave_replays(assets)
+    rooms = {k: v for k, v in assets.items() if k not in cached}
+    cached.update(rooms)
     imported = [
         session(group, f"Training · generation {gen}", assets)
         for gen, group in generations(traces or []).items()
@@ -355,6 +470,12 @@ def build(
         archive=archive,
         reference=reference,
         history=runs,
+        evidence=evidence,
+        totals=hof.totals(boots),
+        events=hof.EVENTS,
+        badges=hof.BADGES,
+        wave=wave,
+        wave_rooms=rooms,
         imported=imported,
         extra={k: v for k, v in assets.items() if k not in cached},
         rows=rows,
@@ -363,6 +484,8 @@ def build(
         hud=[HUD_V1, HUD_V2C],
         rates=[v / 256 for v in MT4_DECAY_RAWS],
         names=NAMES,
+        district=DISTRICT,
+        gyms=hof.GYMS,
         halt=float(match.group(1)),
     )
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +506,20 @@ def main():
     )
     p.add_argument("--no-clips", action="store_true")
     p.add_argument(
+        "--journey",
+        type=Path,
+        nargs="?",
+        const=OUT / "kanto_hof_journey.mp4",
+        help="Embed atlas highlights",
+    )
+    p.add_argument(
+        "--hof",
+        type=Path,
+        nargs="?",
+        const=hof.HOF,
+        help="Refresh release ROM, transcript, and milestone screens",
+    )
+    p.add_argument(
         "--history", type=Path, nargs="+", help="Earlier Blood checkpoint evaluations"
     )
     p.add_argument("--kanto", type=Path, help="Verified kanto_eval.trace.json")
@@ -401,8 +538,10 @@ def main():
         kanto=args.kanto,
         traces=args.trace,
         history=args.history,
+        hall=args.hof,
+        journey=args.journey,
     )
-    print(f"{args.output} · {len(data['rows'])} entries · {data['archive']['sha']}")
+    print(f"{args.output} · {len(data['rows'])} entries · {data['evidence']['sha']}")
 
 
 if __name__ == "__main__":

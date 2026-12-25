@@ -32,7 +32,9 @@ DISTRICT = {
         (88, 88, 36),
         (89, 104, 5),
         (108, 108, 34),
-        (113, 120, 9),
+        (113, 118, 9),
+        (119, 119, 16),
+        (120, 120, 9),
         (121, 121, 18),
         (122, 136, 6),
         (137, 149, 4),
@@ -293,7 +295,24 @@ def read(path: Path) -> list[Track]:
         if {"mask", "joy", "idle", "decisions"} <= data.keys():
             data["paused"] = data["mask"] & 4
             data["sabotage"] = data["mask"] != 0
-        return _columns(data, path.stem)
+        # GPU trace columns are subsampled environment lanes. In Wave 1's
+        # power-on files physical is a per-frame action ID, not a bit mask.
+        if "sabotage_active" in data:
+            data["sabotage"] = data["sabotage_active"]
+        if {"physical", "frame", "map", "released", "rom_sha256"} <= data.keys():
+            keys = data["physical"][data["frame"]]
+            data["paused"] = keys >= 8
+            data["sabotage"] = keys != 0
+            # Map zero before the bedroom is an uninitialized scorer byte.
+            starts = np.flatnonzero(data["map"] == 38)
+            if len(starts):
+                data["map"] = data["map"].astype(np.int64)
+                data["map"][: starts[0]] = -1
+        tracks = _columns(data, path.stem)
+        if "lane" in data and "sabotage_active" in data:
+            for t, lane in zip(tracks, data["lane"], strict=True):
+                t.lane = f"Lane {lane}"
+        return tracks
     doc = json.loads(path.read_text())
     if isinstance(doc, dict) and "traces" in doc:
         return [
