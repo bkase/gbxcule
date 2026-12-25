@@ -1,0 +1,53 @@
+namespace arch
+
+// Use the real Blood CPU emulator and cartridge loader. Emit one row per
+// completed poll, indexed by the frame supplying its physical buttons.
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let rom = std.sys.Fs.read(args[0])?
+    let cart = gbxcule_core.Cartridge.new(move rom)?
+    let masks = std.sys.Fs.read(args[1])?
+    let e = if args.len() == 3 {
+        let state = std.sys.Fs.read(args[2])?
+        gbxcule_core.load_state(state, cart, .Sm83)?
+    } else { gbxcule_core.Env.new(cart, true) }
+    let last: u64 = 0
+    let count: u64 = 0
+    let p: u64 = 32768
+    for i in 0..masks.len() {
+        gbxcule_core.emulate(mut e, cart, masks[i].to_u64(), 1, 1, .Sm83)
+        if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
+        if last == e.polls { continue }
+        last = e.polls
+        let n = std.bytes.load_u16_le(e.memory.cart_ram, p+6).to_u64()
+        if count == n && e.physical == 0 { continue }
+        count = n
+        let data = std.enc.hex_str(e.memory.cart_ram[p..p+394])
+        let ram: [u8] = e.memory.ram[8192..16384]
+        let score = [ram[0x135e],ram[0x1362],ram[0x1361],ram[0x1356],ram[0x15a2],
+                     ram[0x174e],ram[0x1057],ram[0x1031],ram[0x118c],ram[0x116d],
+                     ram[0x131d],
+                     ram[0x131e],ram[0x1320],ram[0x1322],ram[0x1324],ram[0x1326],
+                     ram[0x1328],ram[0x132a],ram[0x132c],ram[0x132e],ram[0x1330],
+                     ram[0x1332],ram[0x1334],ram[0x1336],ram[0x1338],ram[0x133a],
+                     ram[0x133c],ram[0x133e],ram[0x1340],ram[0x1342],ram[0x1344],
+                     ram[0x1173],ram[0x1174],ram[0x1175],ram[0x1176]]
+        std.sys.Stdio.write_out("$i ${e.physical} ${e.button} ${e.sampled_active} ${e.sampled_full} ${std.enc.hex_str(score)} $data\n")?
+        e.active -= e.sampled_active
+        e.full -= e.sampled_full
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            std.Malformed { at } => { std.sys.Stdio.eprintln("Invalid image or CPU trap at $at")
+                1 },
+            _ => { std.sys.Stdio.eprintln("Trace I/O failed")
+                1 },
+        }
+    }
+}

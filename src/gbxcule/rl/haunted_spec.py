@@ -49,6 +49,7 @@ HUD_V1 = GRID[60:80]
 ACT_RANGE = 8
 QMAX = 127
 MT4_DECAY_RAWS = (128, 192, 224, 240)
+MT4_SLOW_RAWS = (128, 224, 248, 254)
 ACTION_MASKS = (0, 1, 2, 8, 64, 128, 32, 16)
 EMBED_GROUPS = (0,) * 110 + (1, 2, 3) * 8 + (4, 5, 6, 7)
 BytesLike = Sequence[int] | bytes | NDArray[np.uint8]
@@ -103,12 +104,25 @@ class HauntedConfig:
     n_experts: int = 8
     n_blocks: int = 1
     compact: bool = False
+    mt4_decay_raws: tuple[int, int, int, int] = MT4_DECAY_RAWS
 
     def __post_init__(self) -> None:
         if type(self.compact) is not bool:
             raise ValueError("compact must be a boolean")
-        if any(type(v) is not int for k, v in asdict(self).items() if k != "compact"):
+        if any(
+            type(v) is not int
+            for v in (self.d_model, self.d_ff, self.n_experts, self.n_blocks)
+        ):
             raise ValueError("dimensions must be integers")
+        rates = self.mt4_decay_raws
+        if (
+            not isinstance(rates, (list, tuple))
+            or len(rates) != 4
+            or any(type(rate) is not int or not 0 <= rate <= 255 for rate in rates)
+        ):
+            raise ValueError("expected four unsigned Q0.8 MT4 decay bytes")
+        # Accept JSON arrays while keeping the frozen configuration hashable.
+        object.__setattr__(self, "mt4_decay_raws", tuple(rates))
         if not 4 <= self.d_model <= 128 or self.d_model % 4:
             raise ValueError("d_model must be a multiple of four in [4,128]")
         if not 1 <= self.d_ff <= 256 or not 1 <= self.n_experts <= 128:
@@ -167,6 +181,8 @@ def save_checkpoint(path: str | Path, cfg: HauntedConfig, tensors: Tensors) -> N
     config = asdict(cfg)
     if not cfg.compact:  # Keep the original V1 wire representation.
         config.pop("compact")
+    if cfg.mt4_decay_raws == MT4_DECAY_RAWS:
+        config.pop("mt4_decay_raws")
     manifest = dict(format=FORMAT, config=config, tensors=entries)
     (root / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
@@ -269,7 +285,7 @@ def forward_logits(
     if old.shape != (cfg.d_model,):
         raise ValueError("invalid MT4 shape")
     x = _clip(project("enc", tensors["embed"][EMBED_GROUPS, raw]))
-    decay = np.repeat(MT4_DECAY_RAWS, cfg.d_model // 4)
+    decay = np.repeat(cfg.mt4_decay_raws, cfg.d_model // 4)
     h = _clip(_round(old * decay, 256) + project("state_in", rms_norm_clip(x)))
     x = _clip(x.astype(np.int16) + _clip(project("state_out", h)))
     experts = []

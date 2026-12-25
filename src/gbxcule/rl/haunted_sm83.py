@@ -22,7 +22,6 @@ from gbxcule.rl.haunted_spec import (
     EMBED_GROUPS,
     GELU_LUT,
     HUD_V2C,
-    MT4_DECAY_RAWS,
     HauntedConfig,
     Tensors,
     gumbel_table,
@@ -151,7 +150,10 @@ class _Link:
         seed: int,
         capture_frame: int,
         use_tables: bool,
+        optimize: bool = False,
     ):
+        self.optimize = optimize
+        self.bank_entry = BANK_ENTRY
         self.capture_frame = capture_frame
         self.use_tables = use_tables
         self.pages: dict[int, int] = {}
@@ -160,8 +162,8 @@ class _Link:
         self.banks = [bytearray(BANK) for _ in range(FIRST_CODE - DRIVER)]
         self.symbols: dict[str, int] = {}
         self.tables = (GELU_LUT.astype(np.int16) + 128).astype(np.uint8).tobytes()
-        for rate in MT4_DECAY_RAWS:
-            # MT4 is a shift with ties away, folded into a byte lookup.
+        for rate in cfg.mt4_decay_raws:
+            # Q0.8 multiplication with ties away, folded into a byte lookup.
             self.tables += bytes(
                 128 + ((abs(q) * rate + 128) >> 8) * (-1 if q < 0 else 1)
                 for q in ((i ^ 128) - 128 for i in range(256))
@@ -262,8 +264,8 @@ class _Link:
         if DRIVER + len(self.banks) >= 512:
             raise _CapacityError("program exceeds 8 MiB MBC5 capacity")
         self.banks.append(bytearray(BANK))
-        self.put(self.bank, BANK, self.tables)
-        self.loc = BANK_ENTRY
+        self.put(self.bank, BANK, self.tables[: self.bank_entry - BANK])
+        self.loc = self.bank_entry
         self.pages.clear()
         self.chunk = 0
 
@@ -273,7 +275,7 @@ class _Link:
 
     def reserve(self, size: int) -> None:
         if self.loc + size + 9 > 0x8000 - 256 * len(self.pages):
-            self.put(self.bank, self.loc, self.far(self.bank + 1, BANK_ENTRY))
+            self.put(self.bank, self.loc, self.far(self.bank + 1, self.bank_entry))
             self.new_bank()
 
     def write(self, data: bytes) -> None:
@@ -293,7 +295,7 @@ class _Link:
                 values = bytes((v * scale + 128) >> 8 for v in range(256))
                 self.put(self.bank, page << 8, values)
             data = data[:fixup] + bytes([self.pages[scale]]) + data[fixup + 1 :]
-        if not self.chunk or self.chunk + len(data) > 720:
+        if not self.chunk or self.chunk + len(data) > (1000 if self.optimize else 720):
             self.write(self.check(120 if len(data) > 1100 else 126))
             self.chunk = 0
         self.write(data)
@@ -389,8 +391,7 @@ class _Link:
                 self.put(0x42 + index, 0x4000 + 256 * page, values)
             self.put(0x42 + index, NORM_APPLY, apply.finish())
 
-    @staticmethod
-    def dot(weights: np.ndarray, src: int) -> bytes:
+    def dot(self, weights: np.ndarray, src: int) -> bytes:
         """B:A = signed 16-bit dot. Pre-cancel the offset binary zero point.
 
         Carry/no-carry take exactly three M-cycles either way. The bound is
@@ -398,8 +399,24 @@ class _Link:
         """
         init = -128 * int(weights.sum())
         code = bytearray([0x26, src >> 8, 0x06, (init >> 8) & 255, 0x3E, init & 255])
+        indices = np.flatnonzero(weights)
         last = -2
-        for raw_i in np.flatnonzero(weights):
+        if self.optimize and indices.size:
+            # Fuse LD H and the first LD L. With an even number of nonzeros
+            # the prebias low byte is zero, so a leading ADD can be a load.
+            last = first = int(indices[0])
+            code = bytearray([0x21, first, src >> 8, 0x06, (init >> 8) & 255])
+            if weights[first] > 0 and not init & 255:
+                code.append(0x7E)
+            else:
+                code.extend((0x3E, init & 255))
+                code.extend(
+                    (0x86, 0x30, 1, 0x04)
+                    if weights[first] > 0
+                    else (0x96, 0x30, 1, 0x05)
+                )
+            indices = indices[1:]
+        for raw_i in indices:
             i = int(raw_i)
             if i == last + 1:
                 code.append(0x2C)  # INC L
@@ -415,6 +432,7 @@ class _Link:
     def project(self, name: str, src: int, dst: int, *idx: int) -> None:
         # Rows write disjoint outputs. Sorting by scale reuses lookup pages.
         scales = self.t[name + "_scale"][idx]
+        frequency = np.bincount(scales) if self.optimize else None
         for index in np.argsort(scales, kind="stable"):
             i = int(index)
             weights = self.t[name][(*idx, i)]
@@ -422,6 +440,18 @@ class _Link:
             fast = 0
             a = _Asm()
             if not scale or not weights.any():
+                if self.optimize:
+                    if name in ("enc", "up"):
+                        self.row(_set(dst + i, 128))
+                    elif name == "state_in":
+                        page = 0x41 + i // (self.cfg.d_model // 4)
+                        self.row(
+                            _ld(STATE + i)
+                            + bytes([0x6F, 0x26, page, 0x7E])
+                            + _st(dst + i)
+                        )
+                    # Adding a zero residual leaves X intact.
+                    continue
                 a.emit(0xAF, 0x4F)
             else:
                 a.emit(self.dot(weights, src))
@@ -431,7 +461,13 @@ class _Link:
                 a.jump("positive", 0x28)
                 a.emit(0xAF, 0x95, 0x6F, 0x9F, 0x94, 0x67)
                 a.label("positive")
-                if self.use_tables and scale <= 127:
+                # A private 256-byte page per rare scale can cost more space
+                # than the row itself. Reserve pages for repeated scales.
+                if (
+                    self.use_tables
+                    and scale <= 127
+                    and (frequency is None or not idx or frequency[scale] >= 2)
+                ):
                     fast = scale
                     a.emit(0x7C, 0xA7)
                     a.jump("wide", 0x20)
@@ -447,7 +483,8 @@ class _Link:
                     a.emit(0x7D, 0xD6, threshold & 255, 0x7C, 0xDE, threshold >> 8)
                     a.jump("sat", 0x30)
                 # Once below the threshold the shift/add product fits u16.
-                a.emit(0x54, 0x5D)
+                if not self.optimize or scale & (scale - 1):
+                    a.emit(0x54, 0x5D)
                 for bit in bin(scale)[3:]:
                     a.emit(0x29)
                     if bit == "1":
@@ -538,6 +575,9 @@ class _Link:
         self.project("enc", EMBED, X)
         self.call_norm()
         self.project("state_in", NORM, NEXT_STATE)
+        if self.optimize:
+            # No later bank reads a decay table. Keep just the GELU page.
+            self.bank_entry = BANK + 256
         self.project("state_out", NEXT_STATE, X)
         for b in range(self.cfg.n_blocks):
             self.moe(b)
@@ -724,6 +764,10 @@ class _Link:
         if a.here > 0x6000:
             raise ValueError("observation code overflow")
         self.put(DRIVER, a.origin, a.finish())
+        self.input_stage()
+
+    def input_stage(self) -> None:
+        """Emit the feature transform entered after an atomic screen capture."""
         # Embedding pages convert signed int8 to the offset-binary input grid.
         self.put(
             DRIVER,
@@ -935,6 +979,7 @@ def compile_rom(
     capture_frame: int | None = None,
     sampling_scale: float | None = None,
     seed: int = 1989,
+    optimize: bool | None = None,
 ) -> Build:
     """Compile for a physical MBC5, 8 MiB ROM and 128 KiB battery SRAM."""
     if hashlib.sha256(red).hexdigest() != RED_SHA256:
@@ -949,11 +994,13 @@ def compile_rom(
     if not 1 <= capture_frame <= cadence:
         raise ValueError("capture_frame must be in [1, cadence]")
     args = (cfg, tensors, cadence, sampling_scale, seed, capture_frame)
+    if optimize is None:
+        optimize = cfg.n_experts >= 32
     try:
-        return _Link(*args, use_tables=True).link(red)
+        return _Link(*args, use_tables=True, optimize=optimize).link(red)
     except _CapacityError:
         # Prioritize fitting all experts over cached row scales.
-        return _Link(*args, use_tables=False).link(red)
+        return _Link(*args, use_tables=False, optimize=optimize).link(red)
 
 
 def _edits(red: bytes, build: Build) -> Iterator[tuple[int, bytes]]:
