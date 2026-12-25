@@ -127,7 +127,16 @@ class Page:
         self.rule([*DIALOG, (110, 9), (112, 4)], A)
         self.screen(*DESK)
 
-    def walk(self, *goals, trails=(), blocked=(), clear=(), swim=False, unstick=True):
+    def walk(
+        self,
+        *goals,
+        trails=(),
+        blocked=(),
+        clear=(),
+        swim=False,
+        unstick=True,
+        rollover=(),
+    ):
         terrain_rules = [
             r
             for r in self.rules
@@ -166,6 +175,10 @@ class Page:
         self.rule(MAIN, B)
         self.rule(DIALOG, f"@{BATTLE}")
         self.rule([(110, 0)], B)
+        # A map transfer can straddle an observation. On the first
+        # moving crop of the new map the arrival tile is still scrolling.
+        if rollover:
+            self.rule([(137, 1), *rollover], N, self.key + 1)
         for j in (1, 2, 3):
             self.rule([(137, j)], N)
         self.rules.extend(terrain_rules)
@@ -773,7 +786,11 @@ def field_move(q, kind, next_key):
         idx = 54 if kind == "down" else 43
         q.rule([(110, 9), (idx, 44)], D if kind == "down" else L, next_key)
     q.rule([(110, 2)], A)
-    q.rule([(60, 124)], B)
+    if kind == "strength":
+        # A wild encounter may win the race with START at a floor change.
+        # Resolve the fight first, then reopen the party menu.
+        q.rule([*DIALOG, (110, 0)], "@255")
+    q.rule(DIALOG, B)
     q.rule([(110, 9)], S)
     q.rule([], A)
 
@@ -807,7 +824,12 @@ def crossing(p):
     q = Page(p, 105)
     for x in (4, 5):
         q.screen(72207, x, 0, 0, D, 106)
-    q.walk((72183, 16, 35, D), (72207, 5, 7, D), clear=((72207, 5, 4),))
+    q.walk(
+        (72183, 16, 35, D),
+        (72207, 5, 7, D),
+        clear=((72207, 5, 4),),
+        rollover=((44, 17), (0, 16), (3, 16), (6, 16), (110, 9)),
+    )
     q = Page(p, 106)
     q.screen(72333, 13, 68, L, S, 107, (LANDMARK, 1))
     q.walk((72207, 5, 7, D), (72333, 13, 68, L), clear=((72207, 5, 4),))
