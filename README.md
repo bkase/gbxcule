@@ -1,34 +1,22 @@
 # GBxCuLE
 
-A GPU-accelerated vectorized Game Boy emulator for reinforcement learning. Emulation cores run fully on the GPU.
+A high-throughput vectorized Game Boy emulator and reinforcement learning stack built in **Blood + Blackwell `sm_121` CUDA**, paired with a **Sharp SM83 neural compiler** that runs full Pokémon Red policies natively on a 1989 Game Boy cartridge.
 
-Adapting [CuLE: GPU-Accelerated Atari Emulation for Reinforcement Learning](https://arxiv.org/abs/1907.08467) (Dalton et al, NVLabs) for Game Boy instead of Atari.
+- **147,850 SPS / 3.55M emulated FPS** live on Pokémon Red across **32,768 parallel Game Boys** on a single NVIDIA DGX Spark GB10 GPU (**90,838 SPS / 2.18M FPS** on a diverged 6-map battle mix).
+- **140,403 SPS / 3.37M FPS** full end-to-end **Zero-PyTorch Native Blood+CUDA PPO** training (2.69–3.16× faster isolated PPO loop, 2.5× lower memory, zero Python/PyTorch runtime dependencies).
+- **396,828 FPS** on **pure Blood CPU** (92.5× over the original Warp CPU backend).
+- **Pokémon Red beaten through the Hall of Fame (`$D5A2 = 1`) three ways**:
+  1. **Natively on the 1989 4.19 MHz Sharp SM83 Game Boy CPU** with a **2,220-expert ternary neural network + 16 persistent learned latches + Modern Hopfield recall** packed into an 8 MiB MBC5 ROM (**5/5 cold boots** from blank `FF`/`00` SRAM under periodic sabotage & live `SELECT` human takeovers, **0 game-WRAM accesses**).
+  2. **Natively on the 1989 SM83 CPU** with a **204-expert C.1 threshold-MoE ROM** (**15/15 cold boots**, 924/924 human holds recovered, **0 game-WRAM accesses**).
+  3. **On Host GPU** with a single frozen recurrent Blood CUDA RL policy (**91,232 continuous decisions**, 0 blackouts).
 
-**24 million FPS. 400,000x realtime. >3x faster than SOTA. On a home GPU.**
-
-The emulator supports Pokémon Red. Built in 5 days with a cybernetic forge (LLM-assisted development with strong automated verification). Read more in [the blog post](https://bkase.dev/posts/cuda-gameboy-emulator).
+Adapts [CuLE: GPU-Accelerated Atari Emulation for Reinforcement Learning](https://arxiv.org/abs/1907.08467) (Dalton et al., NVLabs) for Game Boy. Originally bootstrapped with NVIDIA Warp in 5 days ([blog post](https://bkase.dev/posts/cuda-gameboy-emulator)), then rewritten in Blood and `sm_121` CUDA for maximum throughput and on-cartridge SM83 execution.
 
 ## Performance
 
-### Original Warp vs. PyBoy Baseline (Tetris, DGX Spark GB10)
-
-On an NVIDIA DGX Spark [20-core ARM, GB10 GPU], initializing from a Tetris savestate:
-
-1. Advances 24 frames per step (frame skip = 24)
-2. Extracts the observation tensor
-3. Samples a button-press action (random policy)
-4. Applies the action
-
-No cheating: the GPU executes divergent instruction streams across warp lanes via distinct joypad inputs.
-
-| Backend           | Best SPS   | Env Count |
-| ----------------- | ---------- | --------- |
-| **CUDA Warp**     | **17,200** | 16,384    |
-| PyBoy + PufferLib | 5,366      | 64        |
-
 ### Blood CPU, `sm_121` CUDA & Zero-PyTorch Native PPO (Pokémon Red, DGX Spark GB10)
 
-We subsequently rewrote the emulator core in [Blood](blood/README.md) with a dedicated Blackwell `sm_121` CUDA backend (80 registers, zero spills, VBlank regrouping, event-bounded WRAM loops, PTX-derived `__byte_perm`/`__funnelshift_rc` intrinsics) and a standalone zero-PyTorch Blood+CUDA PPO trainer:
+All Pokémon Red benchmarks below run on an NVIDIA DGX Spark (20-core ARM, GB10 `sm_121` GPU, CUDA 13.0) at **24 emulated frames per decision** (8 frames action hold + 16 frames release), with zero-spill 80-register kernels, VBlank regrouping, event-bounded WRAM polling, and PTX-derived `__byte_perm`/`__funnelshift_rc` intrinsics:
 
 | Workload (Pokémon Red, 24 frames/decision) | Envs | Throughput (SPS) | Emulated FPS | Notes |
 | --- | ---: | ---: | ---: | --- |
@@ -38,13 +26,22 @@ We subsequently rewrote the emulator core in [Blood](blood/README.md) with a ded
 | **Full PPO Training — PyTorch + CUDA Graphs** | 32,768 | **137,290** | **3,294,960** | 16 steps × 4 epochs + GAE + AdamW ([blood/CUDA_LIVE.md](blood/CUDA_LIVE.md)) |
 | **Full PPO Training — Native Blood+CUDA** (no PyTorch) | 32,768 | **140,403** | **3,369,667** | **2.69–3.16×** faster isolated PPO; 2.5× lower RSS ([blood/NO_PYTORCH.md](blood/NO_PYTORCH.md)) |
 
+### Historical v1 Baseline (Original NVIDIA Warp vs. PyBoy on Tetris)
+
+The original v1 Warp prototype benchmarked Tetris on the same DGX Spark GB10 (24 frames/step, divergent random actions, prior to the Blood + `sm_121` CUDA rewrite):
+
+| Backend           | Best SPS   | Env Count |
+| ----------------- | ---------- | --------- |
+| **CUDA Warp**     | **17,200** | 16,384    |
+| PyBoy + PufferLib | 5,366      | 64        |
+
 ## What We've Achieved
 
 ### 1. Haunted Cartridge — Pokémon Red Beaten Natively on the 1989 Game Boy SM83 CPU
 
 We compiled self-playing policies directly into an **8 MiB MBC5 Game Boy ROM with 128 KiB SRAM** (`1B 08 04`). The policy runs natively on the **4.19 MHz Sharp SM83 CPU** with **no external host making decisions**, starting from a **blank battery (`FF` or `00` SRAM)** with no save state.
 
-- **Strict C.1 Screen-Only Inference**: The cartridge policy only sees 138 bytes of `OBS_V2c` (downsampled screen tiles, HUD glyphs, OAM sprites, previous action, and takeover release bit) plus private SRAM bank 4. Blood's active scalar+DMA bus guard verified **zero reads or writes to Pokémon Red's WRAM (`$C000–$DFFF`) or echo RAM** across every verified run (with deliberately invalid negative controls trapped).
+- **Strict C.1 Screen-Only Inference**: The cartridge policy reads only 138 bytes of `OBS_V2c` (9×10 downsampled screen tiles, HUD/dialogue glyphs, OAM sprites, previous action, and takeover release bit) plus private SRAM bank 4. Blood's active scalar+DMA bus guard verified **zero reads or writes to Pokémon Red's WRAM (`$C000–$DFFF`) or echo RAM** across every verified run (with deliberately invalid negative controls trapped).
 - **Live Human Sabotage & `SELECT`-Hold Takeover**: Hold `SELECT` at any time in a Game Boy emulator to pause the ghost and take full manual control (`SELECT` is stripped from `hJoyInput` so Red never reorders items); release `SELECT` and the ghost resumes.
 
 We built and verified **two distinct screen-only SM83 Hall of Fame cartridges**, plus an offline interactive field report:
@@ -58,13 +55,6 @@ We built and verified **two distinct screen-only SM83 Hall of Fame cartridges**,
   - [NEURAL_HOPFIELD_LAB.md](blood/NEURAL_HOPFIELD_LAB.md) (510 experiments): Benchmarked hard binary GRU latches (100,001 quiet-step retention, 6,226/6,228 post-Cut screen disambiguation), slow MT4 magnitudes (cutting 91,232-step Kanto alias errors to 43), Modern Hopfield ROM retrieval (binary XNOR-popcount vs. 16-trit sparse), and a live SRAM Bank-4 episodic ring buffer.
   - [NEURAL_COMPACT_ARCH.md](blood/NEURAL_COMPACT_ARCH.md): Proved a compact table-driven SM83 engine packs **512 full neural experts into 44 / 448 banks** at **52.9k–61.3k full M-cycles** (and losslessly repacked our Badge 3 model from 351 to 111 banks).
 - **Offline Interactive Studio**: Open [docs/haunted-report/index.html](docs/haunted-report/index.html) directly in any browser (zero server/CDN) for the 36-map native Pokémon Red tile-atlas replay, 512-bank MBC5 explorer, live SM83 `-1/0/+1` trit compiler, 120 `SELECT`-takeover timing traces, and a searchable ledger of **4,947 entries (3,443 tracked JSONL experiments)**.
-- **Build the playable Neural Hall of Fame ROM locally** (requires clean US `red.gb`):
-  ```sh
-  export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
-  export CUDA_VISIBLE_DEVICES="" GBXCULE_SKIP_WARP_WARMUP=1
-  uv run --frozen python -m tools.haunted_neural_rl.native release
-  # Outputs local target/haunted_neural_red.{gb,bps,ips}
-  ```
 
 ### 2. Full-Kanto Hall of Fame with Host Blood CUDA RL
 
@@ -74,224 +64,118 @@ A single frozen recurrent policy trained with Blood CUDA RL (2,048-state GPU arc
 - Independently verified on CPU: all 91,232 greedy actions and final WRAM matched byte for byte with no intermediate saves, scripted inputs, or overrides (deterministic from the post-starter save; generalization to other starts remains untested).
 - See [blood/KANTO.md](blood/KANTO.md) for the full milestone timeline, verification proof, and video reproduction guide.
 
-### 3. Oak's Parcel from Reinforcement Learning
+### 3. Oak's Parcel from Pure Reinforcement Learning
 
-A Blood CUDA PPO + Dyna policy trained from the post-starter save delivered Oak's Parcel in **256/256 sampled episodes** and **256/256 greedy repeats** of the same deterministic start (median 509 sampled / 518 greedy decisions, zero demonstrations or overrides). See [blood/PPO.md](blood/PPO.md) for the full recipe and verification commands:
-
-```sh
-export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
-blood/build_rl.sh
-flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
-flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/render_blood_parcel_video.py --argmax --stride 6
-```
+A Blood CUDA PPO + Dyna policy trained from the post-starter save delivered Oak's Parcel in **256/256 sampled episodes** and **256/256 greedy repeats** of the same deterministic start (median 509 sampled / 518 greedy decisions, zero demonstrations or overrides). See [blood/PPO.md](blood/PPO.md) for the full recipe and verification commands.
 
 ## How It Works
 
-The system compiles a Game Boy emulator into a single monolithic [NVIDIA Warp](https://nvidia.github.io/warp/) kernel. Each GPU thread simulates one complete Game Boy. At 16,384 environments, that's 16,384 Game Boys running in parallel on a single GPU.
+GBxCuLE is organized into four tightly verified layers:
 
-The architecture follows a **functional core / imperative shell** pattern:
+### 1. Pure Blood Core & Verification CLI (`blood/gbxcule_core/`, `blood/gbxcule_cli/`)
 
-```
-src/gbxcule/
-├── core/           # Pure logic: ABI layouts, ISA definitions, action codecs
-├── kernels/        # Warp GPU/CPU kernels: CPU step, PPU render
-│   └── cpu_templates/  # Instruction templates (ALU, loads, jumps, etc.)
-├── backends/       # Environment implementations (PyBoy oracle, Warp CPU/CUDA)
-└── rl/             # RL algorithms and Pokemon Red environments
-```
+A zero-allocation vectorized DMG/MBC5 emulator written in Blood with three selectable timing profiles (Warp parity, PyBoy parity, and cycle-accurate SM83 delayed-`EI`), plus an optional hardware bus guard that traps any policy read/write/DMA to Pokémon Red WRAM or echo RAM while an expansion bank is mapped.
 
-### The Warp Template System
+### 2. Blackwell `sm_121` CUDA Backend & Zero-PyTorch Native PPO (`blood/gbxcule_cuda/`, `blood/gbxcule_rl_native/`)
 
-This is the core innovation that makes the project tractable. Game Boy CPU emulation requires implementing ~500 opcodes. Rather than hand-writing CUDA, we use a **template-based code generation pipeline**:
+Each GPU thread simulates one complete Game Boy across up to **32,768 parallel environments** in flat strided GPU memory:
 
-**1. ISA definitions** (`core/isa_sm83.py`) declare each opcode with a template key and placeholder mappings:
+- **80-register, zero-spill CUDA interpreter** with VBlank regrouping, event-bounded WRAM loop skipping, previous-decision HALT/instruction scheduling, and PTX-derived `__byte_perm` / `__funnelshift_rc` bit ops.
+- **Fused C.1 screen extractor (`gbxcule_haunted.cu`)** computing 138-byte `OBS_V2c` directly from GPU VRAM/OAM under stochastic sticky actions, physical sabotage, and `SELECT` takeovers.
+- **Zero-PyTorch Native PPO (`gbxcule_ppo_native.cu`)** using cuBLAS + fused CUDA GAE/clip/AdamW kernels driven directly from Blood with zero Python, PyTorch, or ATen runtime dependencies.
 
-```python
-# Opcode 0x3E: LD A,d8
-OpcodeSpec(opcode=0x3E, template_key="ld_r8_d8", replacements={"REG_i": "a_i"})
+### 3. Haunted Cartridge SM83 Neural Compiler (`src/gbxcule/rl/haunted_sm83.py`, `tools/haunted_neural*/`)
 
-# Opcode 0x06: LD B,d8  -- same template, different register
-OpcodeSpec(opcode=0x06, template_key="ld_r8_d8", replacements={"REG_i": "b_i"})
-```
+Patches a clean 1 MiB US Pokémon Red ROM into an **8 MiB MBC5 + 128 KiB SRAM** cartridge (`1B 08 04`):
 
-**2. Templates** (`kernels/cpu_templates/`) are plain Python functions using Warp primitives. Placeholders like `REG_i` get substituted at build time:
+- Hooks Pokémon Red's joypad routine in ROM0 so real physical keys always win, `SELECT` pauses the ghost and is stripped from `hJoyInput`, and cold boot resets private SRAM bank 4 across `00`, `FF`, or random battery fills.
+- Compiles quantized ternary (`{-1, 0, +1}`) MLPs, persistent binary latches, and packed Modern Hopfield key-value tables into banked SM83 code and ROM tables — verified bit-for-bit against PyTorch, NumPy, PyBoy, and guarded Blood SM83.
 
-```python
-def template_inc_r8(pc_i: int, f_i: int, REG_i: int) -> None:
-    old = REG_i
-    REG_i = (REG_i + 1) & 0xFF
-    z = wp.where(REG_i == 0, 1, 0)
-    hflag = wp.where((old & 0x0F) == 0x0F, 1, 0)
-    cflag = (f_i >> 4) & 0x1
-    f_i = make_flags(z, 0, hflag, cflag)
-    pc_i = (pc_i + 1) & 0xFFFF
-    cycles = 4
-```
+### 4. Micro-ROM Differential Harness & Legacy Warp Template Backend (`bench/`, `src/gbxcule/kernels/`)
 
-Note `wp.where()` instead of `if/else` for branchless GPU-friendly code.
-
-**3. LibCST code generation** (`kernels/cpu_step_builder.py`) performs AST-level transformations:
-
-- Specializes templates by renaming placeholders (e.g. `REG_i` -> `a_i`)
-- Builds a two-level bucketed dispatch tree (bucket by high nibble, then linear scan)
-- Injects the dispatch tree into the kernel skeleton
-- SHA256-hashes the result and caches the generated module
-
-The final output is a single `@wp.kernel` function containing all ~500 opcodes, which Warp JIT-compiles to CUDA PTX. The generated kernel is cached at `~/.cache/gbxcule/warp_kernels/`.
-
-### Micro-ROM Test Harness
-
-Correctness is verified against [PyBoy](https://github.com/Baekalfen/PyBoy) as a trusted oracle. The system generates 23 license-safe micro-ROMs that exercise specific emulator features:
-
-| Category     | ROMs                                               | What they test                    |
-| ------------ | -------------------------------------------------- | --------------------------------- |
-| CPU/ALU      | ALU_LOOP, ALU_FLAGS, ALU16_SP, CB_BITOPS           | Arithmetic, flags, bit operations |
-| Memory       | MEM_RWB, LOADS_BASIC                               | Read/write, load/store variants   |
-| Control flow | FLOW_STACK                                         | CALL/RET/JR/JP, PUSH/POP          |
-| Interrupts   | TIMER_DIV_BASIC, TIMER_IRQ_HALT, EI_DELAY          | Timer, HALT wake, EI delay        |
-| MBC          | MBC1_SWITCH, MBC3_SWITCH, MBC1_RAM, MBC3_RAM       | Bank switching, cartridge RAM     |
-| PPU          | BG_STATIC, BG_SCROLL_ANIM, PPU_WINDOW, PPU_SPRITES | Tiles, scrolling, window, sprites |
-| Divergence   | JOY_DIVERGE_PERSIST                                | Joypad-driven per-env divergence  |
-
-The verification harness (`bench/harness.py`) runs the oracle and device-under-test (DUT) in lockstep, comparing CPU state at every step. On mismatch, it writes a hermetic **repro bundle** containing the ROM, action trace, both states, a diff, and a one-command `repro.sh` script.
-
-LLM agents used these micro-ROMs during development: Codex one-shotted test ROMs in raw hex, then ran them against both the reference emulator and the DUT to find its own bugs.
-
-### Parallel Environment Management
-
-Each environment gets a slice of flat, strided GPU buffers:
-
-- `mem[env_idx * 65536 .. (env_idx+1) * 65536]` — full 64KB address space per Game Boy
-- Per-env CPU registers, PPU state, cartridge state as parallel arrays
-- Observations and rewards computed inside the kernel (zero CPU-GPU transfer)
-
-Episode resets use a CuLE-style **snapshot cache**: a golden state is captured once, then a Warp kernel performs masked memcpy to restore only terminated environments. This avoids disk I/O entirely during training.
-
-Torch integration is zero-copy via `wp.to_torch()`, so the RL training loop never leaves the GPU.
+All emulator backends (PyBoy oracle, Warp CPU/CUDA, Blood CPU, and Blood `sm_121` CUDA) are verified in lockstep against **23 license-safe micro-ROMs** (`ALU_LOOP`, `CB_BITOPS`, `FLOW_STACK`, `TIMER_IRQ_HALT`, `EI_DELAY`, `MBC1/3/5`, `PPU_WINDOW`, `PPU_SPRITES`, `JOY_DIVERGE_PERSIST`, etc.). On mismatch, `bench/harness.py` writes a hermetic repro bundle. The original v1 LibCST-generated NVIDIA Warp backend remains under `src/gbxcule/kernels/` for reference and regression checks.
 
 ## Quick Start
 
-For the Blood CPU and GB10 CUDA backends, see [Building and verifying the Blood emulator](blood/README.md).
+Requires [uv](https://docs.astral.sh/uv/), the [Blood](blood/README.md) toolchain (for Blood CPU/CUDA builds), and a local clean US Pokémon Red ROM (`red.gb`, not included).
 
-Requires [uv](https://docs.astral.sh/uv/) and a Game Boy ROM (not included).
-
-```bash
-git clone https://github.com/bkase/gbxcule.git && cd gbxcule
-make setup    # Install dependencies
-make hooks    # Install pre-commit hooks (runs make check)
-make roms     # Generate micro-ROMs
-```
-
-### Verify Correctness (CPU)
+### Build the Playable Neural Hall of Fame Cartridge
 
 ```bash
-make verify        # Step-exact comparison: PyBoy oracle vs Warp CPU
-make verify-smoke  # Quick smoke test (frames_per_step=24)
+export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+export CUDA_VISIBLE_DEVICES="" GBXCULE_SKIP_WARP_WARMUP=1
+uv sync --frozen
+uv run --frozen python -m tools.haunted_neural_rl.native release
+# Writes local target/haunted_neural_red.gb (+ .bps and .ips patches)
+# Load in any MBC5 + 128 KiB SRAM emulator with a blank battery; hold SELECT to take over.
 ```
 
-### Run Benchmarks
+### Build & Benchmark Blood CPU, `sm_121` CUDA & Native PPO
 
 ```bash
-# CPU baselines
-make bench
+# Pure Blood CPU & GB10 CUDA emulator + tests (see blood/README.md for full options)
+blood/build_rl.sh
+uv run --no-sync python tools/bench_blood_live.py prepare
+uv run --no-sync python tools/bench_blood_live.py fresh --num-envs 32768
+uv run --no-sync python tools/bench_blood_live.py ppo
 
-# Tetris benchmark (requires tetris.gb ROM and CUDA GPU)
-make bench-tetris-gpu
-
-# Full scaling sweep (CUDA)
-make bench-gpu
+# Oak's Parcel RL evaluation & video (see blood/PPO.md)
+uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
 ```
 
-### GPU Verification
+### Open or Rebuild the Offline Interactive Report
+
+Open [docs/haunted-report/index.html](docs/haunted-report/index.html) directly in a browser, or rebuild it offline from the tracked ledgers:
 
 ```bash
-make verify-gpu    # PyBoy oracle vs Warp CUDA
-make check-gpu     # Fast CUDA smoke test
+CUDA_VISIBLE_DEVICES="" uv run --frozen python -m tools.haunted_viz.build_report
 ```
 
-### Run All Checks
+### Legacy v1 Warp Commands
 
 ```bash
-make check         # Format, lint, typecheck, build ROMs, compile kernels, test
+make setup           # Install Python dependencies
+make roms            # Generate 23 micro-ROMs
+make verify-smoke    # Lockstep PyBoy vs Warp CPU check
+make check           # Format, lint, typecheck, build ROMs, test
 ```
-
-This is what the pre-commit hook runs. The CPU-only gate completes in under 2 minutes.
 
 ## RL Infrastructure
 
-The emulator was built to enable GPU-native RL training on Pokemon Red. While I explored several approaches before setting the project aside, the infrastructure is functional and may be useful to others.
+GBxCuLE includes both the active **Blood CUDA + Haunted SM83 RL stack** and the earlier **Warp RL baselines**:
 
-### What's Here
-
-**Three RL algorithms**, all wired up to the GPU emulator:
-
-- **PPO** (sync and async) — most developed, scales to 16k parallel environments
-- **A2C** — simpler streaming variant
-- **DreamerV3** — full world-model implementation (~5k lines) with RSSM, imagination rollouts, and CUDA replay buffers
-
-**Pokemon Red environments** with quest-aware observations:
-
-- `pokered_packed_parcel_env.py` — multi-modal observations (packed pixels + game senses + event flags), hash-based exploration bonuses, quest-specific rewards (parcel pickup/delivery), curiosity reset on key events
-- `pokered_packed_goal_env.py` — goal-template matching via L1 pixel distance
-- `pokered_pixels_env.py` — basic pixel observations with frame stacking
-
-**Neural network architectures:**
-
-- NatureCNN (Atari-style, 3 conv layers)
-- IMPALA ResNet (deeper, residual blocks)
-- Dual-lobe model (CNN for pixels + MLP for game senses + MLP for event flags, fused)
-
-**A five-stage curriculum** with pre-computed savestates:
-
-| Stage | Task                   | Max Steps |
-| ----- | ---------------------- | --------- |
-| 1     | Exit Oak's lab         | 128       |
-| 2     | Return home (outside)  | 128       |
-| 3     | Enter house            | 96        |
-| 4     | Upstairs at video game | 96        |
-| 5     | It's time to go        | 64        |
-
-**Training scripts** in `tools/`:
-
-```bash
-# Original sync PPO for Oak's Parcel
-uv run python tools/rl_train_ppo_parcel.py
-
-# Async PPO variant
-uv run python tools/rl_train_async_parcel.py
-
-# DreamerV3
-uv run python tools/rl_train_gpu.py
-```
-
-### Earlier experiments
-
-We tried PPO, A2C, and DreamerV3 on the Oak's Parcel delivery quest. DreamerV3 could learn a world model but was sample-inefficient for this shaped problem. PPO with exploration bonuses showed promise on short navigation stages but hit walls on the full quest. Pokemon Red RL remains hard due to long credit assignment and sparse rewards.
-
-The later [Blood PPO and Dyna run](blood/PPO.md) solved parcel delivery from the post-starter save, [Host Kanto RL](blood/KANTO.md) completed all eight badges and the Hall of Fame in 91,232 continuous decisions, and the [Haunted Cartridge Neural Lab](blood/NEURAL_RL_LAB.md) compiled a screen-only 2,220-expert neural policy directly onto an 8 MiB Game Boy ROM that reaches the Hall of Fame from blank SRAM under live `SELECT` takeovers.
+- **Blood CUDA + Native PPO / Dyna / Kanto Archive** (`blood/gbxcule_rl_native/`, `tools/rl_train_blood_parcel.py`, `tools/kanto*`): Scales to 32,768 parallel environments; solved Oak's Parcel (256/256) and full Kanto Hall of Fame (91,232 continuous decisions).
+- **Haunted SM83 Neural RL & Hopfield Labs** (`tools/haunted_neural_rl/`, `tools/haunted_neural/`, `tools/haunted_neural_kanto/`): Screen-only C.1 `OBS_V2c` GPU training, persistent learned latches, Modern Hopfield associative recall, modular consolidation, and bit-exact SM83 compilation through Hall of Fame.
+- **Earlier Warp RL Baselines** (`src/gbxcule/rl/`): Sync/async PPO, A2C, and DreamerV3 (~5k lines with RSSM + CUDA replay buffers) wired to the original Warp Pokémon Red environments.
 
 ## Project Structure
 
 ```
 gbxcule/
+├── blood/
+│   ├── gbxcule_core/       # Pure Blood vectorized DMG/MBC5 emulator core
+│   ├── gbxcule_cli/        # Native Blood CLI (roms, bench, verify-trace)
+│   ├── gbxcule_cuda/       # Blackwell sm_121 CUDA interpreter, C.1 extractor & native PPO
+│   ├── gbxcule_rl_native/  # Zero-PyTorch standalone Blood+CUDA PPO trainer
+│   └── *.md                # Lab notebooks (NEURAL_RL_LAB, HAUNTED_HOF, KANTO, CUDA_LIVE, NO_PYTORCH, PPO)
+├── docs/
+│   └── haunted-report/     # Offline single-file interactive studio (4,947 entries)
 ├── src/gbxcule/
-│   ├── core/               # Pure logic (ABI, ISA, action codec, signatures)
-│   ├── kernels/            # Warp kernels + template system
-│   │   └── cpu_templates/  # Instruction templates (alu, loads, jumps, stack, bitops)
-│   ├── backends/           # PyBoy oracle, Warp CPU/CUDA, PufferLib integrations
-│   └── rl/                 # PPO, A2C, DreamerV3, Pokemon Red envs
-│       └── dreamer_v3/     # Full DreamerV3 implementation
-├── bench/
-│   ├── harness.py          # Benchmark + verification harness
-│   ├── tetris_bench.py     # Tetris-specific benchmark
-│   ├── roms/               # Micro-ROM generator + suite.yaml
-│   └── analysis/           # Scaling plots, summary reports
-├── tests/                  # 90 test files (CPU instructions, PPU, RL algorithms)
-├── tools/                  # Training scripts, profiling, capture utilities
-├── states/                 # Savestates for RL stages
-├── configs/                # YAML/JSON configurations
-├── history/                # Planning documents (PRD, architecture, milestone plans)
-├── ARCHITECTURE.md         # Engineering architecture (detailed)
+│   ├── core/               # Pure logic (ABI, ISA, action codecs)
+│   ├── kernels/            # Original v1 NVIDIA Warp kernels + LibCST template system
+│   ├── backends/           # PyBoy oracle, Blood/Warp CPU & CUDA backends
+│   └── rl/                 # Haunted SM83 compiler/verifier, PPO, A2C, DreamerV3, Red envs
+├── tools/
+│   ├── haunted_neural_rl/  # 2,220-expert Neural Hall of Fame trainer, packed linker & traces
+│   ├── haunted_neural/     # Hopfield, hard latches vs. MT4 & SRAM episodic ring lab
+│   ├── haunted_neural_kanto/ # Compact 512-expert SM83 engine (44/448 banks)
+│   ├── haunted_arch/       # 204-expert Threshold-MoE Hall of Fame cartridge
+│   ├── haunted_viz/        # Tile-atlas video renderers & offline report builder
+│   └── *.py                # Blood CUDA benchmarks, parcel/Kanto trainers & verifiers
+├── bench/                  # Micro-ROM generator, lockstep harness & scaling benchmarks
+├── tests/                  # CPU, CUDA, SM83 bit-exact, WRAM bus-guard & report test suites
+├── states/                 # Savestates for RL benchmarks
+├── ARCHITECTURE.md         # Original engineering architecture overview
 └── CONSTITUTION.md         # Project principles
 ```
 
@@ -305,14 +189,13 @@ gbxcule/
 - [blood/KANTO.md](blood/KANTO.md) — host Blood CUDA RL full-Kanto Hall of Fame (91,232 continuous decisions)
 - [blood/CUDA_LIVE.md](blood/CUDA_LIVE.md) & [blood/NO_PYTORCH.md](blood/NO_PYTORCH.md) — GB10 `sm_121` CUDA/PTX emulation & zero-PyTorch native PPO benchmarks
 - [blood/README.md](blood/README.md) & [blood/PPO.md](blood/PPO.md) — pure Blood CPU/CUDA emulator & Oak's Parcel RL
-- [ARCHITECTURE.md](ARCHITECTURE.md) — full engineering architecture and tech stack decisions
+- [ARCHITECTURE.md](ARCHITECTURE.md) — engineering architecture and tech stack decisions
 - [history/prd.md](history/prd.md) — product requirements document
-- [history/](history/) — milestone plans, epic breakdowns, development history
 
 ## Acknowledgments
 
-- [CuLE](https://arxiv.org/abs/1907.08467) (Dalton et al, NVLabs) — the original GPU-accelerated Atari emulation paper that inspired this project
+- [CuLE](https://arxiv.org/abs/1907.08467) (Dalton et al., NVLabs) — the original GPU-accelerated Atari emulation paper that inspired this project
 - [PyBoy](https://github.com/Baekalfen/PyBoy) — trusted reference emulator used as the oracle
-- [NVIDIA Warp](https://nvidia.github.io/warp/) — Python framework for JIT-compiling to CUDA kernels
-- [Peter Whidden's Pokemon RL](https://www.youtube.com/watch?v=DcYLT37ImBY) and [drubinstein's Pokemon RL Experiment](https://drubinstein.github.io/pokerl/) — inspiration for the Pokemon Red RL goal
+- [NVIDIA Warp](https://nvidia.github.io/warp/) — framework used for the original v1 template-compiled backend
+- [Peter Whidden's Pokémon RL](https://www.youtube.com/watch?v=DcYLT37ImBY) and [drubinstein's Pokémon RL Experiment](https://drubinstein.github.io/pokerl/) — inspiration for the Pokémon Red RL goal
 - [PufferLib](https://github.com/PufferAI/PufferLib) — vectorized environment framework used for CPU baselines
