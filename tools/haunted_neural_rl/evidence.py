@@ -5,10 +5,10 @@ import json
 
 import numpy as np
 
-from tools.haunted_wave1.native import inputs
 from tools.haunted_wave2.native import digest
 
 from . import HERE, ROM, ROOT
+from .native import inputs
 
 
 def compress(name):
@@ -34,6 +34,9 @@ def compress(name):
         profile=record["profile"],
         milestones=json.dumps(record["marks"], sort_keys=True),
         backend=record["backend"],
+        fill=record.get("fill", "ff"),
+        verified=record["verified"],
+        polls=json.dumps(record["polls"], sort_keys=True),
         inputs=np.frombuffer(keys, "u1"),
         input_digest=record["inputs"],
         frame=raw[:, 0],
@@ -54,6 +57,10 @@ def compress(name):
         release=raw[:, 143],
         ticks=raw[:, 160],
     )
+    costs = ROOT / f"{name}.costs.npy"
+    if record["backend"] == "pyboy" and costs.exists():
+        data["cycles"] = np.load(costs).astype("i4")
+        assert data["cycles"].shape == (len(raw), 2)
     party = ROOT / f"{name}.party.npy"
     if party.exists():
         data["party"] = np.load(party)

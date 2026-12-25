@@ -64,13 +64,16 @@ def blood(cart, keys, path):
     yield from blood_events(cmd, len(keys), True)
 
 
-def pyboy(cart, keys, probe_stats, verify):
-    game = boot(cart.build.rom, "ff")
+def pyboy(cart, keys, probe_stats, verify, *, fill="ff", costs=None, capture=None):
+    game = boot(cart.build.rom, fill)
     m = game.memory
     probe = PollProbe(game, cart) if verify else None
     previous = 0
     try:
-        for frame, _ in play(game, keys):
+        stride = capture[1] if capture else 0
+        for frame, _ in play(game, keys, render_stride=stride):
+            if capture and frame % stride == 0:
+                capture[0].write(game.screen.ndarray[:, :, 0].tobytes())
             if probe:
                 if probe.error is not None:
                     raise probe.error
@@ -92,6 +95,8 @@ def pyboy(cart, keys, probe_stats, verify):
                     data = bytes(m[4, hw.MAGIC : hw.OBS + 138])
                     yield frame, 0, 0, data, bytes(m[0xD057:0xD74F])
         if probe:
+            if costs is not None:
+                np.save(costs, np.column_stack((probe.costs, probe.full_costs)))
             probe_stats.update(
                 full_max=max(probe.full_costs),
                 full_mean=float(np.mean(probe.full_costs)),

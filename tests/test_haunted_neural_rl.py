@@ -8,6 +8,7 @@ import subprocess
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -29,6 +30,7 @@ from tools.haunted_neural_rl.ablate import (
     without_pp,
 )
 from tools.haunted_neural_rl.gpu import experiment
+from tools.haunted_neural_rl.league import reproduce, separate
 from tools.haunted_neural_rl.link import compile_cart, validate
 from tools.haunted_neural_rl.model import (
     BASE,
@@ -39,10 +41,11 @@ from tools.haunted_neural_rl.model import (
     slot,
     update,
 )
-from tools.haunted_neural_rl.native import Check, blood, pyboy
+from tools.haunted_neural_rl.native import LEAGUE, Check, blood, inputs, pyboy
 from tools.haunted_neural_rl.packed import activation, tables, trits
 
-RELEASE = "69549b364273dec37937fc47421575277da850f631d591207e5c6b06811c480b"
+RELEASE = "d7e399372f0946396348cecf0ec4c789ce37c5240368f1b6ca5e9e7fb1bd954d"
+ASCENT = "69549b364273dec37937fc47421575277da850f631d591207e5c6b06811c480b"
 FIVE_BADGES = "d23486009687e48a95db98c8c7491f502416c8c987e08016f64655f89bfce076"
 LEGACY = "b2e0c286f2ff2733f34992aa95b39a7bf9a3fa0e573dd62e7875b0858227ceb6"
 
@@ -51,7 +54,8 @@ LEGACY = "b2e0c286f2ff2733f34992aa95b39a7bf9a3fa0e573dd62e7875b0858227ceb6"
 def artifact(tmp_path_factory):
     if not Path("red.gb").is_file():
         pytest.skip("Local US Red required")
-    return compile_cart(tmp_path_factory.mktemp("neural") / "neural.gb")
+    with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""):
+        return compile_cart(tmp_path_factory.mktemp("neural") / "neural.gb")
 
 
 def test_gates_have_gradients_and_never_decay():
@@ -141,6 +145,19 @@ def test_frozen_checkpoint_and_compaction(artifact, tmp_path):
                 value,
                 current if current.shape == value.shape else current[: len(value)],
             )
+    shutil.copy(CHECKPOINT / "frontier.npz", tmp_path / "frontier.npz")
+    ascent = compile_cart(tmp_path / "ascent.gb", tmp_path)
+    assert hashlib.sha256(ascent.build.rom).hexdigest() == ASCENT
+    assert len(full["context"]) + BASE == 2220
+    assert len(np.unique(full["context"], axis=0)) == 274
+    for key, value in ascent.memory.items():
+        current = (
+            full[key] if full[key].shape == value.shape else full[key][: len(value)]
+        )
+        if key == "gate":
+            assert np.argwhere((current != value).any(-1)).tolist() == [[1738, 19]]
+        else:
+            np.testing.assert_array_equal(current, value)
     for e, context in enumerate(full["context"], BASE):
         assert expert_id(full, slot(e), pack(context)) == e
     invalid = {k: v.copy() for k, v in full.items()}
@@ -155,7 +172,7 @@ def test_image_and_patch_roundtrips(artifact):
     assert len(rom) == 8 * 1024 * 1024
     assert rom[0x147:0x14A] == bytes([0x1B, 8, 4])
     assert hw.SRAM_BANK == 4 and hw.SRAM_SIZE == 128 * 1024
-    assert artifact.build.banks_used == 365
+    assert artifact.build.banks_used == 417
     # Large directories spill past the sampler. Even its zero high bytes
     # affect stochastic decisions on a later latch transition.
     sampler = np.asarray(gumbel_table(0.17), dtype="<i2").view("u1").reshape(-1, 2)
@@ -300,7 +317,7 @@ def test_frontier_traces(suffix, prefix):
         np.load(traces / f"audit{suffix}.npz") as old,
         np.load(traces / f"ascent{suffix}.npz") as live,
     ):
-        assert str(live["rom"]) == RELEASE
+        assert str(live["rom"]) == ASCENT
         assert hashlib.sha256(live["inputs"].tobytes()).hexdigest() == str(
             live["input_digest"]
         )
@@ -381,6 +398,125 @@ def test_frontier_traces(suffix, prefix):
             i = np.flatnonzero((live["area"] == area) & condition.astype(bool))[0]
             assert live["frame"][i] == events[key]
         assert live["area"][-1] == 194 and live["hp"][-1] > 0
+
+
+@pytest.mark.parametrize(
+    ("suffix", "prefix"), [("P_hold22", 90151), ("B_hold18", 89714)]
+)
+def test_league_traces(suffix, prefix):
+    traces = HERE / "traces"
+    with (
+        np.load(traces / f"ascent{suffix}.npz") as old,
+        np.load(traces / f"hof{suffix}.npz") as live,
+        np.load(traces / f"zero{suffix}.npz") as zero,
+    ):
+        assert str(live["fill"]) == "ff" and str(zero["fill"]) == "00"
+        assert set(live.files) == set(zero.files)
+        for key in live.files:
+            if key != "fill":
+                np.testing.assert_array_equal(live[key], zero[key])
+        for key in (
+            "frame",
+            "area",
+            "x",
+            "y",
+            "hp",
+            "badges",
+            "obs",
+            "action",
+            "expert",
+            "latches",
+            "ticks",
+        ):
+            np.testing.assert_array_equal(live[key][:prefix], old[key][:prefix])
+        assert live["area"][prefix] == 194
+        assert live["expert"][prefix] == BASE + 1738
+        assert (live["latches"][prefix] != old["latches"][prefix]).any()
+        assert_induction(live)
+        if suffix == "P_hold22":
+            active, full = live["cycles"].T
+            assert len(full) == len(live["frame"])
+            assert np.all((active > 0) & (active <= full))
+            assert full.max() <= 115_000
+
+
+def assert_induction(trace):
+    assert str(trace["rom"]) == RELEASE
+    frames = trace["frame"]
+    assert len(frames) == int(trace["verified"]) > 100_000
+    assert np.all(np.diff(frames) > 0)
+    assert trace["obs"].shape == (len(frames), 138)
+    np.testing.assert_array_equal(trace["release"], trace["obs"][:, 135])
+    keys = trace["inputs"].tobytes()
+    assert keys == inputs(str(trace["profile"]), str(trace["backend"]), len(keys))
+    assert hashlib.sha256(keys).hexdigest() == str(trace["input_digest"])
+    polls = json.loads(str(trace["polls"]))
+    assert polls["4"] > 35000 and polls["20"] > 35000 and trace["release"].sum() > 300
+    events = json.loads(str(trace["milestones"]))
+    area, battle = trace["area"], trace["battle"]
+    sequence = [
+        "giovanni",
+        "victory_road",
+        "strength_active",
+        "victory_2f",
+        "strength_2f",
+        "victory_3f",
+        "strength_3f",
+        "route23_north",
+        "indigo",
+        "lobby",
+        "hp_pp174",
+        "fire_blast",
+    ]
+    for label, room in (("strength_2f", 194), ("strength_3f", 198)):
+        i = np.searchsorted(frames, events[label])
+        assert area[i - 1] == area[i] == room
+        assert (trace["field"][i - 1 : i + 1, 1] & 1).tolist() == [0, 1]
+    for room, label in LEAGUE.items():
+        start, end = label + "_battle", label + "_victory"
+        sequence.extend((start, end))
+        lo, hi = np.searchsorted(frames, [events[start], events[end]])
+        assert (area[lo : hi + 1] == room).all() and (battle[lo:hi] == 2).all()
+        assert battle[hi] == 0 and trace["hp"][hi] > 0
+    sequence.extend(("hall_room", "hall_of_fame"))
+    assert np.all(np.diff([events[k] for k in sequence]) > 0)
+    first = np.flatnonzero(trace["party"][:, -1] == 1)[0]
+    assert frames[first] == events["hall_of_fame"]
+    assert (area[first:] == 118).all() and (trace["badges"][first:] == 255).all()
+
+
+def test_league_replay_fit(artifact):
+    assert reproduce() == 8
+    # Relearn the Champion party-menu transfer. Mask the learned row and
+    # protect every earlier example routed to its parent expert.
+    w = artifact.memory
+    with np.load(HERE / "traces" / "hofB_hold18.npz") as live:
+        transition = np.flatnonzero((live["latches"] == [10, 2]).all(1))[0]
+        e = int(live["expert"][transition]) - BASE
+        obs = live["obs"][:, w["cols"][e]]
+        previous = obs[:transition][live["expert"][:transition] == e + BASE]
+        key = separate(obs[transition], previous, w["keys"][e, :-1])
+        np.testing.assert_array_equal(key, w["keys"][e, -1])
+        with pytest.raises(ValueError, match="conflict|margin"):
+            separate(obs[transition], obs[[transition]], w["keys"][e, :-1])
+
+
+def test_extra_takeover_during_oak_speech():
+    traces = HERE / "traces"
+    with (
+        np.load(traces / "hofB_hold18.npz") as old,
+        np.load(traces / "hofB_hold18+3256100.npz") as changed,
+    ):
+        assert_induction(changed)
+        start = 3_256_100
+        delta = np.flatnonzero(old["inputs"] != changed["inputs"])
+        np.testing.assert_array_equal(delta, np.arange(start, start + 240))
+        assert changed["release"].sum() == old["release"].sum() + 1
+        times = json.loads(str(changed["milestones"]))
+        assert times["champion_victory"] < start < times["hall_room"]
+        assert (
+            times["hall_of_fame"] != json.loads(str(old["milestones"]))["hall_of_fame"]
+        )
 
 
 def controls():
@@ -486,9 +622,12 @@ def test_locked_cuda(artifact, tmp_path):
         pytest.skip("Build the local C.1 shared library first")
     # Link, prepare probes, and evaluate CPU references before taking a lease.
     cases = []
-    for cart in (artifact, without_pp(tmp_path)):
-        x, h = fixtures(cart)
-        cases.append((Policy(cart.tensors, cart.memory), x, h, reference(cart, x, h)))
+    with patch.dict(os.environ, CUDA_VISIBLE_DEVICES=""):
+        for cart in (artifact, without_pp(tmp_path)):
+            x, h = fixtures(cart)
+            cases.append(
+                (Policy(cart.tensors, cart.memory), x, h, reference(cart, x, h))
+            )
     blood_cuda.LIBRARY = library.resolve()
     with experiment(
         "cuda_test", "CUDA/SM83 counterfactual parity and live C.1 smoke"

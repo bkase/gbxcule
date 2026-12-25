@@ -11,7 +11,7 @@ from gbxcule.rl import haunted_sm83 as hw
 from gbxcule.rl.haunted_spec import ACTION_MASKS, sample_action
 from gbxcule.rl.haunted_verify import word
 from tools.haunted_coldboot.verify import Progress
-from tools.haunted_wave1.native import inputs
+from tools.haunted_wave1.native import inputs as scheduled_inputs
 from tools.haunted_wave1.verify import blood_events
 from tools.haunted_wave2.native import digest, patches, pyboy
 
@@ -19,8 +19,21 @@ from . import ROM, ROOT, log
 from .link import compile_cart
 from .model import expert_id, forward, slot
 
+CAPTURE_STRIDE = 6
+LEAGUE = {245: "lorelei", 246: "bruno", 247: "agatha", 113: "lance", 120: "champion"}
 
-def blood(cart, keys, path):
+
+def inputs(profile, backend, frames):
+    base, _, late = profile.partition("+")
+    keys = bytearray(scheduled_inputs(base, backend, frames))
+    if late:
+        start = int(late)
+        assert 0 <= start <= frames - 240 and not any(keys[start : start + 240])
+        keys[start : start + 240] = bytes([8]) * 120 + bytes([9]) * 120
+    return bytes(keys)
+
+
+def blood(cart, keys, path, fill="ff"):
     path.write_bytes(keys)
     cmd = [
         "target/neural_cpu",
@@ -32,7 +45,7 @@ def blood(cart, keys, path):
         "--rom",
         str(cart.path),
         "--sram-fill",
-        "ff",
+        fill,
         "--steps",
         str(len(keys)),
         "--frames-per-step",
@@ -81,14 +94,40 @@ class Check:
         assert d[32:160] == self.state.tobytes()
 
 
-def run(cart, name, profile, backend, frames, verify=True):
+def run(cart, name, profile, backend, frames, verify=True, fill="ff", capture=False):
     base = ROOT / f"{name}_{profile}"
     keys = inputs(profile, backend, frames)
     stats = {}
+    if capture:
+        assert verify and backend == "pyboy"
+        with base.with_suffix(".gray").open("wb") as out:
+            return evaluate(
+                cart,
+                base,
+                profile,
+                backend,
+                keys,
+                verify,
+                fill,
+                stats,
+                (out, CAPTURE_STRIDE),
+            )
+    return evaluate(cart, base, profile, backend, keys, verify, fill, stats)
+
+
+def evaluate(cart, base, profile, backend, keys, verify, fill, stats, capture=None):
     stream = (
-        blood(cart, keys, base.with_suffix(".inputs"))
+        blood(cart, keys, base.with_suffix(".inputs"), fill)
         if backend == "blood"
-        else pyboy(cart, keys, stats, verify)
+        else pyboy(
+            cart,
+            keys,
+            stats,
+            verify,
+            fill=fill,
+            costs=base.with_suffix(".costs.npy"),
+            capture=capture,
+        )
     )
     check = Check(cart)
     early = Progress()
@@ -99,6 +138,7 @@ def run(cart, name, profile, backend, frames, verify=True):
     inventory = []
     party = []
     field_moves = []
+    attempts = blackouts = 0
     start = time.monotonic()
     for frame, key, button, d, w in stream:
         assert d is not None and w is not None
@@ -219,7 +259,35 @@ def run(cart, name, profile, backend, frames, verify=True):
                         events.setdefault("route22_victory", frame)
                 if m == 108 and flags & 1:
                     events.setdefault("strength_active", frame)
-                if badges == 255 and party[-1][-1] == 1:
+                if "victory_3f" in events and m == 34:
+                    events.setdefault("route23_north", frame)
+                if (
+                    m in (194, 198)
+                    and rows
+                    and rows[-1][1] == m
+                    and flags & 1
+                    and not (field_moves[-2][1] & 1)
+                ):
+                    events.setdefault(
+                        "strength_2f" if m == 194 else "strength_3f", frame
+                    )
+                if m == 174:
+                    events.setdefault("lobby", frame)
+                    if 126 in moves:
+                        events.setdefault("fire_blast", frame)
+                if m in LEAGUE and rows:
+                    label = LEAGUE[m]
+                    if w[0] == 2 and rows[-1][4] != 2:
+                        if m == 245:
+                            attempts += 1
+                        events[label + "_battle"] = frame
+                    if rows[-1][1] == m and rows[-1][4] == 2 and w[0] == 0:
+                        events[label + "_victory"] = frame
+                if "lobby" in events and w[0] == 255 and rows[-1][4] != 255:
+                    blackouts += 1
+                if m == 118 and badges == 255:
+                    events.setdefault("hall_room", frame)
+                if m == 118 and badges == 255 and party[-1][-1] == 1:
                     events.setdefault("hall_of_fame", frame)
             if 91 in moves:
                 events.setdefault("dig", frame)
@@ -291,7 +359,7 @@ def run(cart, name, profile, backend, frames, verify=True):
             if (
                 old
                 and old[0] == m
-                and m in (58, 64, 89, 81, 141, 133, 146, 154)
+                and m in (58, 64, 89, 81, 141, 133, 146, 154, 174)
                 and not w[0]
                 and hp == maximum == old[2]
                 and hp > old[1]
@@ -322,7 +390,7 @@ def run(cart, name, profile, backend, frames, verify=True):
             ]
         )
         if len(rows) % 10000 == 0:
-            print(profile, frame, m, x, y, events, flush=True)
+            print(base.name, frame, m, x, y, level, badges, flush=True)
     if verify:
         assert check.count == len(rows) > 0
         if 9 in keys:
@@ -340,7 +408,11 @@ def run(cart, name, profile, backend, frames, verify=True):
         base.name,
         "Matched cold boot with fixed physical sabotage and no emulator state",
         backend=backend,
-        frames=frames,
+        frames=len(keys),
+        fill=fill,
+        attempts=attempts,
+        blackouts=blackouts,
+        capture_stride=capture[1] if capture else 0,
         verified=check.count,
         decisions=len(rows),
         sps=len(rows) / duration,
@@ -366,6 +438,8 @@ if __name__ == "__main__":
     p.add_argument("--frames", type=int, default=1800000)
     p.add_argument("--jobs", type=int, default=3)
     p.add_argument("--fast", action="store_true")
+    p.add_argument("--fill", choices=("ff", "00"), default="ff")
+    p.add_argument("--capture", action="store_true")
     args = p.parse_args()
     if not __debug__:
         p.error("Verification requires assertions")
@@ -378,7 +452,15 @@ if __name__ == "__main__":
         with ProcessPoolExecutor(args.jobs) as pool:
             jobs = [
                 pool.submit(
-                    run, cart, args.name, k, args.backend, args.frames, not args.fast
+                    run,
+                    cart,
+                    args.name,
+                    k,
+                    args.backend,
+                    args.frames,
+                    not args.fast,
+                    args.fill,
+                    args.capture,
                 )
                 for k in args.profiles
             ]

@@ -57,7 +57,7 @@ def inputs(profile, backend, frames):
     return bytes(keys)
 
 
-def play(game, keys):
+def play(game, keys, *, render_stride=0):
     old = 0
     for step, key in enumerate(keys):
         if key != old:
@@ -70,7 +70,8 @@ def play(game, keys):
             if key == 9:
                 game.button_press("select")
             old = key
-        if not game.tick(1, False, False):
+        render = bool(render_stride and step % render_stride == 0)
+        if not game.tick(1, render, False):
             raise RuntimeError("emulator stopped")
         yield step, key
 

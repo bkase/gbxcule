@@ -21,13 +21,18 @@ from .model import BASE, Policy, expert_id, forward, pack
 
 
 def frontier_probes():
-    """Sample actual latch changes after the warden on both native runs."""
+    """Sample actual latch changes on both native runs for each extension."""
+    yield from transition_probes("ascent", 438)
+    yield from transition_probes("hof", 1854)
+
+
+def transition_probes(stage, first):
     for suffix in ("P_hold22", "B_hold18"):
-        with np.load(HERE / "traces" / f"ascent{suffix}.npz") as trace:
+        with np.load(HERE / "traces" / f"{stage}{suffix}.npz") as trace:
             bits = trace["latches"]
             experts = trace["expert"]
             rows = np.flatnonzero((bits[1:] != bits[:-1]).any(1)) + 1
-            rows = rows[experts[rows] >= 438]
+            rows = rows[experts[rows] >= first]
             ids = rows[np.linspace(0, len(rows) - 1, 16, dtype=int)]
             yield from zip(
                 trace["obs"][ids], bits[ids - 1], bits[ids], experts[ids], strict=True
@@ -106,8 +111,10 @@ def tensor(model, x, h, device):
 def native(cart, x, h):
     # Keep injections within the early boot window. On a longer run the
     # game can interrupt a capture and restart the same input twice.
+    batch_size = 16
     batches = [
-        _native_batch(cart, x[i : i + 47], h[i : i + 47]) for i in range(0, len(x), 47)
+        _native_batch(cart, x[i : i + batch_size], h[i : i + batch_size])
+        for i in range(0, len(x), batch_size)
     ]
     return tuple(np.concatenate(z) for z in zip(*batches, strict=True))
 
@@ -146,7 +153,7 @@ def _native_batch(cart, x, h):
             )
             if len(rows) == len(x):
                 break
-        assert len(rows) == len(x) and seen == list(range(len(x)))
+        assert len(rows) == len(x) and seen == list(range(len(x))), (len(rows), seen)
     finally:
         g.stop(save=False)
     return tuple(map(np.stack, zip(*rows, strict=True)))

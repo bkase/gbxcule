@@ -1,8 +1,8 @@
 # Neural cartridge lab
 
-The cartridge earns **all eight badges and reaches Victory Road 2F** from blank FF SRAM on PyBoy hold22 and guarded Blood SM83 hold18. At Silph Co. the policy receives Lapras, teaches it Surf and Strength, and defeats Giovanni. It then beats Sabrina, Blaine and Viridian Gym leader Giovanni, wins the Route 22 rival battle, passes the badge gates and solves the first boulder puzzle. Both runs stop advancing at (0,8) on 2F, repeatedly choosing Right. The Indigo Plateau, Elite Four and Hall of Fame remain unverified. The Hall counter is zero on both runs.
+The cartridge earned **all eight badges and entered the Hall of Fame on five uninterrupted cold boots**. PyBoy hold22 first recorded Map 118 and `$D5A2 = 1` at frame **3,409,135**. Guarded Blood SM83 hold18 recorded both at **3,258,681**. The FF and 00 fills agreed exactly within each emulator. An additional Blood takeover during Oak’s speech moved induction to frame **3,258,704**. Charizard finished the two primary runs with 7 and 29 HP respectively.
 
-The two long input schedules include physical sabotage and repeated SELECT takeovers. They also influenced training and model selection. Success on them does not establish reliability on other schedules or on physical hardware. The [training notes](#from-the-warden-to-victory-road) describe the human supervision and privileged offline labels.
+Both primary input schedules include physical sabotage and repeated SELECT takeovers. Training and selection used both schedules. The extra takeover tests a specific late disruption. These results give no success rate for arbitrary play, a clean input schedule, other emulator timing or physical hardware. The [League training notes](#victory-road-and-the-league) describe the supervised examples, offline reward signals and limitations.
 
 ## Build and play
 
@@ -21,15 +21,29 @@ Start the ROM with a fresh battery file in an emulator supporting MBC5 and 128 K
 
 | Local artifact | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `target/haunted_neural_red.gb` | 8,388,608 | `69549b364273dec37937fc47421575277da850f631d591207e5c6b06811c480b` |
-| `target/haunted_neural_red.bps` | 5,981,603 | `b9efa6a749cc5a79fbbd06c20c02e4bd99796121e6a5a66b2437db4843c8304d` |
-| `target/haunted_neural_red.ips` | 5,983,066 | `24adbd50874b98c8f22a6bc8edd9414a212abf7c2d8a1b47ff3d14862a6a96fb` |
+| `target/haunted_neural_red.gb` | 8,388,608 | `d7e399372f0946396348cecf0ec4c789ce37c5240368f1b6ca5e9e7fb1bd954d` |
+| `target/haunted_neural_red.bps` | 6,833,726 | `4fa3e39e28c56c6703337c864c3788f5b55ead9311e0f7efa8b2ee55752737dc` |
+| `target/haunted_neural_red.ips` | 6,834,878 | `9ba3a5d1a679c203bfb31bf250cf49d9fdb293f74670ae7d7a38d1936aa4379f` |
 
-The [four checkpoint files](../tools/haunted_neural_rl/checkpoint/) total 1,120,559 bytes alongside the [Wave 2 checkpoint](../tools/haunted_wave2/checkpoint/). The 601,462-byte frontier delta contains 1,416 new experts and a single transfer. A clean export of the tracked source and weights with only the base game added regenerated all three artifacts byte for byte. Both patch decoders regenerated the ROM. The ROM and patches remain local.
+The [five checkpoint files](../tools/haunted_neural_rl/checkpoint/) total 1,263,833 bytes alongside the [Wave 2 checkpoint](../tools/haunted_wave2/checkpoint/). The 143,274-byte League delta adds 366 experts and one handoff to the previous build. A clean export of the tracked source and weights with only the base game added regenerated all three artifacts byte for byte. Both patch decoders regenerated the ROM. ROMs, patches, raw video and PNGs stay local.
+
+The local [video renderer](../tools/haunted_neural_rl/video.py) uses the LCD samples saved by the checked FF PyBoy run. The silent 1024×576 video at `target/haunted_neural_hof.mp4` pairs the integer-scaled display with the physical input mode, most recent committed expert and action, active and full M-cycles, lead level, frame number and badge mask. It shows the run in order, usually sampling once per 240 game frames, slowing at key changes, badges and the final League fights. It ends with the game’s trainer card. FFprobe verified 26,075 frames of H.264 at 30 fps in yuv420p, lasting 14 minutes 29.17 seconds. A full decode completed without errors. The 19 annotated stills in `target/haunted_neural_milestones/` include Oak’s speech and Charizard’s induction. Still selection waits a few rendered frames after each event to skip fades. The trace gives the exact first recorded frame.
 
 ## Native evidence
 
-The [PyBoy trace](../tools/haunted_neural_rl/traces/ascentP_hold22.npz) and [Blood trace](../tools/haunted_neural_rl/traces/ascentB_hold18.npz) retain each committed decision, its 138-byte capture, full expert ID, action, published latch bytes, divider ticks, occupied bag slots, party evidence and field-move status. Both contain the ROM hash, frame-indexed physical inputs and input digest. The table gives first observed committed frames. The long runs started with every SRAM byte at FF. A separate test compares startup under zero, FF and deterministic random fills.
+The [PyBoy trace](../tools/haunted_neural_rl/traces/hofP_hold22.npz) and [Blood trace](../tools/haunted_neural_rl/traces/hofB_hold18.npz) retain each committed decision, its 138-byte capture, full expert ID, action, published latch bytes, divider ticks, occupied bag slots, party evidence and field-move status. Each includes the ROM hash, SRAM fill, physical input stream, digest and poll counts. PyBoy also records active and full M-cycles at each commit. Every run below started from power-on without a saved game, state injection, host commands or a restart on defeat.
+
+| Verified trace | Fill | Frames | Commits | SELECT windows | SELECT polls | SELECT + Right polls | Releases | Hall frame |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [PyBoy hold22](../tools/haunted_neural_rl/traces/hofP_hold22.npz) | FF | 3,410,400 | 125,561 | 315 | 37,760 | 37,776 | 323 | 3,409,135 |
+| [PyBoy hold22](../tools/haunted_neural_rl/traces/zeroP_hold22.npz) | 00 | 3,410,400 | 125,561 | 315 | 37,760 | 37,776 | 323 | 3,409,135 |
+| [Blood hold18](../tools/haunted_neural_rl/traces/hofB_hold18.npz) | FF | 3,260,000 | 119,193 | 301 | 36,089 | 36,104 | 309 | 3,258,681 |
+| [Blood hold18](../tools/haunted_neural_rl/traces/zeroB_hold18.npz) | 00 | 3,260,000 | 119,193 | 301 | 36,089 | 36,104 | 309 | 3,258,681 |
+| [Blood with late takeover](../tools/haunted_neural_rl/traces/hofB_hold18+3256100.npz) | FF | 3,260,000 | 119,184 | 302 | 36,209 | 36,224 | 310 | 3,258,704 |
+
+Each schedule adds eight earlier sabotage windows, covering 631 physical input frames on PyBoy and 623 on Blood. Beginning at frame 45,000, every 10,700 frames a 120-frame SELECT hold is followed by 120 frames of SELECT + Right. The late schedule adds the same pair at 3,256,100. Those are host frame intervals. Polls count sampled keys in the actual joypad routine. The verifier checked that SELECT was stripped, the other buttons reached the game, the published policy state stayed frozen during control and the next committed capture indicated release. The late run entered Map 118 at 3,257,681.
+
+The table below gives the first committed observation of each milestone. For the trainers it shows the final winning attempt. Victory is the first return from trainer battle to the overworld in the same room. The Hall test requires Map 118, all eight badge bits and counter 1 together.
 
 The host records the party size, lead and second species, the second member’s four move slots and the Hall counter at D5A2. The two field columns are movement mode at D700 and status flags at D728. Movement mode 2 on Route 21 verifies Surf. Bit 0 set on Victory Road 1F verifies Strength, and reaching 2F requires passing the boulder gate. These measurements never feed the actor.
 
@@ -122,10 +136,31 @@ The host records the party size, lead and second species, the second member’s 
 | Victory Road 1F | 2,462,608 | 2,464,264 |
 | Strength active | 2,462,773 | 2,464,506 |
 | Victory Road 2F | 2,476,807 | 2,480,894 |
-| Frame limit | 2,484,000 | 2,484,000 |
-| Verified commits | 90,383 | 89,813 |
-| SELECT polls | 54,679 | 54,693 |
-| Release observations | 236 | 236 |
+| Strength reactivated on 2F | 2,477,056 | 2,481,144 |
+| Victory Road 3F | 2,485,878 | 2,488,245 |
+| Strength reactivated on 3F | 2,486,094 | 2,488,462 |
+| Back on 2F | 2,509,383 | 2,508,138 |
+| Strength reactivated again | 2,509,677 | 2,508,431 |
+| Return to 3F | 2,515,024 | 2,511,864 |
+| Exit staircase on 2F | 2,516,308 | 2,513,124 |
+| Route 23 north | 2,516,461 | 2,513,276 |
+| Indigo Plateau | 2,518,030 | 2,514,586 |
+| Lobby | 2,518,342 | 2,514,899 |
+| HP and PP restored | 2,518,842 | 2,515,299 |
+| Fire Blast learned | 2,522,154 | 2,518,226 |
+| First League entry | 2,522,925 | 2,518,948 |
+| Lorelei battle | 3,351,160 | 3,209,447 |
+| Lorelei defeated | 3,359,646 | 3,216,723 |
+| Bruno battle | 3,361,267 | 3,218,006 |
+| Bruno defeated | 3,368,362 | 3,224,534 |
+| Agatha battle | 3,370,028 | 3,225,893 |
+| Agatha defeated | 3,377,273 | 3,231,969 |
+| Lance battle | 3,379,974 | 3,234,501 |
+| Lance defeated | 3,390,399 | 3,245,054 |
+| Champion battle | 3,393,134 | 3,247,011 |
+| Champion defeated | 3,404,731 | 3,255,505 |
+| Oak enters the Hall with the player, Map 118 | 3,407,906 | 3,257,660 |
+| **Hall of Fame, D5A2 = 1** | **3,409,135** | **3,258,681** |
 
 The scorer checks the lead move, actual traversal of (15,18) in Vermilion, gym entry and the earned badge independently. It reads evaluator-side telemetry after the joypad poll. The private actor sees the C.1 OBS_V2c capture and its own recurrent state. All map IDs, coordinates, badge flags, HP, PP and inventory used as labels or milestones stay on the training or evaluation side.
 
@@ -138,15 +173,15 @@ These are deterministic regression runs with the same generators and limits as [
 | Blood, 1.60M frames | 8/10 | 5/10 | 4/10 | 1/10 | 3/10 | 0/10 | 0/10 | 0/10 | 0/10 |
 | PyBoy, 1.98M frames | 8/8 | 6/8 | 6/8 | 4/8 | 5/8 | 1/8 | 1/8 | 1/8 | 0/8 |
 
-All 18 schedules matched the five-badge build on milestone frames, counts, input digests, held keys, releases, divider peaks, final telemetry and expert histograms. PyBoy hold22 earns Rainbow in this panel. The panel ends before its Soul victory. The ten Blood profiles omit hold18 and end before its Thunder victory. The suite provides no evidence of a broader improvement in early consistency. The full Blood panel checked 568,567 decisions. Fast PyBoy samples every four frames, so marker times can differ by up to three frames. Use the full traces for timing.
+All 18 schedules were replayed on this release. They matched the ascent and five-badge builds on milestone frames, counts, input digests, held keys, releases, divider peaks, final telemetry and expert histograms. PyBoy hold22 earns Rainbow in this panel. The panel ends before its Soul victory. The ten Blood profiles omit hold18 and end before its Thunder victory. The suite provides no evidence of a broader improvement in early consistency. The full Blood panel checked 568,567 decisions. Fast PyBoy samples every four frames, so marker times can differ by up to three frames. Use the full traces for timing.
 
-The new policy and five-badge baseline agree through **78,172 PyBoy decisions and 78,210 Blood decisions** across all 161 raw fields. The first difference is the learned transfer after HM04, at frames 2,149,973 and 2,164,746. The original five- and three-badge builds agreed through 58,891 and 60,227 decisions up to the Route 9 transfer. The [experiment ledger](../tools/haunted_neural_rl/experiments.jsonl) distinguishes each build by its ROM hash.
+The ascent policy and five-badge baseline agree through **78,172 PyBoy decisions and 78,210 Blood decisions** across all 161 raw fields. The first difference is the learned transfer after HM04, at frames 2,149,973 and 2,164,746. The original five- and three-badge builds agreed through 58,891 and 60,227 decisions up to the Route 9 transfer. The [experiment ledger](../tools/haunted_neural_rl/experiments.jsonl) distinguishes each build by its ROM hash.
 
 ### Timing, inputs and bus isolation
 
-The sampler uses seed 61 and scale 0.17. The agent holds its decision for 24 frames. SRAM bank 4 carries state and scratch. The persistent bits occupy the first two disconnected state bytes. Pending writes commit with the action, so interruption can discard the entire update. The inherited ROM0 wrapper reads physical keys, forwards the other held buttons during SELECT, and sets the release feature. The verifier recomputes every hidden byte, expert, logit, action, RNG change and release indication at committed decisions. It checks the human input and the published state during takeovers.
+The sampler uses seed 61 and scale 0.17. The agent holds its decision for 24 frames. SRAM bank 4 carries state and scratch. The persistent bits occupy the first two disconnected state bytes. Pending writes commit with the action, so interruption can discard the entire update. The inherited ROM0 wrapper reads physical keys, forwards the other held buttons during SELECT, and sets the release feature. The verifier recomputes every hidden byte, expert, logit, action, RNG change and release indication at committed decisions. It checked 608,692 decisions across the five complete runs, including 357,570 on guarded Blood. It checks the human input and the published state during takeovers.
 
-PyBoy measured a mean of 79,071.17 and a peak of **107,661 full M-cycles** from capture to commit, below the 108,000 ceiling. Its active peak was 91,516. It checked 90,436 captures and 4,156,366 register samples. Blood’s divider estimate peaked at 98,944 active M-cycles. Only PyBoy measures the full interval. These are measured peaks on the tested trajectories. The release uses **365 of 448 expansion banks**, with 83 free. Its MBC5 header is `1B 08 04`.
+PyBoy measured a mean of 78,163.41 and a peak of **107,661 full M-cycles** from capture to commit, below the 108,000 ceiling. Its active peak was 91,516. It checked 125,630 captures and 5,590,199 register samples on each fill. Blood’s divider estimate peaked at 98,944 active M-cycles. Only PyBoy measures the full interval. These are measured peaks on the tested trajectories. The release uses **417 of 448 expansion banks**, with 31 free. Its MBC5 header is `1B 08 04`.
 
 The [scratch Blood guard](../tools/haunted_neural_rl/guard.py) forces scalar bus access in expansion banks and the fixed trampoline. It traps reads and writes to C000–DFFF, echo RAM through FDFF and DMA sourced from those pages. The verified release executed with **zero trapped game-WRAM reads or writes**. Six deliberately invalid programs trigger the guard on direct read and write, indirect echo read, indirect write, and DMA from both WRAM and echo RAM. Normal game execution, including the game's own routines and host telemetry, is outside this policy guard. Early exploratory runs only instrumented the scalar bus. The ledger identifies those records separately. The final runs all used the strengthened build.
 
@@ -160,11 +195,33 @@ The `frozen` and `compact` pairs each started from FF SRAM and ran for 2,260,000
 - A dynamic program places the 32 hidden and eight output dots between the original deadline checks. It prices partial hidden groups, page selection, register restoration and padding in M-cycles. Identical projections share one ROM stack. The release uses seven lookup and projection banks. Three exceptional readouts retain the previous compiled path for timing or conditional writes. All-zero projections produce exact zero logits.
 - Hopfield recall stores distinct key rows and embeddings once per expert. Repeated subvectors share ROM storage where there is enough time to fetch them. All 64 comparisons execute in the original order, retaining the first winner on ties. The linker fills available gaps in the prefix and packs the remaining tables into 16 KiB banks. Directory growth preserves both sampler pages, including zero high bytes. An early overflow into the zero tail changed Route 22 decisions and exposed the need for an explicit boundary.
 
+## Victory Road and the League
+
+The release has **2,220 experts and 274 latch codes**. The four ascent checkpoint files are byte-identical. Loading the League delta changes one original write, zero-based `gate[1738,19]`, and appends the trained tensors. This write first changes published state on 2F at frame 2,476,870 on PyBoy and 2,480,958 on Blood. The preceding 90,151 and 89,714 decisions match the ascent traces respectively. Actions, screen captures and experts also match at the transfer itself. The checkpoint test rebuilds the ascent ROM without the new delta and checks its original SHA-256.
+
+The [curriculum](../tools/haunted_neural_rl/curriculum.py) uses archived last-exit labels, discounted first-arrival values from live GPU exploration and supervised corrections. On Victory Road the same position recurs with different boulder progress. Separate trained contexts distinguish these visits. A learned transfer recalls Lapras’s field move again when the previous floor’s effect expires. The trace shows Strength reactivated on 2F, on 3F and back on 2F. Only observed transitions contribute to offline navigation labels. There is no collision-table search, screen-token rule interpreter, action tape or access to game WRAM in the policy.
+
+At Indigo Plateau the policy heals and learns Fire Blast from the bag using a [137-screen menu demonstration](../tools/haunted_neural_rl/demos/fire_blast.npz) collected under human control. The resulting move slots are Cut, Dig, Fire Blast and Strength with 30, 10, 5 and 15 PP. The route uses no shopping. When the party blacks out, the policy re-enters through the lobby with the levels it earned. These are in-game returns during a single power-on run.
+
+| Trainer | PyBoy encounters | Blood encounters | PyBoy winning level / HP | Blood winning level / HP |
+| --- | ---: | ---: | ---: | ---: |
+| Lorelei | 41 | 49 | 89 / 206 | 84 / 277 |
+| Bruno | 14 | 12 | 89 / 206 | 84 / 277 |
+| Agatha | 14 | 6 | 89 / 206 | 84 / 255 |
+| Lance | 13 | 5 | 90 / 49 | 85 / 35 |
+| Champion | 1 | 1 | 90 / 7 | 86 / 29 |
+
+The player returned to the lobby 40 times on PyBoy and 48 times on Blood before winning. The ledger’s `blackouts` field counts sampled transitions into battle status FF. One brief Blood blackout fell between commits, so the sampled count there is 47. The lobby crossings and trainer starts capture all retries.
+
+[League consolidation](../tools/haunted_neural_rl/league.py) crosses labeled battle replays with the changing features of a four-position cursor sweep. It chooses fine-key columns by weighted separation of examples with different action labels. Contrastive fitting suppresses features shared with earlier successes until a new key can win only with a positive margin on the supplied examples. Protected replays cover repeated and depleted moves, forced switches and the optional party prompt. A switch prompt on Blood recalled a different learned battle context. The policy receives no emulator identifier. A CPU refit reproduces eight battle experts from the [small demonstration](../tools/haunted_neural_rl/demos/league.npz). The regression suite independently fits the party transfer on the Blood trace.
+
+The 366 added experts share one trained ternary projection pair and eight action embeddings selected from the balanced QAT dictionary. Persistent write vectors come from the learned command dictionary. The cartridge uses the same hard Hopfield retrieval, ternary MLP and stochastic integer sampler as the ascent build. All supervision, including the choice of windows, desired move labels, replay corrections and trial selection, took place offline. Reproducing the ROM needs only the committed weights and base image. Repeating the full training search requires the local archives, exploratory rollouts and intermediate models.
+
 ## From the warden to Victory Road
 
-The release contains **1,854 experts and 231 latch codes**. The three earlier checkpoint files are unchanged. The delta supplies a single post-HM04 transfer at zero-based `gate[416,55]` and appends new tensors. The [loader](../tools/haunted_neural_rl/extension.py) applies each delta in order. Tests compare every original tensor and restrict the difference to that command.
+The earlier ascent release contained **1,854 experts and 231 latch codes** in 365 banks. The three earlier checkpoint files are unchanged. The delta supplies a single post-HM04 transfer at zero-based `gate[416,55]` and appends new tensors. The [loader](../tools/haunted_neural_rl/extension.py) applies each delta in order. Tests compare every original tensor and restrict the difference to that command.
 
-The 1,416 new experts share three distinct input projection matrices and 152 distinct ternary value embeddings. The [QAT fit](../tools/haunted_neural_rl/academy.py) used 440 updates at seed 123 to learn embeddings for all eight actions and a reusable 24 by 32 by 8 ternary projection. Straight-through learning fit the four possible binary latch transitions with zero transfer errors. [Directory fitting](../tools/haunted_neural_rl/curriculum.py) combines last-exit demonstrations, discounted returns from observed CUDA transitions, clustering, learned feature selection and corrections from native failures. We chose windows, recovery targets, context boundaries and menu actions by hand. Some contexts reuse earlier combat projections. These are supervised and reinforcement-learning experiments with substantial guidance. A fresh battery starts inference with trained weights. It does not cause training on the cartridge.
+The 1,416 experts added in ascent share three distinct input projection matrices and 152 distinct ternary value embeddings. The [QAT fit](../tools/haunted_neural_rl/academy.py) used 440 updates at seed 123 to learn embeddings for all eight actions and a reusable 24 by 32 by 8 ternary projection. Straight-through learning fit the four possible binary latch transitions with zero transfer errors. [Directory fitting](../tools/haunted_neural_rl/curriculum.py) combines last-exit demonstrations, discounted returns from observed CUDA transitions, clustering, learned feature selection and corrections from native failures. We chose windows, recovery targets, context boundaries and menu actions by hand. Some contexts reuse earlier combat projections. These are supervised and reinforcement-learning experiments with substantial guidance. A fresh battery starts inference with trained weights. It does not cause training on the cartridge.
 
 | Experiment | Observed behavior and correction |
 | --- | --- |
@@ -175,7 +232,7 @@ The 1,416 new experts share three distinct input projection matrices and 152 dis
 | `summit` | Both cold runs beat the Route 22 rival. Selecting Dig against Pidgeot or repeating Cut against Rhyhorn had failed. Corrections included move-selection, depleted-PP and level-up prompts. PyBoy reached Victory Road. Blood stalled at (10,60) in a Route 23 encounter absent from the saved continuation. |
 | `ascent` | Replay of the actual Blood encounter trained a recovery using earlier escape examples. SELECT displaced the player near the cave. Menu supervision covered both entry positions. Last-exit labels omitted earlier pushes at repeated locations, so the final fit separates those phases by learned latch writes. Both runs activate Strength and reach 2F. |
 
-Beads bd-nj5m tracks the continuation on 2F. Strength must be activated again after the map change. PyBoy finishes with 106/176 HP and zero Dig PP. Blood finishes with 117/177 HP and zero Fire Spin PP. Both bags are full, and Lapras is underleveled. Further work should preserve the two cold boots and improve performance on other input schedules. Full retraining requires the local exploration archives, intermediate models and manually supervised examples. The committed weights are sufficient to reproduce the cartridge.
+At this handoff PyBoy had 106/176 HP and zero Dig PP. Blood had 117/177 HP and zero Fire Spin PP. Both bags were full. The League extension resolves bd-nj5m.
 
 ### Historical five-badge packing
 
@@ -230,7 +287,7 @@ These paired C.1 runs start at archive indices 28621, 28684 and 28720. Each uses
 
 ## Ablations and remaining failures
 
-The [counterfactual harness](../tools/haunted_neural_rl/ablate.py) injects captured observations and private state at the encoder boundary only in an isolated microbenchmark. The normal gameplay verifier never injects either. The independent NumPy implementation, PyTorch CPU, CUDA and the linked SM83 agreed exactly on eight signed logits, expert ID and 128 state bytes for all 121 cases with each of two builds. The 47 original cases are followed by 42 later captures and 32 sampled post-warden transfers from the release traces. Their expected writes and full expert identities come from native execution. The actions below are greedy choices. Gameplay uses the stochastic integer sampler.
+The [counterfactual harness](../tools/haunted_neural_rl/ablate.py) injects captured observations and private state at the encoder boundary only in an isolated microbenchmark. The normal gameplay verifier never injects either. The independent NumPy implementation, PyTorch CPU, CUDA and the linked SM83 agreed exactly on eight signed logits, expert ID and 128 state bytes for all 153 cases with each of two builds. The 47 original cases are followed by 42 later captures, 32 sampled post-warden transfers and 32 sampled transfers from Victory Road through the League. The injection harness processes 16 probes per boot to keep test inputs clear of game interrupts. Their expected writes and full expert identities come from native execution. The actions below are greedy choices. Gameplay uses the stochastic integer sampler.
 
 | Intervention | Control | Learned policy |
 | --- | --- | --- |
@@ -248,7 +305,19 @@ The PP specialist learned the two informative capture coordinates from 921 nonem
 
 ## Reproduction and audit
 
-The [experiment ledger](../tools/haunted_neural_rl/experiments.jsonl) contains the fits, policy failures, population trials, continuations, cold boots and paired tests. The labels `final` and `victory` refer to earlier checkpoints. The release cold boots are `ascentP_hold22` and `ascentB_hold18`. The earlier `audit` pair records the five-badge baseline. The matched suites use `guardP_` and `guardB_` for this release and `panelP_` and `panelB_` for the five-badge build. The `confirm` runs are the historical three-badge baseline. Short PyBoy continuations and Blood forks start from previously reached states for fast selection. Only the separate power-on rows substantiate the cold-boot results. `binaryB_hold18` exposed an evaluation slice error which hid delivery from the scorer. The fixed evaluator restricts the early scorer to its original memory span.
+The [experiment ledger](../tools/haunted_neural_rl/experiments.jsonl) contains the fits, policy failures, population trials, continuations, cold boots and paired tests. The labels `final` and `victory` refer to earlier checkpoints. The release cold boots use `hof` and `zero`. The `ascent` pair records the Victory Road 2F baseline. The earlier `audit` pair records the five-badge baseline. The matched suites use `leagueP_` and `leagueB_` for this release, `guardP_` and `guardB_` for ascent and `panelP_` and `panelB_` for the five-badge build. The `confirm` runs are the historical three-badge baseline. Short PyBoy continuations and Blood forks start from previously reached states for fast selection. Only the separate power-on rows substantiate the cold-boot results. `binaryB_hold18` exposed an evaluation slice error which hid delivery from the scorer. The fixed evaluator restricts the early scorer to its original memory span.
+
+### League GPU runs
+
+Five jobs used **283 synchronized leases** on `/tmp/t3-gb10-gpu.lock`. The longest took **0.689955 s** in the CUDA test, including initialization in the measurement. The three live exploration runs collected 1,110,336 transitions from archived states. Collection rates use active rollout time. The small parity smoke test has a different batch size and includes policy execution. All linking, native emulation, rendering and analysis ran outside the leases with CUDA hidden.
+
+| Job | Archive interval, upper bound excluded | Steps | Steps/s | Leases | Peak seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `focus` | Balanced QAT, 440 updates | — | 26,152 labels/s | 9 | 0.476114 |
+| `summit_walk` | 83636–85600 | 466,944 | 19,972 | 107 | 0.326211 |
+| `plateau_walk` | 85572–86655 | 302,400 | 16,503 | 84 | 0.333288 |
+| `elite_walk` | 86419–91220 | 340,992 | 18,796 | 78 | 0.303237 |
+| `cuda_test` | Two parity probes and live smoke | 64 | 342 | 5 | 0.689955 |
 
 ### Post-warden GPU runs
 
@@ -307,25 +376,35 @@ Use the environment from the build section. The script builds the C.1 shared lib
 
 ```bash
 bash tools/haunted_neural_rl/build.sh --rebuild
-uv run --frozen python -m tools.haunted_neural_rl.native ascentP --backend pyboy --profiles hold22 --frames 2484000
-uv run --frozen python -m tools.haunted_neural_rl.native ascentB --backend blood --profiles hold18 --frames 2484000
-uv run --frozen python -m tools.haunted_neural_rl.native guardB --backend blood --profiles hold19 hold24 hold20 hold17 hold25 hold22 hold5 hold21 hold23 hold6 --frames 1600000 --jobs 4
-uv run --frozen python -m tools.haunted_neural_rl.native guardP --backend pyboy --profiles clean select hold18 hold6 hold21 hold22 hold7 hold25 --frames 1980000 --jobs 4 --fast
-uv run --frozen python -m tools.haunted_neural_rl.evidence ascentP_hold22 ascentB_hold18
+uv run --frozen python -m tools.haunted_neural_rl.native hofP --backend pyboy --profiles hold22 --frames 3410400 --capture
+uv run --frozen python -m tools.haunted_neural_rl.native zeroP --backend pyboy --profiles hold22 --frames 3410400 --fill 00
+uv run --frozen python -m tools.haunted_neural_rl.native hofB --backend blood --profiles hold18 hold18+3256100 --frames 3260000
+uv run --frozen python -m tools.haunted_neural_rl.native zeroB --backend blood --profiles hold18 --frames 3260000 --fill 00
+uv run --frozen python -m tools.haunted_neural_rl.native leagueB --backend blood --profiles hold19 hold24 hold20 hold17 hold25 hold22 hold5 hold21 hold23 hold6 --frames 1600000 --jobs 4
+uv run --frozen python -m tools.haunted_neural_rl.native leagueP --backend pyboy --profiles clean select hold18 hold6 hold21 hold22 hold7 hold25 --frames 1980000 --jobs 4 --fast
+uv run --frozen python -m tools.haunted_neural_rl.evidence hofP_hold22 zeroP_hold22 hofB_hold18 zeroB_hold18 hofB_hold18+3256100
+uv run --frozen python -m tools.haunted_neural_rl.video
+uv run --frozen python -m tools.haunted_neural_rl.league
 uv run --frozen python -m tools.haunted_neural_rl.ablate
 uv run --frozen pytest -q tests/test_haunted_neural_rl.py tests/test_haunted_wave2.py tests/test_haunted_rl.py -k 'not cuda'
-uv run --frozen ruff check tools/haunted_neural_rl tests/test_haunted_neural_rl.py
-uv run --frozen pyright tools/haunted_neural_rl tests/test_haunted_neural_rl.py
+uv run --frozen ruff check tools/haunted_neural_rl tests/test_haunted_neural_rl.py tools/haunted_wave{1,2}/native.py
+uv run --frozen pyright tools/haunted_neural_rl tests/test_haunted_neural_rl.py tools/haunted_wave{1,2}/native.py
 env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m pytest -q -s tests/test_haunted_neural_rl.py -k cuda
 ```
 
-The tests include the release digest, both patch round trips, boot initialization, hold and release, deliberate bus faults, ternary and latch invariants, native and tensor interventions, evidence checks and a live C.1 smoke run. There were 52 passing CPU cases and one passing locked GPU case. The other suites' CUDA cases were excluded.
+The video step needs FFmpeg, FFprobe, Pillow and DejaVu Sans. Capture samples the LCD every sixth game frame and needs about 13.1 GB of local space. Omit `--capture` and the video step to verify gameplay alone.
+
+The tests include the release digest, both patch round trips, boot initialization, hold and release, deliberate bus faults, ternary and latch invariants, native and tensor interventions, evidence checks and a live C.1 smoke run. There were 56 passing CPU cases and one passing locked GPU case. The other suites' CUDA cases were excluded. Ruff and Pyright passed for the neural package, its tests and both shared playback modules.
 
 ### Replay the training experiments
 
 Training and archive-based evaluation need local data beyond the deployed weights. Set `WAVE1_DATA` to the directory containing the read-only `haunted_h3` snapshot arrays, and `W2` to the Wave 2 working data directory containing `hist.npz` and the calibration recordings. The large arrays and exploratory rollouts stay outside Git. The release has no runtime dependency on them. To regenerate the action and transfer dictionary locally, run `env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.academy focus --updates 440 --seed 123` with the same cooperative lock setup. The following commands use the internal cooperative lease, so run them directly.
 
 ```bash
+env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.academy focus --seed 123 --updates 440
+env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.gpu summit_walk --low 83636 --high 85600 --seed 902 --trials 1024 --horizon 152
+env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.gpu plateau_walk --low 85572 --high 86655 --seed 812 --trials 720 --horizon 140
+env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.gpu elite_walk --low 86419 --high 91220 --seed 903 --trials 888 --horizon 128
 env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.gpu check_combat --policy release --starts 28621 28684 28720 --trials 72 --horizon 570 --seed 5471
 env -u CUDA_VISIBLE_DEVICES .venv/bin/python -m tools.haunted_neural_rl.gpu check_live --policy release --starts 26440 26459 26505 26780 26854 27057 27131 27410 28621 --trials 24 --horizon 600 --seed 5270
 for mode in erase retain; do
