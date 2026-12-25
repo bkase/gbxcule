@@ -55,6 +55,15 @@ def instrument(symbols: dict[str, int], runner: Path = RUNNER) -> None:
             """16 => action & 15,
         32 => action >> 4,""",
         )
+        # Abort if *any* expansion bank reads or writes WRAM, including
+        # the echo region. The hooks are in the emulator's CPU data bus.
+        bus = core / "src/bus.blood"
+        for access in ("return mem.ram[WRAM + (a & 8191)].to_u64()", 
+                       "mem.ram[WRAM + (a & 8191)] = value.to_u8()"):
+            _edit(bus, access, f"""if m.banks.rom1_off >= 1048576 {{
+            m.cpu.trap = true
+        }}
+        {access}""")
         cpu = core / "src/cpu.blood"
         marker = "let was_on = m.ppu.lcdc & 128"
         _edit(

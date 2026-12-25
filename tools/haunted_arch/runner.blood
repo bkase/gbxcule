@@ -11,12 +11,28 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
         let state = std.sys.Fs.read(args[2])?
         gbxcule_core.load_state(state, cart, .Sm83)?
     } else { gbxcule_core.Env.new(cart, true) }
+    let detail = args.len() == 4
+    if detail && args[3] == "ff" {
+        for i in 0..e.memory.cart_ram.len() { e.memory.cart_ram[i] = 255 }
+    }
+    let flags = 0u8
+    let teams = 0u8
     let last: u64 = 0
     let count: u64 = 0
     let p: u64 = 32768
     for i in 0..masks.len() {
         gbxcule_core.emulate(mut e, cart, masks[i].to_u64(), 1, 1, .Sm83)
         if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
+        if detail {
+            let badge = e.memory.ram[8192+0x1356]
+            let hof = e.memory.ram[8192+0x15a2]
+            if flags != badge || teams != hof {
+                flags = badge
+                teams = hof
+                std.sys.Stdio.write_out("! $i $badge $hof\n")?
+            }
+            if badge == 255 && hof == 1 { break }
+        }
         if last == e.polls { continue }
         last = e.polls
         let n = std.bytes.load_u16_le(e.memory.cart_ram, p+6).to_u64()
@@ -32,7 +48,13 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
                      ram[0x1332],ram[0x1334],ram[0x1336],ram[0x1338],ram[0x133a],
                      ram[0x133c],ram[0x133e],ram[0x1340],ram[0x1342],ram[0x1344],
                      ram[0x1173],ram[0x1174],ram[0x1175],ram[0x1176]]
-        std.sys.Stdio.write_out("$i ${e.physical} ${e.button} ${e.sampled_active} ${e.sampled_full} ${std.enc.hex_str(score)} $data\n")?
+        let more = if detail { std.enc.hex_str([
+            ram[0x1163],ram[0x1197],ram[0x119f],ram[0x11a0],ram[0x11a1],ram[0x11a2],
+            ram[0x17d8],ram[0x1838],ram[0x1863],ram[0x1864],ram[0x1865],ram[0x1866],ram[0x1867],
+            ram[0x1728],ram[0x1869],ram[0x17ee],ram[0x1813],ram[0x1530],ram[0x116b],
+            ram[0x1188],ram[0x1189],ram[0x118a],ram[0x118b],ram[0x116c]
+        ]) } else { "" }
+        std.sys.Stdio.write_out("$i ${e.physical} ${e.button} ${e.sampled_active} ${e.sampled_full} ${std.enc.hex_str(score)}$more $data\n")?
         e.active -= e.sampled_active
         e.full -= e.sampled_full
     }

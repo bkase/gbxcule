@@ -43,13 +43,15 @@ def floor(closed: bool) -> np.ndarray:
     return grid
 
 
-def approach(grid: np.ndarray, goal: tuple[int, int], seed: int) -> Expert:
+def approach(grid: np.ndarray, goal: tuple[int, int], seed: int, *, west: bool = False) -> Expert:
     # Reverse BFS labels a recovery direction at every passable crop,
     # including cells never stepped on by the demonstration.
     occupied = {(x + 1, y) for x, y in PANELS}
     occupied.update(
         {(3, 8), (1, 10), (2, 10), (3, 10), (9, 6), (4, 14), (3, 14), (6, 14), (5, 1)}
     )
+    if west:
+        occupied.add((0,10))
     labels = {goal: RIGHT}
     todo = deque(labels)
     while todo:

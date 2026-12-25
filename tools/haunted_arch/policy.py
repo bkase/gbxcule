@@ -40,6 +40,11 @@ class Policy:
     east_start: int = THIRD_BANK
     precheck: bool = False
 
+    # An optional fourth stage dispatches by private goal to independent
+    # pages. A page may tail-call a shared specialist, e.g. the battle gate.
+    pages: dict[int, list[Rule]] = field(default_factory=dict)
+    prelude: list[Rule] = field(default_factory=list)
+
     def route(self, tests: list[Test], name: str, *updates: Test) -> None:
         self.rules.append(Rule(tests, name, updates))
 
@@ -76,15 +81,25 @@ class Policy:
         )
         if self.east and state[0] >= self.east_start:
             rules = self.east
+        if state[0] in self.pages:
+            rules = self.pages[state[0]]
+        elif self.prelude:
+            if state[0]>=18: return self._classify(self.prelude[:-2]+rules,z,pending)
+            rules = self.prelude + rules
+        return self._classify(rules, z, pending)
+
+    def _classify(self, rules: list[Rule], z: bytes, pending: bytearray):
         for rule in rules:
             if all(z[i] == v for i, v in rule.tests):
                 name = rule.name
+                if name.startswith("@"):
+                    return self._classify(self.pages[int(name[1:])], z, pending)
                 for i, v in rule.updates:
                     pending[i - 138] = v
                 break
         else:
-            col, cut = self.gates[state[0]]
-            name = f"field-{state[0]}-{int(obs[col] >= cut)}"
+            col, cut = self.gates[z[PHASE]]
+            name = f"field-{z[PHASE]}-{int(z[col] >= cut)}"
         return (
             predict(self.experts[name], z),
             list(self.experts).index(name),

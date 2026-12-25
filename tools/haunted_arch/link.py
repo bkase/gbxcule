@@ -50,10 +50,20 @@ def tree_code(tree: Node, origin: int) -> bytes:
     return a.finish()
 
 
+class _VisualConfig(HauntedConfig):
+    """The visual router uses a full byte, without the MT4 tensor tables."""
+
+    def __post_init__(self):
+        if self.n_experts <= 128:
+            super().__post_init__()
+        elif self.n_experts > 256 or self.d_model != SIZE or not self.compact:
+            raise ValueError("visual expert byte out of range")
+
+
 class _VisualLink(hw._Link):
     def __init__(self, policy: Policy):
         self.policy = policy
-        cfg = HauntedConfig(SIZE, 1, len(policy.experts), compact=True)
+        cfg = _VisualConfig(SIZE, 1, len(policy.experts), compact=True)
         super().__init__(cfg, {}, 24, None, 1989, 21, False)
 
     def norm_tables(self):
@@ -76,7 +86,9 @@ class _VisualLink(hw._Link):
         relay = self.policy.east_start < THIRD_BANK or self.policy.precheck
         copies = int(relay) + int(self.policy.precheck)
         for i in range(SIZE - 2 if split else SIZE):
-            if 1 <= i <= copies:
+            # Both fields are unconditionally recomputed below. Two rare
+            # learning-prompt tests consume the saved 20 M on the usual path.
+            if 1 <= i <= copies or (self.policy.prelude and i in (6, 8)):
                 continue
             a.emit(_ld(hw.STATE + i), 0xEE, 128, _st(hw.NEXT_STATE + i))
         if split:
@@ -130,7 +142,7 @@ class _VisualLink(hw._Link):
             a.jump("secondary", 0xD2)
             a.emit(0x00)
             if copies:
-                a.emit(bytes(10 * copies))
+                a.emit(bytes(10 * copies - 10 * bool(self.policy.prelude)))
         a.emit(self.far(hw.DRIVER + 1, hw.BANK))
         if split:
             a.label("secondary")
@@ -158,6 +170,17 @@ class _VisualLink(hw._Link):
                     a.jump("not_cycle", 0x20)
                     a.emit(_ld(hw.STATE + 2), 0x3C, 0xEE, 128, _st(hw.NEXT_STATE + 2))
                     a.label("not_cycle")
+                if self.policy.pages:
+                    # Keep the Cut subroutine (100, 101) in the east router.
+                    a.emit(_ld(hw.STATE), 0xFE, 38)
+                    a.jump("legacy", 0x38)
+                    for value in (100, 101):
+                        a.emit(0xFE, value)
+                        a.jump("legacy", 0x28)
+                    a.emit(0x6F, 0x26, 0, 0x29, 0x29, 0x11, _word(0x7000))
+                    a.emit(0x19, 0x2A, 0x4F, 0x2A, 0x47, 0x2A, 0x66, 0x6F)
+                    a.emit(_jp(self.symbols["switch"]))
+                    a.label("legacy")
                 a.emit(self.far(hw.DRIVER + 3, hw.BANK))
         if a.here > HEAD:
             raise ValueError("private visual memory overlaps head")
@@ -183,6 +206,15 @@ class _VisualLink(hw._Link):
                 self.write(tree_code(tree, self.loc))
             self.reserve(9)
             self.write(self.far(hw.DRIVER, HEAD))
+        for phase in self.policy.pages:
+            if not (38 <= phase < 256 and phase not in (100, 101)):
+                raise ValueError("goal conflicts with early routers")
+            self.new_bank()
+            dest[f"@{phase}"] = self.far(self.bank, hw.BANK)
+            self.put(hw.DRIVER, 0x7000 + phase * 4, _word(self.bank) + _word(hw.BANK))
+        for phase, rules in self.policy.pages.items():
+            bank = int.from_bytes(dest[f"@{phase}"][1:3], "little")
+            self.router(bank, rules, dest)
         self.router(hw.DRIVER + 1, self.policy.rules, dest)
         if self.policy.secondary:
             self.router(hw.DRIVER + 2, self.policy.secondary, dest)
@@ -245,6 +277,8 @@ class _VisualLink(hw._Link):
                     r.emit(self.check(110))
                     start = r.here
 
+        if bank <= hw.DRIVER + 3 and self.policy.prelude:
+            dispatch(self.policy.prelude if bank == hw.DRIVER + 1 else self.policy.prelude[:-2], 0)
         if bank == hw.DRIVER + 2 and self.policy.precheck:
             # First, a rare glyph check. A mismatch costs exactly the 10 M
             # saved by dropping the redundant copy of the repeat counter.
