@@ -1,23 +1,48 @@
 # Haunted Cartridge studio
 
-Open [the interactive report](index.html) directly in a browser. The HTML includes the map, the observation samples, all the replay coordinates, the notebooks’ measurements and two short silent films. It uses no server, CDN or browser storage. The links to source files and full-length films assume the repository layout.
+Open [the interactive report](index.html) directly in a browser. The HTML includes the map, the observation samples, all the replay coordinates, the notebooks’ measurements and four silent film excerpts. It uses no server, CDN or browser storage. The links to source files and full-length films assume the repository layout.
 
 ## Explore the recordings
 
+- **Cold boots** compares the same milestone across the 15 [release runs](../../blood/HAUNTED_HOF.md). Choose a CPU, input schedule and blank SRAM fill. Pick a row, scrub the milestones or jump directly to a badge. The takeovers menu shows the first autonomous decision after each hold. The extra Erika, Sabrina and Victory Road windows only ran on Blood with 00 SRAM. These are emulated tests of scripted inputs. Physical hardware remains untested.
+- **Play the route** follows the periodic Blood SM83 boot on 00 SRAM. The atlas also contains all 13 [Wave 1](../../blood/HAUNTED_EXPERIMENTS.md) training swarms and three power-on recordings. GPU lanes start from separate archive states. The MT4 student and the Hall of Fame threshold policy have different training histories. Only the latter supplies the 15-run result.
+- **LCD archive** shows native-resolution crops of 27 real PyBoy screens, including the induction after the first save. Its clock belongs to the PyBoy periodic 00 boot. The Blood transcript supplies a separate clock for the route, held inputs and release observations.
+- **Cartridge** opens at ROM bank $100, where the ninth bank bit matters. The release map reads byte counts and the goal dispatch table directly from the hash-checked image. The [W2 sweep](../../blood/HAUNTED_ARCH_LAB.md) reports allocated bank counts for synthetic MT4 models. The cycle chart separates active work from the full driver cost. The expert selector uses measured routing histograms.
+- **Timing** replays the two commits bounding each of the 120 periodic Blood holds and every intercepted poll between them. Compare the physical mask with the forwarded hJoyInput, then inspect OBS_V2c at the next commit. The separate per-frame cycle slicer and illustrated screen sampler use the H4 fixture.
 - **Takeover** follows Ghost 07 on Route 1. Human button events pull it three tiles west, ending at frame 16,718. It passes through the original tile again at 16,827. The coordinates are external measurements. The policy cannot read them.
 - **Show ghosts** hides or reveals the overlays. **PyBoy grayscale** uses the emulator’s four display levels at native and integer zoom. The initial palette tints the same pixels. Pan with a pointer or arrow keys, zoom with the buttons, or jump directly to an area. **All Kanto** fits all 36 connected outdoor maps.
-- **How far each checkpoint played** loads four separate frozen Blood policies. The three earlier runs end at their training horizons. The fourth reaches the Hall of Fame. All four start in Oak’s Lab from the same save. These are archived evaluations of individual trained policies. The cold-boot ROM demonstrates a different task through Oak’s Parcel.
+- **How far each checkpoint played** loads four separate frozen Blood policies. The three earlier runs end at their training horizons. The fourth reaches the Hall of Fame. All four start in Oak’s Lab from the same save. These are archived evaluations of individual trained policies. The H4 cold-boot demonstration ends at Oak’s Parcel.
 - Select an experiment, outcome or metric in **Run explorer**. Expand a record for the notebook, line number and original fields. Several observations can come from one experiment. The count of rows is not a trial count. Export saves exactly the filtered records.
 
 ### What the tiles represent
 
-[The decoder](../../tools/haunted_viz/kanto.py) checks the US Red SHA-256, follows the cartridge’s map header and bank tables, and places exterior maps using their actual connection offsets. Each map block indexes a 4 × 4 grid of 8 × 8 background tiles. It decodes both bitplanes directly from the tileset. A step on the coordinate grid is 16 pixels. Interior rooms, forest and caves have separate coordinate systems. The film’s small overview places interiors at district centers. The follow camera uses the real local coordinate.
+[The decoder](../../tools/haunted_viz/kanto.py) checks the US Red SHA-256, follows the cartridge’s map header and bank tables, and places exterior maps using their actual connection offsets. Each map block indexes a 4 × 4 grid of 8 × 8 background tiles. It decodes both bitplanes directly from the tileset. A step on the coordinate grid is 16 pixels. Interior rooms, forest and caves have separate coordinate systems. The overview places interiors at district centers. The follow camera uses the real local coordinate. Trails connect only adjacent movements within a map in the Hall of Fame film. An out-of-bounds coordinate during a warp has no marker. The exact entry remains in the timeline and the film lingers on the next valid sample.
 
 The atlas preserves the static backgrounds. Water and flowers use their ROM frame, and moving NPCs and temporary object edits are absent. The mosaic shows the live display, including those changes. The CPU tests compare 360 visible tile IDs per scene with live VRAM at three stationary camera positions. They also compare the pixel data for the static tiles.
 
 ## Reproduce the films
 
 Run from the repository root with the clean local US `red.gb`, the locked uv environment, FFmpeg with libx264, FFprobe and the DejaVu Sans and Mono fonts. The renderers use CPU PyBoy and software video encoding. They neither train a policy nor invoke CUDA. The generated ROM, frame buffers and full films stay under the ignored `target/` directory.
+
+### Eight badges to the Hall of Fame
+
+A normal report rebuild uses the committed recordings and the tracked logs. To **refresh** the release assets, point the commands below to a local [Hall of Fame campaign](../../blood/HAUNTED_HOF.md#reproduce-the-release) directory. The renderer reads `haunted_hof_red.gb` and `evidence/blood-periodic-00.out.zst` (requires the `zstd` command) or its uncompressed original `blood-periodic-00.out`. Refreshing the page also uses the release manifest, the 15 run JSON files, the movie JSON and the milestone PNGs.
+
+```sh
+uv sync --frozen
+export CUDA_VISIBLE_DEVICES="" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+export HAUNTED_HOF_DIR=target/haunted_hof
+uv run python -m tools.haunted_viz.render_hof_atlas --hof "$HAUNTED_HOF_DIR"
+uv run python -m tools.haunted_viz.build_report --hof "$HAUNTED_HOF_DIR" --journey
+```
+
+The film starts with 13 cuts, one for each recorded training swarm. The left map groups lanes by district. The four local views show the rooms with the most stored samples. The second chapter follows the Blood periodic run, including the League retries. It accelerates stationary play, stops on measured events and slows down at selected takeovers. The input mask and location reflect the current observer sample. The expert and active cost belong to the last completed decision. The full game continues to run between samples.
+
+- The renderer writes `target/haunted_viz/kanto_hof_journey.mp4`, `hof_atlas_full.png` and `hof_swarm_learning.png`. Use `--stills` to render just the two PNGs. The movie’s `.ffprobe.json` records a full decode and its `.json` links source milestones to movie frames. `--output` selects a different directory.
+- The reader checks the release hash, flag changes, decision counter across wraps, cycle sums, expert counts, forwarded masks and release bits against the [Hall of Fame ledger](../../tools/haunted_arch/measurements_hof.jsonl). Only records of kind `cold` count toward the release totals. The earlier candidate, partial checkpoints and diagnostic continuations remain searchable.
+- `--journey` uses the film and matching sidecar to embed two clips. Pass an explicit MP4 path for a different output directory. `--hof` alone refreshes the atlas and screen exhibits. The raw transcript, game ROM and full movies stay local.
+
+### Earlier H4 films
 
 ```sh
 uv sync --frozen
@@ -63,7 +88,7 @@ This produces `training_generations.mp4`. Each Blood chapter names the archive n
 uv run python -m tools.haunted_viz.build_report
 ```
 
-The builder reads Markdown tables and identified findings in `blood/*.md` and live records in `target/haunted_experiments/*.jsonl`. Rerun as the trainer appends lines, then reopen or reload the report. A partial final line produces a warning. A malformed complete line reports the path and line number.
+The builder imports all 151 [Wave 1](../../tools/haunted_wave1/experiments.jsonl), 554 [architecture](../../tools/haunted_arch/measurements.jsonl) and 110 [Hall of Fame](../../tools/haunted_arch/measurements_hof.jsonl) objects. Each tracked row retains its full source object under `values`, including arrays. The builder also reads Markdown tables and identified findings in `blood/*.md` and optional live records in `target/haunted_experiments/*.jsonl`. Rerun as the trainer appends lines, then reopen or reload the report. A partial final line produces a warning. A malformed complete line reports the path and line number.
 
 Use one JSON object per line. Fields such as `wave`, `name` or `experiment`, `generation`, `seed`, `status`, `success`, and numeric metrics are recognized. Nested numeric fields retain their dotted paths. Unscored rows stay **Measured**. Use an explicit `status` or boolean `success` when judging a particular badge or other goal. Per-seed parcel records from [the evaluation tool](../../tools/eval_haunted_rom.py) can use a delivery frame or null. Use `--experiments PATH` to choose a different log directory and `--output PATH` for a separate copy. The HTML itself is the source template. The builder replaces only its JSON data block and escapes markup in imported text.
 
@@ -94,9 +119,11 @@ uv run python -m tools.haunted_viz.build_report \
   --trace target/next_viz --output target/next_viz/report.html
 ```
 
-The current SM83 verifier assumes the existing 24-poll ABI and a 16-bit monotonic decision counter. For longer histories or a new ABI, use exported position traces. Storage for the raw screens grows with the number of frames divided by the sampling stride.
+The H4 capture verifier assumes the existing 24-poll ABI and a 16-bit monotonic decision counter. For longer histories or a new ABI, use exported position traces. Storage for the raw screens grows with the number of frames divided by the sampling stride.
 
 ## Check the studio
+
+Set `HAUNTED_HOF_DIR` as above to exercise the staged transcript and renderer too. The offline release tests run without an installed ROM.
 
 ```sh
 GBXCULE_SKIP_WARP_WARMUP=1 uv run python -m pytest -q tests/test_haunted_viz.py

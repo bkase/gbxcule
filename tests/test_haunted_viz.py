@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -209,3 +211,138 @@ def test_offline_report_and_incremental_logs(tmp_path: Path):
     log.write_text("invalid\n")
     with pytest.raises(ValueError, match="Invalid JSON"):
         report.build(path, tmp_path)
+
+
+def test_release_ledger_preserves_probes_and_source_objects():
+    from tools.haunted_viz.experiments import SOURCES, measurements
+
+    rows = measurements()
+    assert Counter(r["group"] for r in rows) == {"Wave 1": 151, "W2": 554, "HoF": 110}
+    for group, path in SOURCES.items():
+        logged = [r for r in rows if r["group"] == group]
+        for n, (r, line) in enumerate(
+            zip(logged, path.read_text().splitlines(), strict=True), 1
+        ):
+            assert r["source"] == f"{path}:{n}"
+            assert r["values"] == json.loads(line)
+    assert sum(r["section"] == "diagnostic" for r in rows) == 56
+    assert {
+        r["values"]["mode"]
+        for r in rows
+        if r["section"] == "candidate_run" and r["status"] == "Failed"
+    } == {"erika", "road"}
+    assert [r["status"] for r in rows if r["name"] in ("s4", "s4hud")] == ["Failed"] * 2
+    scale = [r["values"] for r in rows if r["section"] == "scale"]
+    assert len(scale) == 18
+    assert [
+        (r["experts"], r["banks"], round(r["active_m"]["mean"], 2))
+        for r in scale
+        if r["backend"] == "blood_sm83" and r["variant"] == "balanced"
+    ] == [(32, 62, 69591.69), (64, 113, 74431.83), (128, 217, 83954.31)]
+
+
+def test_offline_release_island(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from tools.haunted_viz import hof
+
+    def no_red(*args, **kwargs):
+        pytest.fail("A normal rebuild must work without an installed ROM")
+
+    monkeypatch.setattr(Kanto, "__init__", no_red)
+    out = tmp_path / "report.html"
+    d = report.build(out, tmp_path)
+    # Compare data rather than HTML so changes to the template don't affect logs.
+    original = json.loads(
+        report.INDEX.read_text().split(report.OPEN)[1].split(report.CLOSE)[0]
+    )
+    for key in ("evidence", "totals", "wave", "wave_rooms"):
+        assert d[key] == original[key]
+    manifest, boots, movie = hof.release()
+    assert d["totals"] == hof.totals(boots)
+    assert d["totals"]["passed"] == len(boots) == 15
+    assert d["totals"]["parity"] == d["totals"]["decisions"] == 1877138
+    assert d["totals"]["holds"] == d["totals"]["resumed"] == 924
+    assert d["totals"]["guarded"] == 9
+    assert round(d["totals"]["active"], 2) == 10696.55
+    assert d["charts"]["speed"]["emulation_sps"] == 144640
+    e = d["evidence"]
+    assert e["sha"] == manifest["rom_sha256"]
+    assert len(e["stills"]) == len(movie["milestones"]) == 27
+    assert len(e["clips"]) == 2 and all(
+        s.startswith("data:video/mp4;") for s in e["clips"]
+    )
+    assert len(e["layout"]["goals"]) == manifest["pages"] == 143
+    assert e["layout"]["goals"]["256"] == 174
+    assert sum(n > 0 for n in e["layout"]["nonzero"][64:]) == manifest["banks"] == 200
+    assert len(manifest["expert_names"]) == 204
+    assert len(d["wave"]) == 16
+    assert sum(len(run["swarm"]) == 64 for run in d["wave"]) == 13
+    assert any(r.get("marks", {}).get("Route 25") == 2060560 for r in d["wave"])
+    r = next(r for r in boots if hof.run_id(r) == hof.PERIODIC)
+    route = e["route"]
+    assert route["end"] == route["timeline"][-1] == r["hall_frame"] == 2806054
+    assert route["marks"]["Parcel delivered"] == 35771
+    assert route["marks"].items() >= (r["badge_frames"] | r["league"]).items()
+    assert set(route["marks"].values()) <= set(route["timeline"])
+    assert np.all(np.diff(route["timeline"]) >= 0)
+    assert route["swarm"][0]["points"][-1][1] == 118
+    assert len(e["windows"]) == 120
+    for w, obs, h in zip(e["windows"], e["observations"], r["holds"], strict=True):
+        assert len(w) == h["polls"] + 2 and w[-1][0] == h["resumed"]
+        assert w[0][1] == w[-1][1] == 0
+        assert w[-1][5] == w[0][5] + 1
+        assert len(bytes.fromhex(obs)) == 138
+        assert w[-1][-1] == bytes.fromhex(obs)[135] == 1
+        assert all(s[1] and s[2] == s[1] & ~4 and s[5] == w[0][5] for s in w[1:-1])
+    assert any(s[1:3] == [20, 16] for w in e["windows"] for s in w)
+    assert any(s[1:3] == [4, 0] for w in e["windows"] for s in w)
+
+
+def test_gpu_trace_ids_and_modes():
+    from tools.haunted_viz.hof import WAVE
+
+    path = WAVE / "traces/swarm_trace_north64.npz"
+    tracks = read(path)
+    with np.load(path, allow_pickle=False) as a:
+        assert [t.lane for t in tracks] == [f"Lane {key}" for key in a["lane"]]
+        mode = np.where(a["select"], 2, a["sabotage_active"])
+        np.testing.assert_array_equal(np.stack([t.mode for t in tracks], axis=1), mode)
+        assert set(np.unique(mode)) == {0, 1, 2}
+
+
+@requires_red
+def test_campaign_renderer_with_staged_evidence(tmp_path: Path):
+    from tools.haunted_viz import hof
+    from tools.haunted_viz import render_hof_atlas as atlas
+
+    root = Path(os.environ.get("HAUNTED_HOF_DIR", str(hof.HOF)))
+    if "HAUNTED_HOF_DIR" not in os.environ and not (
+        (root / "haunted_hof_red.gb").exists()
+        and (
+            (root / "evidence/blood-periodic-00.out.zst").exists()
+            or (root / "blood-periodic-00.out").exists()
+        )
+    ):
+        pytest.skip("Set HAUNTED_HOF_DIR to the release directory with Blood evidence")
+    c = hof.campaign(root)
+    view = atlas.Journey(c)
+    assert len(view.attempts) == c.run["league_attempts"] == 27
+    times = atlas.timeline(c, view.atlas)
+    assert set(times) <= set(c.track.time) | set(c.marks.values())
+    for name in ("Silph Co.", "Victory Road"):
+        f = c.marks[name]
+        assert not view.atlas.inside(c.track, c.track.index(f))
+        i = np.searchsorted(times, f, side="right")
+        assert view.atlas.inside(c.track, c.track.index(int(times[i])))
+    recorded = next(atlas.frames(view, tmp_path, stills=True))
+    assert recorded.size == atlas.SIZE
+    for name in ("hof_swarm_learning.png", "hof_atlas_full.png"):
+        with Image.open(tmp_path / name) as im:
+            assert im.size == atlas.SIZE
+    data = json.loads(
+        report.INDEX.read_text().split(report.OPEN)[1].split(report.CLOSE)[0]
+    )
+    assert hof.layout(root, c.manifest) == data["evidence"]["layout"]
+    assert report.positions(c.track) == data["evidence"]["route"]["swarm"][0]["points"]
+    assert times.tolist() == data["evidence"]["route"]["timeline"]
+    assert c.windows == data["evidence"]["windows"]
+    assert c.observations == data["evidence"]["observations"]

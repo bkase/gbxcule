@@ -6,15 +6,22 @@ import json
 import math
 import re
 import warnings
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from tools.haunted_viz.hof import LEDGER, W2, WAVE
+
+SOURCES = {"Wave 1": WAVE / "experiments.jsonl", "W2": W2, "HoF": LEDGER}
 Row = dict[str, Any]
 SERIES = {
     "HAUNTED_CARTRIDGE": "H1",
     "HAUNTED_RL": "H2",
     "HAUNTED_SCALING": "H3",
     "HAUNTED_COLDBOOT": "H4",
+    "HAUNTED_EXPERIMENTS": "Wave 1 notes",
+    "HAUNTED_ARCH_LAB": "W2 notes",
+    "HAUNTED_HOF": "HoF notes",
     "CUDA_LIVE": "PTX",
     "NO_PYTORCH": "Native PPO",
     "KANTO": "Kanto",
@@ -230,10 +237,113 @@ def logs(root: Path) -> list[Row]:
     return rows
 
 
+def measurements() -> list[Row]:
+    """Retain entire source objects, including vectors, interventions and nulls."""
+    rows = []
+    for group, path in SOURCES.items():
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            r = json.loads(line)
+            kind = r.get("kind")
+            result = "Measured"
+            summary = r.get("reason") or r.get("note") or r.get("hypothesis")
+            if group == "Wave 1":
+                name = r["name"]
+                if r.get("trace"):
+                    kind = "GPU rollout"
+                elif r.get("rom"):
+                    kind = "Cartridge"
+                else:
+                    kind = "Fit or diagnostic"
+                if r.get("status") in ("failed", "invalid"):
+                    result = "Failed"
+                elif r.get("status") == "partial":
+                    result = "Mixed"
+                elif r.get("mode") == "s4":
+                    groups = [
+                        a for cohort in r["rates"].values() for a in cohort.values()
+                    ]
+                    wins = sum(arm["wins"] for arms in groups for arm in arms)
+                    trials = sum(map(len, groups)) * r["config"]["trials"]
+                    summary = (
+                        f"{wins}/{trials} battle wins across starts and noise profiles."
+                    )
+                    if wins == 0:
+                        result = "Failed"
+                elif (
+                    r.get("rates") and isinstance(r.get("native"), list) and r["native"]
+                ):
+                    # These counters only include milestones reached by at least
+                    # one profile. Recount from individual runs before showing 0.
+                    rates = Counter(k for run in r["native"] for k in run["marks"])
+                    if rates != r["rates"]:
+                        raise ValueError(f"Inconsistent rollout counts at {path}:{n}")
+                    summary = (
+                        f"{len(r['native'])} profiles · "
+                        f"{rates['delivery']} deliveries · "
+                        f"{rates['brock']} Boulder · "
+                        f"{rates['misty']} Cascade"
+                    )
+            elif group == "W2":
+                cpu = r["backend"]
+                if kind == "scale":
+                    name = f"{r['variant']} · {r['experts']} experts · {cpu}"
+                    summary = (
+                        f"{r['banks']} banks · "
+                        f"{r['active_m']['mean']:,.2f} mean active M"
+                    )
+                else:
+                    pad = (
+                        "repeat"
+                        if r.get("repeat")
+                        else "fixed"
+                        if r["sabotage"]
+                        else "clean"
+                    )
+                    name = f"{r['variant']} · {r['start']} · {cpu} · {pad}"
+                    badges = ", ".join(r["badge_frames"]) or "none"
+                    summary = f"New badges · {badges}. Final map {r['final_map']}."
+                    if kind == "gym_restart":
+                        result = (
+                            "Worked" if r["start"] in r["badge_frames"] else "Failed"
+                        )
+            else:
+                name = (
+                    " · ".join(
+                        str(r[k])
+                        for k in ("trial", "backend", "mode", "sram")
+                        if k in r
+                    )
+                    or kind
+                )
+                if kind in ("cold", "candidate_run"):
+                    result = "Worked" if r["success"] else "Failed"
+                    summary = (
+                        f"Hall of Fame · frame {r['hall_frame']:,} · "
+                        f"{r['hijacks']} holds resumed"
+                        if r["success"]
+                        else f"Stopped at map {r['final_map']} without a first team."
+                    )
+                if kind == "checkpoint":
+                    summary = f"{len(r['badges'])} badge frames recorded"
+            rows.append(
+                dict(
+                    group=group,
+                    section=kind,
+                    name=name,
+                    status=result,
+                    summary=summary,
+                    source=f"{path}:{n}",
+                    values=r,
+                    tracked=True,
+                )
+            )
+    return rows
+
+
 def load(root: Path, experiments: Path) -> list[Row]:
     rows = [row for file in sorted(root.glob("*.md")) for row in notebook(file)]
     rows.sort(key=lambda r: ("Evidence" not in r["values"], r["group"]))
-    return logs(experiments) + rows
+    return logs(experiments) + measurements() + rows
 
 
 def number(value: str) -> int:
@@ -289,9 +399,7 @@ def chart_data(rows: list[Row], readme: Path) -> Row:
         ):
             name, sps, lanes = cells(line)
             speed["tetris"].append([name, number(sps), number(lanes)])
-    speed["emulation"] = next(
-        number(r["Final FPS"])
-        for r in table("PTX", "Final FPS")
-        if r["Case"] == "Fresh 32K"
-    )
+    fresh = next(r for r in table("PTX", "Final FPS") if r["Case"] == "Fresh 32K")
+    speed["emulation"] = number(fresh["Final FPS"])
+    speed["emulation_sps"] = number(fresh["Final SPS"])
     return dict(alias=alias, speed=speed)
