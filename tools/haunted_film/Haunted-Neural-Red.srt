@@ -1,0 +1,134 @@
+1
+00:00:00,450 --> 00:00:01,800
+Watch the buttons.
+
+2
+00:00:02,100 --> 00:00:03,600
+Nobody's touching them.
+
+3
+00:00:04,000 --> 00:00:06,700
+So who's playing Pokémon Red?
+
+4
+00:00:07,000 --> 00:00:09,800
+We put the player inside the cartridge.
+
+5
+00:00:10,400 --> 00:00:13,500
+To train it, we needed a lot of Game Boys.
+
+6
+00:00:13,900 --> 00:00:19,300
+So we put 32,768 of them on one GPU.
+
+7
+00:00:20,050 --> 00:00:22,900
+Each thread emulates a whole Game Boy.
+
+8
+00:00:23,050 --> 00:00:28,100
+The game, the rewards, even the neural
+network updates stay on the GPU.
+
+9
+00:00:28,350 --> 00:00:32,850
+With training running, we hit
+over 140,000 steps per second.
+
+10
+00:00:33,050 --> 00:00:39,450
+At 24 frames per step, that's
+3.37 million frames a second.
+
+11
+00:00:40,050 --> 00:00:43,800
+That's over fifteen hours
+of play in a single second.
+
+12
+00:00:44,100 --> 00:00:50,450
+We mixed reinforcement learning with demonstrations,
+then replayed failures to teach the moves it missed.
+
+13
+00:00:50,900 --> 00:00:53,600
+But look at the captain's cabin.
+
+14
+00:00:53,800 --> 00:00:57,400
+Before and after learning
+Cut, it looks the same.
+
+15
+00:00:57,550 --> 00:00:59,600
+Do you go up, or down?
+
+16
+00:01:00,050 --> 00:01:02,900
+Sixteen bits remember what just happened.
+
+17
+00:01:03,100 --> 00:01:08,150
+Wipe them, and it reaches the
+next deck once in 144 tries.
+
+18
+00:01:08,450 --> 00:01:10,900
+Keep them? Every single time.
+
+19
+00:01:11,200 --> 00:01:15,600
+The screen and those bits
+pick one of 2,220 experts.
+
+20
+00:01:15,750 --> 00:01:19,600
+A modern Hopfield network
+recalls the closest match.
+
+21
+00:01:20,050 --> 00:01:24,500
+The weights are tiny.
+Minus one, zero, or one.
+
+22
+00:01:24,650 --> 00:01:27,700
+We packed it all into eight mebibytes.
+
+23
+00:01:27,900 --> 00:01:33,600
+And while Red waits for the next frame, the
+Game Boy's own processor picks a button.
+
+24
+00:01:34,100 --> 00:01:36,550
+Hold Select, and you take over.
+
+25
+00:01:36,900 --> 00:01:39,600
+Let go, and the ghost is back.
+
+26
+00:01:40,150 --> 00:01:41,600
+Eight badges.
+
+27
+00:01:41,900 --> 00:01:45,050
+Forty trips back to the League lobby.
+
+28
+00:01:45,550 --> 00:01:49,400
+And then, with seven hit points left,
+
+29
+00:01:49,550 --> 00:01:52,300
+Charizard makes the Hall of Fame.
+
+30
+00:01:52,900 --> 00:01:55,650
+Five cold boots. Five finishes.
+
+31
+00:01:56,050 --> 00:01:59,100
+And the player never left the cartridge.

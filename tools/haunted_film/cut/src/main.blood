@@ -1,0 +1,62 @@
+/// Offline 30 fps edit. Each frame carries the local clock, entrance spring,
+/// camera dolly, exit wipe and a spring for each successive line of type.
+namespace cut
+
+priv const FPS: u64 = 30
+
+priv fn edits() -> Vec<u64> {
+    [0, 114, 194, 300, 414, 536, 687, 847, 993, 1080, 1200, 1320,
+     1524, 1614, 1800, 1893, 1980, 2052, 2133, 2274, 2400, 2538,
+     2637, 2820, 3000, 3060, 3150, 3282, 3380, 3480, 3600]
+}
+
+priv fn curve(t: f32) -> f32 {
+    motion.ease_at(motion.Ease.snap(), t)
+}
+
+priv fn clock(frame: u64, start: u64, end: u64) -> str {
+    let t = (frame - start).to_f32() / FPS.to_f32()
+    let dur = (end - start).to_f32() / FPS.to_f32()
+    let u = t / dur
+    let cam = motion.ease_at(motion.Ease.glide(), u) * 0.65 + u * 0.35
+    let wipe = motion.ease_at(motion.Ease.whip(), (t - dur + 0.42) / 0.42)
+    let bounce = motion.sample(motion.POP.enter, 0.0, 0.0, 1.0, t).x
+    let out = "$t $dur $u $cam $wipe $bounce"
+    for i in 0..16 {
+        let v = curve((t - i.to_f32() * 0.085) / 0.62)
+        out.push(" $v")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let times = edits()
+        let buf = std.bytes.Bytes.new()
+        for scene in 0..times.len() - 1 {
+            for frame in times[scene]..times[scene + 1] {
+                let row = clock(frame, times[scene], times[scene + 1])
+                buf.push_str("$scene $row\n")
+            }
+        }
+        // Curves sampled in Blood also drive the per-object animation channels.
+        for i in 0..1001 {
+            let t = i.to_f32() / 1000.0
+            let snap = curve(t)
+            let whip = motion.ease_at(motion.Ease.whip(), t)
+            let pop = motion.sample(motion.POP.enter, 0.0, 0.0, 1.0, t).x
+            let glide = motion.ease_at(motion.Ease.glide(), t)
+            buf.push_str("$snap $whip $pop $glide\n")
+        }
+        std.sys.Stdio.write_out(buf.view_of())?
+    }
+}
+
+test "the edit covers two minutes with an increasing clock" {
+    let times = edits()
+    assert times[0] == 0
+    assert times[times.len() - 1] == 120 * FPS
+    for i in 1..times.len() { assert times[i] > times[i - 1] }
+    assert curve(0.0) == 0.0
+    assert curve(1.0) == 1.0
+}
