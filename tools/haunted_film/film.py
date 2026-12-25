@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from props import cartridge, handheld, setup, silicon
+from props import cartridge, handheld, route_pad, seed_die, setup, silicon
 from studio import (
     BLUE,
     GOLD,
@@ -1130,62 +1130,90 @@ class Film(Studio):
                 )
             self.flash = max(0, 0.27 - t * 0.9)
         elif k == 25:
-            # Fast cuts between attempts and the League entrance.
-            src = [2522526, 3351470, 3355430, 2522310, 3357410, 3356650, 2522440][
-                min(6, int(t * 2.31))
-            ] + (t % 0.431) * 330
-            self.lcdcase(at(458, 5, 0, -6, -15 + 10 * v, 8 - 4 * u, 0.94), 798, src, 2)
-            self.title("40", 416, 376, 631, 495, GOLD, 0, 0, -4, INK)
-            self.title("RETRIES", 479, 727, 783, 192, PAPER, 2, 4, -4, INK)
-            self.tape(474, 914, 717, "LEAGUE  /  PYBOY RUN", -4, INK, PAPER, 0.39)
-        elif k == 26:
-            # Ramp through the last two opponents and follow the HP trace.
-            f = int(
-                np.interp(
-                    t,
-                    [0, 0.57, 1.45, 1.85, 2.15, 2.71, 3.54, 4.39],
-                    [
-                        3399330,
-                        3400200,
-                        3401120,
-                        3401540,
-                        3401780,
-                        3402660,
-                        3403710,
-                        3404300,
-                    ],
+            # Each seed jitters the start times of the physical inputs.
+            self.title("DIFFERENT", 503, 341, 867, 240, PAPER, 0, 4, -4, INK)
+            self.title("SEEDS", 441, 626, 749, 318, GOLD, 3, 4, -4, INK)
+            self.tape(469, 879, 735, "SABOTAGE TIMING", -4, INK, MINT, 0.78)
+            for j, (seed, col) in enumerate([(18, GOLD), (22, MINT)]):
+                a = self.reveal(0.05 + j * 0.42, 0.96, 0)
+                if a < 0.01:
+                    continue
+                spin = (1 - a) * (1 - 2 * j)
+                angle = t * 2.3 + j * 2
+                m = at(
+                    268 + 342 * j + 255 * spin + 14 * sin(angle),
+                    -191 + 377 * j - 448 * (1 - a) + 19 * cos(angle),
+                    -291 + 269 * a + 72 * j,
+                    -14 + 34 * j + 165 * spin + 5 * cos(angle),
+                    1 - 45 * j + 322 * spin + 7 * sin(angle),
+                    -14 + 25 * j + 111 * spin + 3 * sin(angle),
+                    0.7 + 0.41 * a,
                 )
-            )
-            i = np.searchsorted(self.trace["frame"], f, side="right") - 1
-            hp = int(self.trace["hp"][i])
+                seed_die(self, m, seed, col)
+            for x, y, start in [
+                (1570, 156, 0.55),
+                (1088, 799, 0.99),
+                (1740, 356, 1.28),
+            ]:
+                self.burst(x, y, 70 * self.reveal(start), PAPER, 17 * t)
+        elif k == 26:
+            # Follow Route 1 from the policy's UP action to the physical RIGHT.
+            src = int(np.interp(t, [0, 1.51, 3.6], [16511, 16623, 16671]))
+            right = int(self.mask[src] == 7)
             self.lcdcase(
-                at(453, 0, 0, 3 - 4 * v, -10 + 10 * v, 5 - 5 * u, 0.91 + 0.058 * v),
-                808,
-                f,
-                1,
+                at(462, -3, 0, -5 + v * 3, -13 + 8 * v, 8 - v * 5, 0.95),
+                799,
+                src,
+                2 if not right else 1,
             )
-            self.tape(439, 172, 686, "CHARIZARD   /   LV.90", -3, INK, PAPER)
-            big = hp == 7
+            self.tape(407, 134, 639, "ROUTE 1   /   SEED 22", -4, INK, PAPER)
+            lift = 1 - self.reveal(1.13, 0.57)
+            route_pad(
+                self,
+                at(
+                    -515,
+                    -119 + 194 * lift,
+                    0,
+                    -19 + 8 * v,
+                    -15 + 12 * v,
+                    -8 + 5 * u,
+                    0.84 + 0.1 * v + 0.57 * lift,
+                ),
+                right,
+            )
             self.title(
-                str(hp),
-                387 if not big else 316,
-                506,
-                574 if not big else 404,
-                506 if not big else 565,
-                GOLD if big else PAPER,
+                "WRONG",
+                425,
+                737,
+                692,
+                173,
+                PAPER,
                 0,
-                0,
+                4,
                 -4,
                 INK,
+                e=self.reveal(1.38, 0.49),
             )
             self.title(
-                "HP", 716 if not big else 702, 612, 261, 211, PAPER, 1, 4, -4, INK
+                "WAY!",
+                498,
+                919,
+                513,
+                178,
+                GOLD,
+                0,
+                4,
+                -4,
+                INK,
+                e=self.reveal(1.67, 0.49),
             )
-            self.rect(475, 863, 759, 57, NIGHT)
-            self.rect(475, 863, 730, 30, "4e2336")
-            self.rect(110 + 365 * hp / 292, 863, 730 * hp / 292, 30, GOLD)
-            self.type(f"{hp} / 292", 480, 961, 257, PAPER, 2, size=100)
-            self.flash = 0.38 * max(0, 1 - 6 * abs(t - 1.75))
+            if right:
+                for j in range(3):
+                    x = 718 + 52 * j + 14 * sin(8 * t)
+                    a = self.reveal(1.5 + j * 0.10, 0.28)
+                    for sign in (-1, 1):
+                        self.rect(x, 406 + sign * 21, 67 * a, 23 * a, GOLD, -sign * 45)
+            self.flash = 0.23 * max(0, 1 - 6 * abs(t - 1.51))
         elif k == 27:
             self.confetti(t)
             src = 3409350 + min(292, int(t * 154))
@@ -1197,55 +1225,27 @@ class Film(Studio):
             )
             self.title("HALL", 386, 312, 612, 260, INK, 1, 4, -5, vert=True)
             self.title("OF FAME", 506, 599, 874, 261, RED, 3, 4, -5, INK)
-            self.tape(491, 851, 737, "LV.90   /   CHARIZARD", -5, INK, PAPER, 0.32)
+            self.tape(491, 851, 737, "PYBOY  +  BLOOD", -5, INK, PAPER, 0.32)
             self.flash = max(0, 0.62 - t * 1.9)
         elif k == 28:
-            self.title(
-                "5/5",
-                470,
-                498,
-                768,
-                522,
-                GOLD,
-                1,
+            # Hand the controls back to the audience. Synchronize the SELECT travel.
+            src = 2152900 + int((t - 1.23) * 86)
+            held = bool(self.mask[src])
+            pickup = self.reveal(0, 0.95)
+            m = at(
+                -452 - 265 * (1 - pickup),
+                8 + 10 * sin(t * 2),
                 0,
-                -4,
-                e=self.reveal(0.21, 1.11, 2),
-                vert=True,
+                -13 + 9 * v,
+                27 - 21 * v,
+                -20 + 14 * pickup,
+                0.88 + 0.055 * v,
             )
-            self.title("COLD BOOTS", 490, 867, 804, 158, PAPER, 4, 4, -4)
-            self.tape(420, 128, 626, "HALL OF FAME", -4, RED, PAPER)
-            for j, (name, fill) in enumerate(
-                [
-                    ("PYBOY", "FF"),
-                    ("PYBOY", "00"),
-                    ("BLOOD", "FF"),
-                    ("BLOOD", "00"),
-                    ("BLOOD + HOLD", "FF"),
-                ]
-            ):
-                a = self.reveal(0.095 + j * 0.235, 0.53)
-                if a <= 0.01:
-                    continue
-                y = 234 + j * 153
-                self.rect(1372, y, 820 * a, 126, "27253d")
-                self.ghost(1040, y, 88 * a, MINT, 0)
-                self.type(
-                    name, 1123, y, 32 * len(name), PAPER, 2, 0, a, anchor=1, size=96
-                )
-                self.type(fill, 1694, y, 76, MINT, 2, 0, a, size=104)
-            self.type("EMULATOR RUNS", 1123, 109, 392, MINT, 2, anchor=1, size=95)
-            self.type("SRAM", 1694, 109, 139, MINT, 2, size=95)
-            self.type(
-                "608,692 VERIFIED DECISIONS",
-                1367,
-                977,
-                709,
-                PAPER,
-                2,
-                alpha=self.reveal(1.56),
-                size=97,
-            )
+            handheld(self, m, src, held, 0 if held else 2)
+            self.title("YOUR", 1332, 340, 789, 280, PAPER, 0, 4, -4, INK)
+            self.title("TURN.", 1375, 622, 847, 292, GOLD, 3, 4, -4, INK)
+            self.tape(1362, 879, 803, "HOLD SELECT TO PLAY", -4, MINT, INK, 0.94)
+            self.ghost(1746, 111 + 10 * sin(t * 5), 144 * self.rise[6], MINT, -5)
         else:
             # Closing lockup. Leave a clean title frame through the tail of the chime.
             self.confetti(t)
@@ -1261,11 +1261,18 @@ class Film(Studio):
                     1.06 + 0.025 * sin(t),
                 ),
             )
-            self.title("HAUNTED", 523, 334, 890, 226, PAPER, 0, 4, -4, INK)
-            self.title("NEURAL RED", 545, 609, 931, 258, GOLD, 3, 4, -4, INK)
-            self.tape(523, 840, 835, "THE PLAYER IS INSIDE.", -4, INK, PAPER, 0.84)
-            self.ghost(237, 129 + 5 * sin(t * 8), 118 * self.rise[1], PAPER, -5)
-            self.type("GBxCuLE", 498, 120, 355, INK, 1, -4, self.rise[2])
+            self.title("HAUNTED", 515, 281, 866, 218, PAPER, 0, 4, -4, INK)
+            self.title("NEURAL RED", 536, 532, 910, 242, GOLD, 3, 4, -4, INK)
+            self.ghost(185, 106 + 5 * sin(t * 8), 102 * self.rise[1], PAPER, -5)
+            self.type("GBxCuLE", 427, 99, 326, INK, 1, -4, self.rise[2])
+            # Hold the QR still at an integral number of pixels per module.
+            a = self.reveal(0.21, 0.36)
+            self.rect(550, 846, 906, 260, INK, alpha=a)
+            self.panel(at(-722.5, 305.5), 225, 225, WHITE, a, "play", hud=True)
+            self.type("TRY IT YOURSELF", 678, 803, 565, MINT, 4, alpha=a, height=98)
+            self.type(
+                "github.com/bkase/gbxcule", 678, 903, 562, PAPER, 2, alpha=a, size=100
+            )
             self.burst(1719, 157, 82 * self.reveal(1.42), PAPER, 16 * t)
 
 

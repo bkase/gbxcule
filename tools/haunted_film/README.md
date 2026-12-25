@@ -17,10 +17,15 @@ chip and LCDs with OpenGL. The final MP4 includes a selectable English caption t
   The Hopfield shot uses the [release weights](../haunted_neural_rl/checkpoint)
   and a recorded observation to show how an expert chooses a direction.
 - The [cartridge code](../../src/gbxcule/rl/haunted_sm83.py) runs inference on
-  the Game Boy CPU. The seven-HP finish comes from the `hofP_hold22` run.
-  The five [cold-boot traces](../haunted_neural_rl/traces) cover two PyBoy and
-  three Blood runs with specific input schedules. All five reached the Hall of
-  Fame in emulation. Physical hardware was outside the test.
+  the Game Boy CPU. The [recorded runs](../haunted_neural_rl/traces) reached
+  the Hall of Fame on PyBoy and Blood under specific input schedules.
+  Seeds 18 and 22 [change the timing of the sabotage](../haunted_wave1/native.py).
+  The [policy sampler](../haunted_neural_rl/link.py) keeps seed 61 throughout
+  these tests. The results cover those schedules in emulation.
+- At 1:42 the dice show those two timing seeds. The Route 1 shot follows the
+  right press in `hofP_hold22` from frame 16,623 through 16,670. The Hall of
+  Fame footage comes from the same run. The final QR code opens the
+  [build and play instructions](../../blood/NEURAL_RL_LAB.md#build-and-play).
 
 ## Render from the repository root
 
@@ -41,7 +46,13 @@ for face in anton/Anton-Regular barlow/Barlow-BlackItalic barlow/Barlow-SemiBold
 done
 ```
 
-The ROM, gameplay and audio stay local. To use an existing capture, link
+The ROM, gameplay, label and audio stay local. Copy the full-bleed cartridge
+artwork to `target/film/label.png` before rendering. The second cut uses the
+1448×1086 illustration `Haunted-Neural-Red-label.png` created with Codex
+image generation from the Charizard Hall of Fame capture. The same image
+maps to the cartridge in the opening, assembly shot and closing invitation.
+
+To use an existing capture, link
 `target/film/lcd.gray` to the original 160×144 grayscale recording sampled
 every sixth frame. To make a new capture from your own `red.gb`, follow the
 [release build instructions](../../blood/NEURAL_RL_LAB.md) and allow 13.1 GB.
@@ -57,8 +68,8 @@ For the full render, provide a 120-second stereo mix at 48 kHz in
 `target/film/sound/master.wav`. You can extract it from a finished copy with
 `ffmpeg -i Haunted-Neural-Red.mp4 -vn -ar 48000 -ac 2 target/film/sound/master.wav`.
 The optional `sound.py` remix uses the original six 20-second voice tracks
-(`vo0.wav` through `vo5.wav`), `score.wav` and `foley.wav` as 16-bit stereo PCM
-in the same directory.
+(`vo0.wav` through `vo5.wav`), the new 20-second `invitation.wav` voice track,
+`score.wav` and `foley.wav` as 16-bit stereo PCM in the same directory.
 
 ```bash
 uv run --no-sync python tools/haunted_film/film.py --output target/Haunted-Neural-Red-master.mp4

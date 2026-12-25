@@ -32,7 +32,7 @@ def fade(x, n):
 
 
 def voice(i):
-    x = read(f"vo{i}").mean(axis=1)
+    x = read(f"vo{i}" if isinstance(i, int) else i).mean(axis=1)
     if i == 2:
         # Tighten the repeated syllable in "learning Cut". Preserve the next cue.
         a, b, c = [round(t * rate) for t in (15.124, 15.284, 15.96)]
@@ -51,7 +51,10 @@ def envelope(x):
     return np.repeat(gaussian_filter1d(maximum_filter1d(v, 22), 9), 480)
 
 
-vox = np.concatenate([voice(i) for i in range(6)])
+# Keep the original "Eight badges" and crossfade in the pause before the pickup.
+blend = np.clip((np.arange(rate * 20) / rate - 1.71) / 0.04, 0, 1)
+last = voice(5) * (1 - blend) + voice("invitation") * blend
+vox = np.concatenate([voice(i) for i in range(5)] + [last])
 bed = read("score")
 # Lift music in breaks, preserving the opening clicks and the final digital chime.
 gain = 0.104 - 0.056 * np.minimum(1, envelope(vox) / 0.12)
@@ -121,12 +124,15 @@ for k in [
     (99.52, 2, 0.17),
     (100.08, 8, 0.09),
     (101.6, 3, 0.14),
-    (104.5, 2, 0.23),
-    (107.88, 1, 0.21, 0, 0.65),
-    (109.12, 8, 0.19),
-    (112.3, 3, 0.15),
-    (114.41, 5, 0.09),
-    (115.53, 2, 0.18),
+    (102.54, 1, 0.14, 0.17, 1.07),
+    (102.98, 1, 0.15, 0.53, 0.85),
+    (104.79, 2, 0.19),
+    (106.71, 0, 0.22, -0.14),
+    (108.78, 8, 0.19),
+    (112.32, 3, 0.15),
+    (113.80, 0, 0.17, -0.13),
+    (115.28, 2, 0.18),
+    (116.03, 1, 0.10, 0.23, 1.17),
 ]:
     effect(*k)
 

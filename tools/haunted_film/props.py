@@ -1,10 +1,11 @@
 """Original cartridge artwork, beveled plastics, etched boards and studio props."""
 
-import math
 import random
 
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw
-from studio import GOLD, INK, MINT, NIGHT, PAPER, WHITE, at, font
+from studio import GOLD, INK, MINT, NIGHT, PAPER, ROOT, WHITE, at, font
 
 # An asymmetric, windblown ghost. Large square eyes read even at icon size.
 GHOST = [
@@ -44,57 +45,16 @@ def printline(d, x, y, s, f, sz, c, anchor="mm"):
 
 
 def label():
-    im = Image.new("RGBA", (1260, 972), "#141227")
-    d = ImageDraw.Draw(im)
-    d.ellipse((270, -64, 1210, 876), "#ee1933")
-    for i in range(20):
-        x = 740 + math.cos(i * math.pi / 10) * 160
-        y = 436 + math.sin(i * math.pi / 10) * 160
-        d.polygon(
-            [(x, y)]
-            + [
-                (
-                    740 + math.cos((i + a) * math.pi / 10) * 910,
-                    436 + math.sin((i + a) * math.pi / 10) * 910,
-                )
-                for a in (-0.23, 0.23)
-            ],
-            "#ff4a2c",
-        )
-    for y in range(0, 940, 19):
-        for x in range(0, 1260, 19):
-            z = x / 1260 + y / 972
-            if z < 0.63 or z > 1.43:
-                d.ellipse((x, y, x + 7, y + 7), "#3b1832")
-    for i in range(3):
-        d.polygon(
-            [
-                (0, 554 + i * 20),
-                (1260, 304 + i * 20),
-                (1260, 315 + i * 20),
-                (0, 565 + i * 20),
-            ],
-            "#ffbf20",
-        )
-    spirit(d, 465, 131, 37, "#16112a")
-    spirit(d, 448, 104, 37, "#fff3d5")
-    d.polygon([(0, 0), (332, 0), (293, 101), (0, 101)], "#ffcf28")
-    printline(d, 138, 48, "GBxCuLE", 1, 53, INK)
-    printline(d, 166, 205, "08", 0, 156, PAPER)
-    printline(d, 166, 317, "M i B", 2, 39, PAPER)
-    for j, c in [(16, INK), (0, GOLD)]:
-        d.text(
-            (617, 707 + j),
-            "NEURAL RED",
-            font=font(4, 249),
-            anchor="mm",
-            stroke_width=15,
-            stroke_fill="#141227",
-            fill="#" + c,
-        )
-    d.rectangle((0, 854, 1260, 972), "#161228")
-    printline(d, 630, 903, "H A U N T E D    C A R T R I D G E", 2, 49, PAPER)
-    return im
+    # Map the print to the existing inset on every assembled and exploded shell.
+    with Image.open(ROOT / "label.png") as art:
+        return art.convert("RGBA")
+
+
+def play_link():
+    url = "https://github.com/bkase/gbxcule/blob/main/blood/NEURAL_RL_LAB.md#build-and-play"
+    # OpenCV supplies a two-module margin. Use four for a scan from video.
+    cells = np.pad(cv2.QRCodeEncoder.create().encode(url), 2, constant_values=255)
+    return Image.fromarray(cells.repeat(5, 0).repeat(5, 1)).convert("RGBA")
 
 
 def circuit():
@@ -145,7 +105,49 @@ def die():
 
 
 def setup(s):
-    s.art.update(label=label, ghost=icon, board=circuit, die=die)
+    s.art.update(label=label, ghost=icon, board=circuit, die=die, play=play_link)
+
+
+def seed_die(s, m, seed, tint):
+    """The printed face carries the input schedule's random seed."""
+    s.box(m, 300, 300, 300, 39, tint, 1.5)
+    s.type(str(seed), 0, -2, 192, INK, 0, world=m @ at(0, 0, 151), height=172)
+    for face, count in [
+        (at(ry=-90), 5),
+        (at(ry=90), 3),
+        (at(rx=90), 4),
+        (at(rx=-90), 2),
+        (at(ry=180), 1),
+    ]:
+        corners = [(-1, -1), (1, 1), (1, -1), (-1, 1)]
+        pips = corners[: count - count % 2]
+        if count % 2:
+            pips.append((0, 0))
+        for x, y in pips:
+            p = m @ face @ at(x * 72, y * 72, 150)
+            s.coin(p, 26, 4, 1.5, INK, 0.55)
+
+
+def route_pad(s, m, right):
+    """Rock the D-pad onto its right contact during the recorded intervention."""
+    s.coin(m, 220, 46, 18, "958993", 1.1)
+    s.coin(m @ at(0, 0, 13), 211, 42, 16, "ded9cb")
+    s.coin(m @ at(0, 0, 30), 196, 25, 11, "aaa2a4")
+    cross = m @ at(0, 0, 70, ry=right * 7)
+    for ang in (0, 90):
+        s.box(cross @ at(rz=ang), 120, 356, 65, 11, "222031", 0.7)
+    s.coin(cross @ at(0, 0, 32), 48, 8, 3, INK, 0.55)
+    for j in range(4):
+        arrow = cross @ at(0, 0, 34, rz=j * 90)
+        for i in range(7):
+            s.box(
+                arrow @ at(0, -158 + i * 7, 0),
+                12 * i + 8,
+                7,
+                4,
+                0,
+                GOLD if j == 1 and right else "595465",
+            )
 
 
 def chip(s, m, w, h, caption, small=""):
