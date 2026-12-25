@@ -110,6 +110,13 @@ uv run --frozen python -m tools.haunted_neural_rl.native release
 # Load in any MBC5 + 128 KiB SRAM emulator with a blank battery; hold SELECT to take over.
 ```
 
+### Build the Haunted Neural Red homepage
+
+After building the cartridge, run `uv run --no-sync python tools/haunted_site/build.py`
+and open `target/haunted-site/index.html`. Drop a clean US `red.gb` to patch it
+in the browser. The page works offline. See the [site guide](tools/haunted_site/README.md)
+for the optional film, standalone download and browser tests.
+
 ### Build & Benchmark Blood CPU, `sm_121` CUDA & Native PPO
 
 ```bash

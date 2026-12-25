@@ -168,7 +168,7 @@ def typeset(content, face, size, stroke):
 
 
 class Studio:
-    def __init__(self, width, height):
+    def __init__(self, width, height, *, props_only=False):
         # ModernGL 5.13's stubs type every backend keyword as a dict.
         g = self.g = gl.create_context(
             standalone=True,
@@ -193,14 +193,6 @@ class Studio:
         self.res = g.texture(self.size, 4)
         self.single = g.framebuffer([self.res])
         self.print = g.simple_framebuffer(self.size, components=4)
-        self.raw = np.memmap(ROOT / "lcd.gray", "u1", "r").reshape(-1, 144, 160)
-        with np.load("tools/haunted_neural_rl/traces/hofP_hold22.npz") as z:
-            self.trace = dict(z)
-        assert (
-            str(self.trace["rom"])
-            == "d7e399372f0946396348cecf0ec4c789ce37c5240368f1b6ca5e9e7fb1bd954d"
-        )
-        assert len(self.raw) * 6 == len(self.trace["inputs"])
         self.lcd = g.texture((160 * 16, 144 * 16), 1)
         self.lcd.filter = (gl.NEAREST, gl.NEAREST)
         self.lcd.repeat_x = self.lcd.repeat_y = False
@@ -210,6 +202,16 @@ class Studio:
         self.art = {}
         self.textures = OrderedDict()
         self.inst = g.buffer(reserve=24 * 4 * 12000, dynamic=True)
+        if props_only:
+            return
+        self.raw = np.memmap(ROOT / "lcd.gray", "u1", "r").reshape(-1, 144, 160)
+        with np.load("tools/haunted_neural_rl/traces/hofP_hold22.npz") as z:
+            self.trace = dict(z)
+        assert (
+            str(self.trace["rom"])
+            == "d7e399372f0946396348cecf0ec4c789ce37c5240368f1b6ca5e9e7fb1bd954d"
+        )
+        assert len(self.raw) * 6 == len(self.trace["inputs"])
         dat = (ROOT / "times.txt").read_text().splitlines()
         self.frames = [list(map(float, row.split())) for row in dat[:3600]]
         self.curves = [list(map(float, row.split())) for row in dat[3600:]]
