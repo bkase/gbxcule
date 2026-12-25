@@ -21,6 +21,22 @@ GAIN = 3
 STATE_GAIN = 6
 
 
+def slot(expert):
+    """Single-byte SM83 telemetry slot, unique in the active directory."""
+    return int(expert) if expert < BASE else BASE + (int(expert) - BASE) % (256 - BASE)
+
+
+def expert_id(w, reported, prior):
+    """Expand a telemetry slot using the same pre-decision directory."""
+    if reported < BASE or reported + (256 - BASE) >= BASE + len(w["context"]):
+        return reported
+    code = prior or int(w["initial"])
+    for i in range(reported - BASE, len(w["context"]), 256 - BASE):
+        if pack(w["context"][i]) == code:
+            return i + BASE
+    raise ValueError("Invalid telemetry slot in this directory")
+
+
 def ste(x, discrete):
     return discrete.detach() + (x - x.detach())
 
@@ -98,7 +114,11 @@ def prefix(t, w, obs, old):
 def recall(w, obs, bits):
     score = (obs[w["coarse_cols"]] == w["coarse"]).sum(1)
     score += STATE_GAIN * (bits == w["context"]).sum(1)
-    score[w["context"][:, 0] != bits[0]] = -1
+    ctx = w["context"]
+    eligible = (
+        (ctx[:, 0] == bits[0]) & (ctx[:, 8] == 1) if bits[8] else (ctx == bits).all(1)
+    )
+    score[~eligible] = -1
     e = score.argmax()
     hits = (obs[w["cols"][e]] == w["keys"][e]).sum(1)
     j = hits.argmax()
@@ -139,7 +159,12 @@ class Memory(nn.Module):
         z = x[:, t["coarse_cols"]]
         score = (z[:, None] == t["coarse"]).sum(-1)
         score += STATE_GAIN * (bits[:, None] == t["context"]).sum(-1)
-        score = score.masked_fill(bits[:, None, 0] != t["context"][None, :, 0], -1)
+        ctx = t["context"]
+        legacy = (bits[:, None, 0] == ctx[None, :, 0]) & (ctx[None, :, 8] == 1)
+        eligible = torch.where(
+            bits[:, 8:9] != 0, legacy, (bits[:, None] == ctx).all(-1)
+        )
+        score = score.masked_fill(~eligible, -1)
         e = score.argmax(-1)
         z = x.gather(1, t["cols"][e].long())
         j = (z[:, None] == t["keys"][e]).sum(-1).argmax(-1)

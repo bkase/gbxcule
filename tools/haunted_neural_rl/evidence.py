@@ -25,9 +25,13 @@ def compress(name):
     assert (
         digest(ROM.read_bytes()) == record["rom"] and digest(keys) == record["inputs"]
     )
+    bag = np.load(ROOT / f"{name}.bag.npy")
+    assert bag.shape == (len(raw), 20)
     data = dict(
+        bag=bag,
         rom=record["rom"],
         profile=record["profile"],
+        milestones=json.dumps(record["marks"], sort_keys=True),
         backend=record["backend"],
         inputs=np.frombuffer(keys, "u1"),
         input_digest=record["inputs"],

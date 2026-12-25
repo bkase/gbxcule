@@ -17,7 +17,7 @@ from tools.haunted_wave2.native import digest, patches, pyboy
 
 from . import ROM, ROOT, log
 from .link import compile_cart
-from .model import forward
+from .model import expert_id, forward, slot
 
 
 def blood(cart, keys, path):
@@ -74,7 +74,7 @@ class Check:
                 self.cart.tensors, self.cart.memory, d[256:], self.state
             )
             self.prev, self.seed = sample_action(y, self.seed, self.cart.sampling)
-            assert (d[3], d[4]) == (self.prev, e)
+            assert (d[3], d[4]) == (self.prev, slot(e))
             assert d[160:176] == y.tobytes() and word(d, hw.RNG) == self.seed
             assert button == ACTION_MASKS[self.prev] and d[12] == 23
             self.release = False
@@ -96,6 +96,7 @@ def run(cart, name, profile, backend, frames, verify=True):
     prev = 0
     old = None
     rows = []
+    inventory = []
     start = time.monotonic()
     for frame, key, button, d, w in stream:
         assert d is not None and w is not None
@@ -115,14 +116,31 @@ def run(cart, name, profile, backend, frames, verify=True):
         maximum = int.from_bytes(w[0x136:0x138], "big")
         pp = w[0x131:0x135]
         moves = w[0x11C:0x120]
+        # Host-only proof of item acquisition. Preserve the actual occupied slots,
+        # independent of the milestone labels and any stale data beyond the bag.
+        bag = w[0xD31D - 0xD057 : 0xD346 - 0xD057]
+        items = bytes(bag[1 : 1 + 2 * min(20, bag[0]) : 2])
+        inventory.append(items.ljust(20, b"\0"))
         if "delivered" in events:
-            for i, k in enumerate(("brock", "misty", "surge", "erika")):
+            for i, k in enumerate(("brock", "misty", "surge", "erika", "koga")):
                 if badges & (1 << i):
                     events.setdefault(k, frame)
-            bag = w[0xD31D - 0xD057 : 0xD346 - 0xD057]
-            for item, k in ((63, "ticket"), (196, "hm01")):
-                if item in bag[1 : 1 + 2 * min(20, bag[0]) : 2]:
+            for item, k in (
+                (63, "ticket"),
+                (196, "hm01"),
+                (74, "lift_key"),
+                (72, "silph_scope"),
+                (73, "flute"),
+                (64, "teeth"),
+                (198, "hm03"),
+                (199, "hm04"),
+            ):
+                if item in items:
                     events.setdefault(k, frame)
+            if 91 in moves:
+                events.setdefault("dig", frame)
+            if "flute" in events and m == 23 and (x, y) == (10, 61) and w[0] == 1:
+                events.setdefault("snorlax", frame)
             if 15 in moves:
                 events.setdefault("cut", frame)
             if "cut" in events:
@@ -149,9 +167,38 @@ def run(cart, name, profile, backend, frames, verify=True):
                         (3, "cerulean_return"),
                         (20, "route9"),
                         (21, "route10"),
+                        (81, "route10_center"),
                         (82, "rock_tunnel"),
+                        (232, "rock_b1f"),
                         (4, "lavender"),
+                        (141, "lavender_center"),
+                        (19, "route8"),
+                        (80, "east_entrance"),
+                        (121, "west_path"),
+                        (77, "west_exit"),
+                        (18, "route7"),
                         (6, "celadon"),
+                        (134, "celadon_gym"),
+                        (133, "celadon_center"),
+                        (135, "game_corner"),
+                        (199, "hideout"),
+                        (142, "tower"),
+                        (145, "tower_4f"),
+                        (146, "tower_5f"),
+                        (147, "tower_6f"),
+                        (148, "tower_7f"),
+                        (149, "fuji_house"),
+                        (23, "route12"),
+                        (24, "route13"),
+                        (25, "route14"),
+                        (26, "route15"),
+                        (154, "fuchsia_center"),
+                        (7, "fuchsia"),
+                        (157, "fuchsia_gym"),
+                        (156, "safari_gate"),
+                        (220, "safari_zone"),
+                        (222, "secret_house"),
+                        (155, "warden"),
                     ):
                         if area == m:
                             events.setdefault(k, frame)
@@ -160,7 +207,7 @@ def run(cart, name, profile, backend, frames, verify=True):
             if (
                 old
                 and old[0] == m
-                and m in (58, 64, 89)
+                and m in (58, 64, 89, 81, 141, 133, 146, 154)
                 and not w[0]
                 and hp == maximum == old[2]
                 and hp > old[1]
@@ -168,6 +215,7 @@ def run(cart, name, profile, backend, frames, verify=True):
             ):
                 events.setdefault(f"hp_pp{m}", frame)
         old = m, hp, maximum, pp
+        prior = rows[-1][158] + (rows[-1][159] << 8) if rows else 0
         rows.append(
             [
                 frame,
@@ -177,7 +225,7 @@ def run(cart, name, profile, backend, frames, verify=True):
                 w[0],
                 level,
                 d[3],
-                d[4],
+                expert_id(cart.memory, d[4], prior),
                 *d[256:],
                 badges,
                 hp,
@@ -197,6 +245,10 @@ def run(cart, name, profile, backend, frames, verify=True):
             assert {4, 20} <= set(check.seen)
     a = np.array(rows, "i4")
     np.save(base.with_suffix(".npy"), a)
+    np.save(
+        base.with_suffix(".bag.npy"),
+        np.frombuffer(b"".join(inventory), "u1").reshape(len(a), 20),
+    )
     duration = time.monotonic() - start
     log(
         base.name,
