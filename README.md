@@ -10,6 +10,8 @@ The emulator supports Pokémon Red. Built in 5 days with a cybernetic forge (LLM
 
 ## Performance
 
+### Original Warp vs. PyBoy Baseline (Tetris, DGX Spark GB10)
+
 On an NVIDIA DGX Spark [20-core ARM, GB10 GPU], initializing from a Tetris savestate:
 
 1. Advances 24 frames per step (frame skip = 24)
@@ -24,21 +26,57 @@ No cheating: the GPU executes divergent instruction streams across warp lanes vi
 | **CUDA Warp**     | **17,200** | 16,384    |
 | PyBoy + PufferLib | 5,366      | 64        |
 
-For the separate Blood CPU and CUDA backends, the [GB10 benchmarks](blood/README.md#cuda) report emulated frames per second on Tetris and Pokémon Red with preloaded actions, including packed rendering.
+### Blood CPU, `sm_121` CUDA & Zero-PyTorch Native PPO (Pokémon Red, DGX Spark GB10)
 
-## Kanto exploration with Blood CUDA
+We subsequently rewrote the emulator core in [Blood](blood/README.md) with a dedicated Blackwell `sm_121` CUDA backend (80 registers, zero spills, VBlank regrouping, event-bounded WRAM loops, PTX-derived `__byte_perm`/`__funnelshift_rc` intrinsics) and a standalone zero-PyTorch Blood+CUDA PPO trainer:
 
-A frozen recurrent policy earned **four badges in one continuous game** from the post-starter save. It delivered Oak's Parcel, beat Brock and Misty, helped Bill, boarded the S.S. Anne, taught Ivysaur Cut, beat Lt. Surge, crossed Rock Tunnel and defeated Erika. The 40,240 decisions covered 50 map IDs and 80 battle victories. The network learned a successful history discovered by the population. It has only been evaluated from this deterministic start.
+| Workload (Pokémon Red, 24 frames/decision) | Envs | Throughput (SPS) | Emulated FPS | Notes |
+| --- | ---: | ---: | ---: | --- |
+| **Pure Blood CPU** (vs. Warp CPU 4,288 FPS) | 64 | — | **396,828** | **92.5×** over Warp CPU ([blood/README.md](blood/README.md)) |
+| **Blood CUDA Live Emulation** (Fresh) | 32,768 | **147,850** | **3,548,400** | PTX-derived CUDA C++ intrinsics ([blood/CUDA_LIVE.md](blood/CUDA_LIVE.md)) |
+| **Blood CUDA Live Emulation** (Diverged 6-map mix) | 32,768 | **90,838** | **2,180,112** | 7,281 lanes in battle; bit-exact parity ([blood/CUDA_LIVE.md](blood/CUDA_LIVE.md)) |
+| **Full PPO Training — PyTorch + CUDA Graphs** | 32,768 | **137,290** | **3,294,960** | 16 steps × 4 epochs + GAE + AdamW ([blood/CUDA_LIVE.md](blood/CUDA_LIVE.md)) |
+| **Full PPO Training — Native Blood+CUDA** (no PyTorch) | 32,768 | **140,403** | **3,369,667** | **2.69–3.16×** faster isolated PPO; 2.5× lower RSS ([blood/NO_PYTORCH.md](blood/NO_PYTORCH.md)) |
 
-The branching search went further, obtaining the Silph Scope and Poké Flute, defeating Snorlax and earning the fifth badge from Koga in Fuchsia Gym. It also obtained the Gold Teeth, caught Kangaskhan and taught it Strength and Surf. Four badges and the Pokémon League remain in continuous play.
+## What We've Achieved
 
-The [Kanto experiments and playback guide](blood/KANTO.md) describes the training curriculum, the archive and continuous evaluation separately, and how to verify the recorded WRAM and video.
+### 1. Haunted Cartridge — Pokémon Red Beaten Natively on the 1989 Game Boy SM83 CPU
 
-## Oak's Parcel from reinforcement learning
+We compiled self-playing policies directly into an **8 MiB MBC5 Game Boy ROM with 128 KiB SRAM** (`1B 08 04`). The policy runs natively on the **4.19 MHz Sharp SM83 CPU** with **no external host making decisions**, starting from a **blank battery (`FF` or `00` SRAM)** with no save state.
 
-A Blood CUDA policy trained from the post-starter save delivered Oak's Parcel in **256/256 sampled episodes** and **256/256 greedy repeats** of the same deterministic start. Median delivery took 509 sampled decisions or 518 greedy decisions. The network uses packed pixels, RAM, stage-specific PPO heads and an auxiliary MLP trained from its own observed transitions. There are no demonstrations, route inputs or action overrides.
+- **Strict C.1 Screen-Only Inference**: The cartridge policy only sees 138 bytes of `OBS_V2c` (downsampled screen tiles, HUD glyphs, OAM sprites, previous action, and takeover release bit) plus private SRAM bank 4. Blood's active scalar+DMA bus guard verified **zero reads or writes to Pokémon Red's WRAM (`$C000–$DFFF`) or echo RAM** across every verified run (with deliberately invalid negative controls trapped).
+- **Live Human Sabotage & `SELECT`-Hold Takeover**: Hold `SELECT` at any time in a Game Boy emulator to pause the ghost and take full manual control (`SELECT` is stripped from `hJoyInput` so Red never reorders items); release `SELECT` and the ghost resumes.
 
-The [training and verification guide](blood/PPO.md) gives the training recipe, full results and RAM checks. With the local ROM, CUDA uv environment and exported `target/oaks_parcel_solved.pt`, run from the repository root.
+We built and verified **two distinct screen-only SM83 Hall of Fame cartridges**, plus an offline interactive field report:
+
+| Cartridge | On-SM83 Model | Expansion Banks | Peak / Mean M-cycles | Cold-Boot Result | Training Method & Caveats |
+| --- | --- | ---: | ---: | --- | --- |
+| **Neural Red** ([NEURAL_RL_LAB.md](blood/NEURAL_RL_LAB.md)) | **2,220 ternary neural MLP experts** + **16 persistent learned latches** + **hard Modern Hopfield recall** | 417 / 448 (31 free) | 107,661 peak / 78,163 mean full | **5/5 Hall of Fame** (`$D5A2=1`, Map 118, Lv. 90 Charizard) on PyBoy & Blood SM83 (`FF`/`00` SRAM) under periodic sabotage & `SELECT` takeovers (**608,692/608,692** bit-exact) | Hybrid: millions of live GB10 GPU RL transitions + return-selected combat + supervised demonstrations & replay corrections. Zero hand-authored tile quest rules or ROM BFS. Required 40 PyBoy / 48 Blood League retries. |
+| **Threshold-MoE Red** ([HAUNTED_HOF.md](blood/HAUNTED_HOF.md)) | **204 C.1 CART threshold-MoE forests** + 143 visual goal pages | 200 / 448 (248 free) | 39,191 peak / 10,697 mean active | **15/15 Hall of Fame** across PyBoy & Blood SM83 (`00`/`FF` SRAM, clean/fixed/periodic sabotage + 924/924 holds resumed, **1,877,138/1,877,138** bit-exact) | **Zero RL** — supervised segmentation of the Phase 7 trace + base-ROM collision BFS + hand-authored visual transition rules. |
+
+- **Neural Memory & Scaling Research**:
+  - [NEURAL_HOPFIELD_LAB.md](blood/NEURAL_HOPFIELD_LAB.md) (510 experiments): Benchmarked hard binary GRU latches (100,001 quiet-step retention, 6,226/6,228 post-Cut screen disambiguation), slow MT4 magnitudes (cutting 91,232-step Kanto alias errors to 43), Modern Hopfield ROM retrieval (binary XNOR-popcount vs. 16-trit sparse), and a live SRAM Bank-4 episodic ring buffer.
+  - [NEURAL_COMPACT_ARCH.md](blood/NEURAL_COMPACT_ARCH.md): Proved a compact table-driven SM83 engine packs **512 full neural experts into 44 / 448 banks** at **52.9k–61.3k full M-cycles** (and losslessly repacked our Badge 3 model from 351 to 111 banks).
+- **Offline Interactive Studio**: Open [docs/haunted-report/index.html](docs/haunted-report/index.html) directly in any browser (zero server/CDN) for the 36-map native Pokémon Red tile-atlas replay, 512-bank MBC5 explorer, live SM83 `-1/0/+1` trit compiler, 120 `SELECT`-takeover timing traces, and a searchable ledger of **4,947 entries (3,443 tracked JSONL experiments)**.
+- **Build the playable Neural Hall of Fame ROM locally** (requires clean US `red.gb`):
+  ```sh
+  export PATH="$HOME/.blood/bin:$HOME/.local/bin:$PATH"
+  export CUDA_VISIBLE_DEVICES="" GBXCULE_SKIP_WARP_WARMUP=1
+  uv run --frozen python -m tools.haunted_neural_rl.native release
+  # Outputs local target/haunted_neural_red.{gb,bps,ips}
+  ```
+
+### 2. Full-Kanto Hall of Fame with Host Blood CUDA RL
+
+A single frozen recurrent policy trained with Blood CUDA RL (2,048-state GPU archive, 262,144-location Dyna world model, battle-aware scout, and recurrent distillation) completed **all of Pokémon Red in one continuous run** from the Oak's Lab save:
+
+- **All 8 Badges + Elite Four (Lorelei, Bruno, Agatha, Lance) + Champion + Hall of Fame (`$D5A2 = 1`)** in **91,232 continuous decisions** (160 battle victories, 387 knockouts, 134 maps visited, zero party blackouts, Lv. 63 Venusaur & Lv. 27 Kangaskhan).
+- Independently verified on CPU: all 91,232 greedy actions and final WRAM matched byte for byte with no intermediate saves, scripted inputs, or overrides (deterministic from the post-starter save; generalization to other starts remains untested).
+- See [blood/KANTO.md](blood/KANTO.md) for the full milestone timeline, verification proof, and video reproduction guide.
+
+### 3. Oak's Parcel from Reinforcement Learning
+
+A Blood CUDA PPO + Dyna policy trained from the post-starter save delivered Oak's Parcel in **256/256 sampled episodes** and **256/256 greedy repeats** of the same deterministic start (median 509 sampled / 518 greedy decisions, zero demonstrations or overrides). See [blood/PPO.md](blood/PPO.md) for the full recipe and verification commands:
 
 ```sh
 export PATH="$HOME/.blood/bin:$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
@@ -46,8 +84,6 @@ blood/build_rl.sh
 flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
 flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/render_blood_parcel_video.py --argmax --stride 6
 ```
-
-The recorder writes `target/oaks_parcel_rl_delivery.mp4`, a JSON log and eight milestone images. It verifies item 0x46 and D74E bit 1 at pickup, both legs through Route 1, and D74E bit 0 in the lab. In the recorded episode, the bag emptied at step 411 and the delivery flag appeared at step 518. The checkpoint and video are local artifacts.
 
 ## How It Works
 
@@ -232,7 +268,7 @@ uv run python tools/rl_train_gpu.py
 
 We tried PPO, A2C, and DreamerV3 on the Oak's Parcel delivery quest. DreamerV3 could learn a world model but was sample-inefficient for this shaped problem. PPO with exploration bonuses showed promise on short navigation stages but hit walls on the full quest. Pokemon Red RL remains hard due to long credit assignment and sparse rewards.
 
-The later [Blood PPO and Dyna run](blood/PPO.md) solved parcel delivery from the post-starter save. [Kanto exploration](blood/KANTO.md) builds on that checkpoint. Full-game completion remains open.
+The later [Blood PPO and Dyna run](blood/PPO.md) solved parcel delivery from the post-starter save, [Host Kanto RL](blood/KANTO.md) completed all eight badges and the Hall of Fame in 91,232 continuous decisions, and the [Haunted Cartridge Neural Lab](blood/NEURAL_RL_LAB.md) compiled a screen-only 2,220-expert neural policy directly onto an 8 MiB Game Boy ROM that reaches the Hall of Fame from blank SRAM under live `SELECT` takeovers.
 
 ## Project Structure
 
@@ -261,6 +297,14 @@ gbxcule/
 
 ## Documentation
 
+- [docs/haunted-report/index.html](docs/haunted-report/index.html) — offline interactive Haunted Cartridge studio & 4,947-entry experiment explorer
+- [blood/NEURAL_RL_LAB.md](blood/NEURAL_RL_LAB.md) — 2,220-expert on-cartridge neural Hall of Fame ROM (5/5 cold boots, Hopfield + learned latches)
+- [blood/NEURAL_HOPFIELD_LAB.md](blood/NEURAL_HOPFIELD_LAB.md) — SM83 Hopfield networks, hard latches vs. MT4, and SRAM episodic memory ablations
+- [blood/NEURAL_COMPACT_ARCH.md](blood/NEURAL_COMPACT_ARCH.md) — compact table-driven 512-expert SM83 linker (44/448 banks)
+- [blood/HAUNTED_HOF.md](blood/HAUNTED_HOF.md) — 204-expert C.1 threshold-MoE Hall of Fame ROM (15/15 cold boots)
+- [blood/KANTO.md](blood/KANTO.md) — host Blood CUDA RL full-Kanto Hall of Fame (91,232 continuous decisions)
+- [blood/CUDA_LIVE.md](blood/CUDA_LIVE.md) & [blood/NO_PYTORCH.md](blood/NO_PYTORCH.md) — GB10 `sm_121` CUDA/PTX emulation & zero-PyTorch native PPO benchmarks
+- [blood/README.md](blood/README.md) & [blood/PPO.md](blood/PPO.md) — pure Blood CPU/CUDA emulator & Oak's Parcel RL
 - [ARCHITECTURE.md](ARCHITECTURE.md) — full engineering architecture and tech stack decisions
 - [history/prd.md](history/prd.md) — product requirements document
 - [history/](history/) — milestone plans, epic breakdowns, development history
