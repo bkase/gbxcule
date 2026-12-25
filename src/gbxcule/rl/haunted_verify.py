@@ -164,8 +164,9 @@ def verify(cart: Cartridge, rows: Iterator[tuple[bytes, int]], *, minimum: int) 
 class Probe:
     """Read-only hardware instrumentation, never an action source."""
 
-    def __init__(self, game: PyBoy, cart: Cartridge):
+    def __init__(self, game: PyBoy, cart: Cartridge, *, audit_memory: bool = True):
         self.g, self.cart = game, cart
+        self.audit_memory = audit_memory
         self.elapsed = 0
         self.start: int | None = None
         self.costs: list[int] = []
@@ -210,13 +211,14 @@ class Probe:
         r = g.register_file
         if event in ("joy", "idle", "restore"):
             regs = (r.B, r.C, r.D, r.E, r.HL, r.SP, m[0xFFB8])
-            wram = bytes(m[0xC000:0xE000])
+            wram = bytes(m[0xC000:0xE000]) if self.audit_memory else b""
             if event != "restore":
                 self.entry = g._cycles()
                 self.hook = event
                 self.wram = wram
-                self.vram = bytes(m[0x8000:0xA000])
-                self.oam = bytes(m[0xFE00:0xFEA0])
+                if self.audit_memory:
+                    self.vram = bytes(m[0x8000:0xA000])
+                    self.oam = bytes(m[0xFE00:0xFEA0])
                 self.registers = regs
                 if event == "joy":
                     self.physical = r.A | r.B
@@ -225,8 +227,9 @@ class Probe:
                         self.elapsed = 0
                 return
             assert self.wram == wram and self.registers == regs
-            assert self.vram == bytes(m[0x8000:0xA000])
-            assert self.oam == bytes(m[0xFE00:0xFEA0])
+            if self.audit_memory:
+                assert self.vram == bytes(m[0x8000:0xA000])
+                assert self.oam == bytes(m[0xFE00:0xFEA0])
             self.slices += 1
             # Include the entry JP (4), restore's bank mapping and JP NC (16 or
             # 15), and the idle path's DI/EI/JP (6). Exclude original Red.
@@ -268,7 +271,7 @@ class Probe:
         elif event == "leave" and self.start is not None:
             self.elapsed += (g._cycles() - self.start) // 4
             self.start = None
-            if self.source and m[4, hw.STATUS] == hw.BUSY:
+            if self.source and m[4, hw.STATUS] in (hw.BUSY, hw.READY):
                 assert self.source == bytes(m[4, hw.OBS : hw.OBS + 138])
                 self.captures += 1
             self.source = b""
