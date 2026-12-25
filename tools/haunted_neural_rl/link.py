@@ -13,7 +13,7 @@ from gbxcule.rl.haunted_verify import Cartridge
 from tools.haunted_wave2 import DEFAULT
 from tools.haunted_wave2.link import ShipLink
 
-from . import CHECKPOINT, ROM
+from . import CHECKPOINT, ROM, packed
 from .extension import load_memory
 from .model import BASE, DIM, GAIN, HIDDEN, LATCHES, STATE_GAIN, pack, slot, unpack
 
@@ -56,6 +56,7 @@ class NeuralLink(ShipLink):
 
     def driver(self):
         super().driver()
+        packed.install(self)
         live = np.flatnonzero(self.live).tolist()
         assert live[:6] == list(range(96, 102))
         copy = b"".join(
@@ -313,7 +314,6 @@ class NeuralLink(ShipLink):
     def expansion(self):
         w = self.weights
         n = len(w["keys"])
-        assert n <= 448
         self.new_bank()
         self.chunk = 0
         code = int(w["initial"])
@@ -341,24 +341,37 @@ class NeuralLink(ShipLink):
         a.label("more")
         a.emit(0x7E, _st(QUERY))
         lo = legacy
+        base = ENTRY
+        # The Gumbel table uses both pages 7900 and 7A00, including
+        # high bytes that happen to be zero. Never reuse its zero tail.
+        spans = iter(((0x5640, 0x6000), (0x7B00, 0x8000), (0x4C00, 0x5000)))
+        limit = 0x7000
         while lo < n:
+            # Preserve every existing comparison and its timing. More latch
+            # codes can continue in the unused space before normalization.
+            if a.here + 25 >= limit:
+                try:
+                    continuation, limit = next(spans)
+                except StopIteration as error:
+                    raise ValueError("Latch directory exceeds driver space") from error
+                a.emit(_jp(continuation))
+                assert not any(self.banks[0][base - hw.BANK : a.here - hw.BANK])
+                self.put(hw.DRIVER, base, a.finish())
+                base = continuation
+                a = _Asm(base)
             code = pack(ctx[lo])
             hi = lo + int((ctx == ctx[lo]).all(1).sum())
             assert (ctx[lo:hi] == ctx[lo]).all() and hi - lo <= 40
-            # Small exact-code directories can share the final page table
-            # and bank. Reset row grouping at every external entry point.
-            # The bound includes score, check, dispatch, and reserve slack.
-            if self.loc + 400 * (hi - lo) + 32 > 0x8000:
-                self.new_bank()
-            self.chunk = 0
+            start, entries = packed.router(self, lo, hi)
             a.emit(_ld(QUERY), 0xFE, code & 255, 0x20, 16)
             a.emit(_ld(QUERY + 1), 0xFE, code >> 8, 0x20, 9)
-            a.emit(self.far(self.bank, self.loc))
-            branches.extend(self.directory(lo, hi))
+            a.emit(self.far(self.bank, start))
+            branches.extend(entries)
             lo = hi
-        assert a.here < 0x7000
-        self.put(hw.DRIVER, ENTRY, a.finish())
-        self.pack_experts(branches)
+        assert a.here < limit
+        assert not any(self.banks[0][base - hw.BANK : a.here - hw.BANK])
+        self.put(hw.DRIVER, base, a.finish())
+        packed.pack_experts(self, branches)
 
     def directory(self, lo, hi):
         first = self.bank
@@ -375,7 +388,7 @@ class NeuralLink(ShipLink):
             self.write(bytes(9))
         return branches
 
-    def pack_experts(self, branches):
+    def sparse(self, branches, fallback):
         # Four sets of 64 rows share one 256-byte value page. Sorting by
         # density and pairing opposite ends keeps the generated arithmetic
         # within bank limits. Allocate the gated readouts separately.
@@ -386,7 +399,7 @@ class NeuralLink(ShipLink):
         )
         gated = w["gate"].any((1, 2))
         for active, width, start in ((True, 3, 0x6000), (False, 4, 0x5800)):
-            ids = np.flatnonzero(gated == active)
+            ids = np.intersect1d(fallback, np.flatnonzero(gated == active))
             ids = ids[np.argsort(density[ids], kind="stable")]
             groups = (len(ids) + width - 1) // width
             if not groups:
@@ -415,26 +428,12 @@ class NeuralLink(ShipLink):
                     bodies[signature] = self.readout(e, position * 64, shared)
                     assert self.bank == bank
 
-        # ShipLink moved these experts out of line. Entire interior banks
-        # between each fixed slot's entry and return are unreachable.
-        holes = [
-            bank
-            for (lo, _), (hi, _), _ in self.slots.values()
-            for bank in range(lo + 1, hi)
-        ]
-        bank = None
-        for e, (source, pc) in enumerate(branches):
-            if e % 2 == 0:
-                if holes:
-                    bank = holes.pop()
-                    assert not any(
-                        self.banks[bank - hw.DRIVER][hw.BANK_ENTRY - hw.BANK :]
-                    )
-                else:
-                    self.new_bank()
-                    bank = self.bank
-            assert bank is not None
-            addr = hw.BANK + (e % 2) * 8192
+        for i, e in enumerate(fallback):
+            source, pc = branches[e]
+            if i % 2 == 0:
+                self.new_bank()
+            bank = self.bank
+            addr = hw.BANK + (i % 2) * 8192
             offset, dest = outputs[e]
             blob, entry = self.packed_attention(e, addr, offset, dest)
             assert len(blob) <= 8192

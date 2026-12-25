@@ -97,6 +97,8 @@ def run(cart, name, profile, backend, frames, verify=True):
     old = None
     rows = []
     inventory = []
+    party = []
+    field_moves = []
     start = time.monotonic()
     for frame, key, button, d, w in stream:
         assert d is not None and w is not None
@@ -121,8 +123,35 @@ def run(cart, name, profile, backend, frames, verify=True):
         bag = w[0xD31D - 0xD057 : 0xD346 - 0xD057]
         items = bytes(bag[1 : 1 + 2 * min(20, bag[0]) : 2])
         inventory.append(items.ljust(20, b"\0"))
+        # Host telemetry only. The first byte tracks walking, biking and
+        # surfing. Bit 0 of the second enables Strength on the current map.
+        movement, flags = w[0xD700 - 0xD057], w[0xD728 - 0xD057]
+        field_moves.append((movement, flags))
+        count = min(w[0x10C], 6)
+        second = w[0x10E] if count >= 2 else 0
+        partner_moves = w[0x148:0x14C] if second else bytes(4)
+        party.append(
+            [
+                count,
+                w[0x10D] if count else 0,
+                second,
+                *partner_moves,
+                w[0xD5A2 - 0xD057],
+            ]
+        )
         if "delivered" in events:
-            for i, k in enumerate(("brock", "misty", "surge", "erika", "koga")):
+            for i, k in enumerate(
+                (
+                    "brock",
+                    "misty",
+                    "surge",
+                    "erika",
+                    "koga",
+                    "sabrina",
+                    "blaine",
+                    "giovanni",
+                )
+            ):
                 if badges & (1 << i):
                     events.setdefault(k, frame)
             for item, k in (
@@ -137,6 +166,61 @@ def run(cart, name, profile, backend, frames, verify=True):
             ):
                 if item in items:
                     events.setdefault(k, frame)
+            if "hm04" in events:
+                for area, label in (
+                    (7, "left_warden"),
+                    (10, "saffron"),
+                    (181, "silph"),
+                    (212, "silph_7f"),
+                    (235, "silph_11f"),
+                    (178, "saffron_gym"),
+                    (197, "diglett_cave"),
+                    (0, "pallet_return"),
+                    (32, "route21"),
+                    (8, "cinnabar"),
+                    (165, "mansion"),
+                    (166, "cinnabar_gym"),
+                    (45, "viridian_gym"),
+                    (33, "route22"),
+                    (34, "route23"),
+                    (108, "victory_road"),
+                    (194, "victory_2f"),
+                    (198, "victory_3f"),
+                    (9, "indigo"),
+                ):
+                    if m == area:
+                        events.setdefault(label, frame)
+                for item, label in (
+                    (60, "fresh_water"),
+                    (48, "card_key"),
+                    (43, "secret_key"),
+                ):
+                    if item in items:
+                        events.setdefault(label, frame)
+                if w[0] == 2 and m == 212:
+                    events.setdefault("silph_rival", frame)
+                if second == 19:
+                    events.setdefault("lapras", frame)
+                    if 57 in partner_moves:
+                        events.setdefault("surf", frame)
+                    if 70 in partner_moves:
+                        events.setdefault("strength", frame)
+                if m == 235 and (x, y) == (7, 12):
+                    if w[0] == 2:
+                        events.setdefault("silph_giovanni", frame)
+                    elif "silph_giovanni" in events and not w[0] and hp:
+                        events.setdefault("silph_victory", frame)
+                if m == 32 and movement == 2:
+                    events.setdefault("surf_crossing", frame)
+                if m == 33 and badges == 255:
+                    if w[0] == 2:
+                        events.setdefault("route22_rival", frame)
+                    elif "route22_rival" in events and not w[0] and hp:
+                        events.setdefault("route22_victory", frame)
+                if m == 108 and flags & 1:
+                    events.setdefault("strength_active", frame)
+                if badges == 255 and party[-1][-1] == 1:
+                    events.setdefault("hall_of_fame", frame)
             if 91 in moves:
                 events.setdefault("dig", frame)
             if "flute" in events and m == 23 and (x, y) == (10, 61) and w[0] == 1:
@@ -245,6 +329,8 @@ def run(cart, name, profile, backend, frames, verify=True):
             assert {4, 20} <= set(check.seen)
     a = np.array(rows, "i4")
     np.save(base.with_suffix(".npy"), a)
+    np.save(base.with_suffix(".field.npy"), np.asarray(field_moves, dtype="u1"))
+    np.save(base.with_suffix(".party.npy"), np.asarray(party, dtype="u1"))
     np.save(
         base.with_suffix(".bag.npy"),
         np.frombuffer(b"".join(inventory), "u1").reshape(len(a), 20),

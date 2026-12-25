@@ -29,6 +29,7 @@ def compress(name):
     assert bag.shape == (len(raw), 20)
     data = dict(
         bag=bag,
+        obs=raw[:, 8:146],
         rom=record["rom"],
         profile=record["profile"],
         milestones=json.dumps(record["marks"], sort_keys=True),
@@ -53,6 +54,14 @@ def compress(name):
         release=raw[:, 143],
         ticks=raw[:, 160],
     )
+    party = ROOT / f"{name}.party.npy"
+    if party.exists():
+        data["party"] = np.load(party)
+        assert data["party"].shape == (len(raw), 8)
+    field = ROOT / f"{name}.field.npy"
+    if field.exists():
+        data["field"] = np.load(field)
+        assert data["field"].shape == (len(raw), 2)
     for k, v in data.items():
         if isinstance(v, np.ndarray) and v.max() <= 255:
             data[k] = v.astype("u1")

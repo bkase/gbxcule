@@ -20,6 +20,20 @@ from .link import compile_cart
 from .model import BASE, Policy, expert_id, forward, pack
 
 
+def frontier_probes():
+    """Sample actual latch changes after the warden on both native runs."""
+    for suffix in ("P_hold22", "B_hold18"):
+        with np.load(HERE / "traces" / f"ascent{suffix}.npz") as trace:
+            bits = trace["latches"]
+            experts = trace["expert"]
+            rows = np.flatnonzero((bits[1:] != bits[:-1]).any(1)) + 1
+            rows = rows[experts[rows] >= 438]
+            ids = rows[np.linspace(0, len(rows) - 1, 16, dtype=int)]
+            yield from zip(
+                trace["obs"][ids], bits[ids - 1], bits[ids], experts[ids], strict=True
+            )
+
+
 def fixtures(cart):
     f = np.load(HERE / "probes.npz")
     w = cart.memory
@@ -68,6 +82,10 @@ def fixtures(cart):
             state = np.zeros(128, "i1")
             state[:2] = prior.view("i1")
             add(screen, state)
+    for screen, prior, _, _ in frontier_probes():
+        state = np.zeros(128, "i1")
+        state[:2] = prior.view("i1")
+        add(screen, state)
     return np.stack(screens), np.stack(states)
 
 

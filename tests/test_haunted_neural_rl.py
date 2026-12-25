@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -15,11 +16,13 @@ import torch
 from gbxcule.rl import blood_cuda
 from gbxcule.rl import haunted_sm83 as hw
 from gbxcule.rl.blood_haunted_env import HauntedEnv
+from gbxcule.rl.haunted_spec import gumbel_table
 from gbxcule.rl.haunted_verify import apply_bps, apply_ips, blank_sram, boot, word
 from tools.haunted_neural_rl import CHECKPOINT, HERE
 from tools.haunted_neural_rl.ablate import (
     compare,
     fixtures,
+    frontier_probes,
     native,
     reference,
     tensor,
@@ -37,8 +40,10 @@ from tools.haunted_neural_rl.model import (
     update,
 )
 from tools.haunted_neural_rl.native import Check, blood, pyboy
+from tools.haunted_neural_rl.packed import activation, tables, trits
 
-RELEASE = "d23486009687e48a95db98c8c7491f502416c8c987e08016f64655f89bfce076"
+RELEASE = "69549b364273dec37937fc47421575277da850f631d591207e5c6b06811c480b"
+FIVE_BADGES = "d23486009687e48a95db98c8c7491f502416c8c987e08016f64655f89bfce076"
 LEGACY = "b2e0c286f2ff2733f34992aa95b39a7bf9a3fa0e573dd62e7875b0858227ceb6"
 
 
@@ -64,6 +69,23 @@ def test_gates_have_gradients_and_never_decay():
         assert parameter.grad is not None and parameter.grad.abs().sum() > 0
 
 
+def test_all_four_trit_products():
+    # Exhaust all signed inputs, weights and thresholded hidden nibbles.
+    lut = dict(tables())
+    weights = np.array(list(product((-1, 0, 1), repeat=4)))
+    columns = trits(weights)
+    assert len(np.unique(columns)) == 81
+    for vector in weights:
+        page, op = activation(vector, 0)[2:]
+        assert op in (0x86, 0x96)
+        row = np.frombuffer(lut[page << 8], "i1")[columns]
+        np.testing.assert_array_equal(row if op == 0x86 else -row, weights @ vector)
+    for nibble in range(16):
+        bits = np.array([int(c) for c in f"{nibble:04b}"])
+        row = np.frombuffer(lut[(0x7F - nibble) << 8], "i1")[columns]
+        np.testing.assert_array_equal(row, weights @ bits)
+
+
 def test_bank_isolation():
     with np.load(CHECKPOINT / "memory.npz") as w:
         for name in ("up", "head", "value", "gate"):
@@ -85,10 +107,10 @@ def test_frozen_checkpoint_and_compaction(artifact, tmp_path):
     for name in ("memory.npz", "gates.npz"):
         shutil.copy(CHECKPOINT / name, tmp_path / name)
     original = compile_cart(tmp_path / "packed.gb", tmp_path)
-    assert original.build.banks_used == 118
+    assert original.build.banks_used == 85
     assert (
         hashlib.sha256(original.build.rom).hexdigest()
-        == "60a4f4f3279af5cc4628104f266bc1f442e7150e69f9a0a53ccd6298e8be3d2f"
+        == "8113f310bfcd857015fadd915d442e0547f2fb5249b43acbd1bd30c3ad797ee0"
     )
     full = artifact.memory
     for key, value in original.memory.items():
@@ -96,6 +118,23 @@ def test_frozen_checkpoint_and_compaction(artifact, tmp_path):
         if key == "gate":
             assert np.argwhere((current[: len(value)] != value).any(-1)).tolist() == [
                 [51, 32]
+            ]
+        else:
+            np.testing.assert_array_equal(
+                value,
+                current if current.shape == value.shape else current[: len(value)],
+            )
+    shutil.copy(CHECKPOINT / "extension.npz", tmp_path / "extension.npz")
+    compact = compile_cart(tmp_path / "five.gb", tmp_path)
+    assert compact.build.banks_used == 175
+    assert hashlib.sha256(compact.build.rom).hexdigest() == (
+        "b0f3db64688e6a0209c1ffa4e46be2e17972e5b163b5b1610e8f7030f4aa6582"
+    )
+    for key, value in compact.memory.items():
+        current = full[key]
+        if key == "gate":
+            assert np.argwhere((current[: len(value)] != value).any(-1)).tolist() == [
+                [416, 55]
             ]
         else:
             np.testing.assert_array_equal(
@@ -116,7 +155,12 @@ def test_image_and_patch_roundtrips(artifact):
     assert len(rom) == 8 * 1024 * 1024
     assert rom[0x147:0x14A] == bytes([0x1B, 8, 4])
     assert hw.SRAM_BANK == 4 and hw.SRAM_SIZE == 128 * 1024
-    assert artifact.build.banks_used == 405
+    assert artifact.build.banks_used == 365
+    # Large directories spill past the sampler. Even its zero high bytes
+    # affect stochastic decisions on a later latch transition.
+    sampler = np.asarray(gumbel_table(0.17), dtype="<i2").view("u1").reshape(-1, 2)
+    base = hw.DRIVER * hw.BANK + 0x3900
+    assert rom[base : base + 512] == sampler.T.tobytes()
     red = Path("red.gb").read_bytes()
     assert apply_bps(red, hw.bps_patch(red, artifact.build)) == rom
     assert apply_ips(red, hw.ips_patch(red, artifact.build)) == rom
@@ -173,7 +217,7 @@ def test_extended_traces(suffix, prefix):
         np.load(traces / f"confirm{suffix}.npz") as old,
         np.load(traces / f"audit{suffix}.npz") as live,
     ):
-        assert str(live["rom"]) == RELEASE
+        assert str(live["rom"]) == FIVE_BADGES
         assert hashlib.sha256(live["inputs"].tobytes()).hexdigest() == str(
             live["input_digest"]
         )
@@ -245,6 +289,98 @@ def test_extended_traces(suffix, prefix):
         i = np.flatnonzero(live["badges"] & 8)[0]
         assert live["area"][i] == 134 and live["frame"][i] == events["erika"]
         assert live["expert"].max() > 255
+
+
+@pytest.mark.parametrize(
+    ("suffix", "prefix"), [("P_hold22", 78172), ("B_hold18", 78210)]
+)
+def test_frontier_traces(suffix, prefix):
+    traces = HERE / "traces"
+    with (
+        np.load(traces / f"audit{suffix}.npz") as old,
+        np.load(traces / f"ascent{suffix}.npz") as live,
+    ):
+        assert str(live["rom"]) == RELEASE
+        assert hashlib.sha256(live["inputs"].tobytes()).hexdigest() == str(
+            live["input_digest"]
+        )
+        assert live["release"].sum() >= 215
+        assert np.all(np.diff(live["frame"]) > 0)
+        assert live["ticks"].max() * 64 <= 108000
+        for key in old.files:
+            if old[key].ndim:
+                np.testing.assert_array_equal(old[key][:prefix], live[key][:prefix])
+        assert np.any(old["latches"][prefix] != live["latches"][prefix])
+        events = json.loads(str(live["milestones"]))
+        ordered = [
+            "hm04",
+            "left_warden",
+            "fresh_water",
+            "saffron",
+            "silph",
+            "card_key",
+            "silph_7f",
+            "silph_rival",
+            "lapras",
+            "surf",
+            "strength",
+            "silph_11f",
+            "silph_giovanni",
+            "silph_victory",
+            "saffron_gym",
+            "sabrina",
+            "diglett_cave",
+            "pallet_return",
+            "route21",
+            "cinnabar",
+            "mansion",
+            "secret_key",
+            "cinnabar_gym",
+            "blaine",
+            "viridian_gym",
+            "giovanni",
+            "route22",
+            "route22_rival",
+            "route22_victory",
+            "route23",
+            "victory_road",
+            "strength_active",
+            "victory_2f",
+        ]
+        assert np.all(np.diff([events[k] for k in ordered]) > 0)
+        party = live["party"]
+        assert party.shape == (len(live["frame"]), 8)
+        assert party[-1, :3].tolist() == [2, 180, 19]
+        assert {57, 70} <= set(party[-1, 3:7])
+        assert not party[:, -1].any()
+        for key, area, condition in (
+            ("fresh_water", 126, (live["bag"] == 60).any(1)),
+            ("card_key", 210, (live["bag"] == 48).any(1)),
+            ("lapras", 212, party[:, 2] == 19),
+            ("surf", 212, (party[:, 3:7] == 57).any(1)),
+            ("strength", 212, (party[:, 3:7] == 70).any(1)),
+            ("sabrina", 178, live["badges"] & 32),
+            ("secret_key", 216, (live["bag"] == 43).any(1)),
+            ("blaine", 166, live["badges"] & 64),
+            ("giovanni", 45, live["badges"] & 128),
+        ):
+            i = np.flatnonzero(condition)[0]
+            assert live["frame"][i] == events[key] and live["area"][i] == area
+        assert live["badges"][-1] == 255
+        assert live["expert"].max() > 1700
+        assert live["obs"].shape == (len(party), 138)
+        np.testing.assert_array_equal(live["obs"][:, 135], live["release"])
+        field = live["field"]
+        assert field.shape == (len(party), 2)
+        for key, area, condition in (
+            ("surf_crossing", 32, field[:, 0] == 2),
+            ("route22_rival", 33, live["battle"] == 2),
+            ("strength_active", 108, field[:, 1] & 1),
+            ("victory_2f", 194, live["badges"] == 255),
+        ):
+            i = np.flatnonzero((live["area"] == area) & condition.astype(bool))[0]
+            assert live["frame"][i] == events[key]
+        assert live["area"][-1] == 194 and live["hp"][-1] > 0
 
 
 def controls():
@@ -319,9 +455,13 @@ def check_ablations(actual, removed):
     assert e[43:47].tolist() == [47] * 4
     assert h[43:47, :2].view("u1").tolist() == [[122, 7], [139, 247]] * 2
     with np.load(HERE / "late_probes.npz") as probes:
-        np.testing.assert_array_equal(e[47:], probes["experts"])
-        np.testing.assert_array_equal(h[47:, :2].view("u1"), probes["post"])
-        assert e[47:].max() > 255
+        end = 47 + len(probes["experts"])
+        np.testing.assert_array_equal(e[47:end], probes["experts"])
+        np.testing.assert_array_equal(h[47:end, :2].view("u1"), probes["post"])
+        assert e[47:end].max() > 255
+    for i, (_, _, post, expert) in enumerate(frontier_probes(), start=end):
+        np.testing.assert_array_equal(h[i, :2].view("u1"), post)
+        assert e[i] == expert
     assert e[40:43].tolist() == [8, 8, 0] and h[40, 96] == 0
     assert y.argmax(1)[24:40].tolist() == ([1] * 16 if removed else [5, 1, 1, 1] * 4)
 
