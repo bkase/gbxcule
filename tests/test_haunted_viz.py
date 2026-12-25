@@ -217,7 +217,12 @@ def test_release_ledger_preserves_probes_and_source_objects():
     from tools.haunted_viz.experiments import SOURCES, measurements
 
     rows = measurements()
-    assert Counter(r["group"] for r in rows) == {"Wave 1": 151, "W2": 554, "HoF": 110}
+    assert Counter(r["group"] for r in rows) == {
+        "Wave 1": 151,
+        "Wave 2": 131,
+        "W2": 554,
+        "HoF": 110,
+    }
     for group, path in SOURCES.items():
         logged = [r for r in rows if r["group"] == group]
         for n, (r, line) in enumerate(
@@ -225,7 +230,8 @@ def test_release_ledger_preserves_probes_and_source_objects():
         ):
             assert r["source"] == f"{path}:{n}"
             assert r["values"] == json.loads(line)
-    assert sum(r["section"] == "diagnostic" for r in rows) == 56
+    assert sum(r["section"] == "diagnostic" and r["group"] == "HoF" for r in rows) == 56
+    assert sum(r["section"] == "diagnostic" for r in rows) == 71
     assert {
         r["values"]["mode"]
         for r in rows

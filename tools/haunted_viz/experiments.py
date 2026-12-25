@@ -12,7 +12,13 @@ from typing import Any
 
 from tools.haunted_viz.hof import LEDGER, W2, WAVE
 
-SOURCES = {"Wave 1": WAVE / "experiments.jsonl", "W2": W2, "HoF": LEDGER}
+WAVE2 = Path("tools/haunted_wave2/experiments.jsonl")
+SOURCES = {
+    "Wave 1": WAVE / "experiments.jsonl",
+    "Wave 2": WAVE2,
+    "W2": W2,
+    "HoF": LEDGER,
+}
 Row = dict[str, Any]
 SERIES = {
     "HAUNTED_CARTRIDGE": "H1",
@@ -20,6 +26,7 @@ SERIES = {
     "HAUNTED_SCALING": "H3",
     "HAUNTED_COLDBOOT": "H4",
     "HAUNTED_EXPERIMENTS": "Wave 1 notes",
+    "HAUNTED_WAVE2": "Wave 2 notes",
     "HAUNTED_ARCH_LAB": "W2 notes",
     "HAUNTED_HOF": "HoF notes",
     "CUDA_LIVE": "PTX",
@@ -283,6 +290,14 @@ def measurements() -> list[Row]:
                         f"{rates['brock']} Boulder · "
                         f"{rates['misty']} Cascade"
                     )
+            elif group == "Wave 2":
+                name = str(r.get("name") or kind or f"wave2-{n}")
+                kind = str(kind or "experiment")
+                summary = r.get("outcome") or r.get("hypothesis") or summary
+                if r.get("status") in ("failed", "invalid"):
+                    result = "Failed"
+                elif r.get("status") == "partial":
+                    result = "Mixed"
             elif group == "W2":
                 cpu = r["backend"]
                 if kind == "scale":
