@@ -42,3 +42,28 @@ The Safari probes acquired Gold Teeth, traded them at the Warden's house,
 and collected HM03 and HM04. The screen policy threw balls only at the
 Kangaskhan name in the eastern grass. The first successful probe needed six
 admissions after the HM trip. Encounter and catch times vary.
+
+## Saffron through Indigo
+
+The final switch on Victory Road makes a useful test of screen-only control.
+A trainer and a wall are both present in the usual place when the 3F
+boulder lands on 2F. Walking directly left from the landing tile leaves the
+boulder behind. Stage 172 takes the path around its southern side. The
+next expert pushes west until the end of the wall is visible. Earlier
+stages use the same pattern of pushing in a straight line to a visible
+turn, then approaching from a new direction.
+
+The Silph and gym probes found three other ambiguous screens. A door may
+look almost unchanged after opening, the Kanto gym assistant can step into
+a narrow corridor, and a dialogue over water must take priority over
+steering. The policy checks the changed door tile, revisits Viridian Gym
+to restore the trainer positions and hands the sea trainer text to the
+battle rules. The 3F Silph rival can knock out Venusaur. The party screen
+then selects Kangaskhan and its attacks until healing or a blackout.
+
+Build an reached Sabrina in all three Blood cold runs. Clean, fixed and
+periodic earned Marsh on frames 1,576,880, 1,407,956 and 1,292,280
+respectively. Mean active M-cycles were 10,705, 10,644 and 10,668.
+Those runs still stalled on water or in the Cinnabar gym. Subsequent
+continuation tests reached eight badges, cleared Victory Road and healed
+at Indigo. The ledger retains the earlier failures separately.
