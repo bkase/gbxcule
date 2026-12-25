@@ -222,6 +222,8 @@ def test_release_ledger_preserves_probes_and_source_objects():
         "Wave 2": 131,
         "W2": 554,
         "HoF": 110,
+        "Neural Arch": 510,
+        "Neural RL": 1987,
     }
     for group, path in SOURCES.items():
         logged = [r for r in rows if r["group"] == group]

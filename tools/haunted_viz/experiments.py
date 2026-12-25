@@ -13,11 +13,15 @@ from typing import Any
 from tools.haunted_viz.hof import LEDGER, W2, WAVE
 
 WAVE2 = Path("tools/haunted_wave2/experiments.jsonl")
+NEURAL_ARCH = Path("tools/haunted_neural/experiments.jsonl")
+NEURAL_RL = Path("tools/haunted_neural_rl/experiments.jsonl")
 SOURCES = {
     "Wave 1": WAVE / "experiments.jsonl",
     "Wave 2": WAVE2,
     "W2": W2,
     "HoF": LEDGER,
+    "Neural Arch": NEURAL_ARCH,
+    "Neural RL": NEURAL_RL,
 }
 Row = dict[str, Any]
 SERIES = {
@@ -29,6 +33,9 @@ SERIES = {
     "HAUNTED_WAVE2": "Wave 2 notes",
     "HAUNTED_ARCH_LAB": "W2 notes",
     "HAUNTED_HOF": "HoF notes",
+    "NEURAL_HOPFIELD_LAB": "Neural Arch notes",
+    "NEURAL_COMPACT_ARCH": "Neural Compact notes",
+    "NEURAL_RL_LAB": "Neural RL notes",
     "CUDA_LIVE": "PTX",
     "NO_PYTORCH": "Native PPO",
     "KANTO": "Kanto",
@@ -298,6 +305,25 @@ def measurements() -> list[Row]:
                     result = "Failed"
                 elif r.get("status") == "partial":
                     result = "Mixed"
+            elif group in ("Neural Arch", "Neural RL"):
+                name = str(
+                    r.get("name")
+                    or " · ".join(
+                        str(r[k])
+                        for k in ("model", "backend", "start", "kind")
+                        if k in r
+                    )
+                    or kind
+                    or f"{group.lower().replace(' ', '_')}-{n}"
+                )
+                kind = str(kind or "experiment")
+                summary = r.get("outcome") or r.get("hypothesis") or summary
+                if r.get("status") in ("failed", "invalid"):
+                    result = "Failed"
+                elif r.get("status") == "partial":
+                    result = "Mixed"
+                elif r.get("hall_of_fame") or r.get("hof_frame"):
+                    result = "Worked"
             elif group == "W2":
                 cpu = r["backend"]
                 if kind == "scale":
