@@ -1,5 +1,7 @@
 # Haunted Neural Red homepage
 
+[Open Ghostcart](https://ghostcart.bkase.app/) or build a local copy.
+
 The drop area takes a clean US Pokémon Red ROM and returns a new
 `haunted_neural_red.gb` file. All processing happens in the visitor's browser.
 The page includes the IPS patch, fonts, model and illustrations. It never
@@ -37,6 +39,60 @@ For static hosting, use only `target/haunted-site/index.html` and the optional
 file embeds the video for offline use. Keep generated pages, ROMs, patches
 and videos out of source control.
 
+## Ghostcart on Cloudflare
+
+The [Alchemy stack](deploy/alchemy.run.ts) attaches `ghostcart.bkase.app` to
+the `ghostcart` Worker. Cloudflare serves the HTML as a static asset. The
+[media handler](deploy/worker.ts) serves only `/film.mp4` from the private
+`ghostcart-media` R2 bucket. Byte ranges let the player seek in the 1080p film.
+The patcher uses the same code as the offline copy.
+
+Build the release and prepare the single public asset from the repository root.
+
+```sh
+uv run --no-sync python tools/haunted_site/build.py --stream --dest tools/haunted_site/deploy/public
+```
+
+The production directory on the MacBook is `~/Documents/ghostcart-deploy`.
+Run Alchemy there with the personal Cloudflare profile for `bkase.app`.
+Copy the updated deployment sources and built HTML into that directory,
+preserving its local `.alchemy/` state. Keep credentials outside `public/`.
+For a page-only update run the checks, inspect the plan and deploy.
+
+```sh
+cd ~/Documents/ghostcart-deploy
+bun install --frozen-lockfile
+bun run check
+bun run plan --profile personal
+bun run deploy --profile personal
+```
+
+### Publishing a film
+
+The page supplies its own English WebVTT captions. An additional embedded
+subtitle track in the MP4 can prevent playback in WebKit. Remux the release
+without re-encoding the audio or video.
+
+```sh
+ffmpeg -i Haunted-Neural-Red-v2.mp4 -map 0:v:0 -map 0:a:0 -movflags +faststart \
+  -c copy Haunted-Neural-Red-v2-web.mp4
+```
+
+For a new deployment create the bucket first, upload the reviewed web copy
+once, then deploy the site.
+
+```sh
+bun run deploy --profile personal --include Films
+bun run upload /path/to/Haunted-Neural-Red-v2-web.mp4
+bun run deploy --profile personal
+```
+
+The [uploader](deploy/upload.ts) reads `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_API_TOKEN` from the environment and verifies the film against
+[its SHA-256](deploy/film.ts) before sending it. To replace the film,
+update the digest, upload the new MP4, then deploy. Each release reads its own
+object key, so an earlier Worker version can still play its original video.
+
 ## Browser checks
 
 The optional Playwright tests use the local ROM and compare actual downloads
@@ -52,7 +108,11 @@ node check.mjs
 BROWSER=firefox node check.mjs
 BROWSER=webkit node check.mjs
 node check.mjs ../../target/Haunted-Neural-Red.html
+node check.mjs --production
 ```
+
+The production check compares the live HTML to `deploy/public/index.html`,
+tests seeking to 1:45 and blocks network access before selecting a ROM.
 
 ## Art
 

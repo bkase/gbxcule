@@ -58,10 +58,12 @@ def page(film: bool) -> str:
     return text
 
 
-def build(dest: Path, film: Path | None, portable: Path | None):
+def build(
+    dest: Path, film: Path | None, portable: Path | None, *, stream: bool = False
+):
     if film and not film.is_file():
         raise SystemExit(f"Missing film {film}")
-    site = page(film is not None)
+    site = page(stream or film is not None)
     dest.mkdir(exist_ok=True, parents=True)
     if film and film.resolve() != (dest / "film.mp4").resolve():
         shutil.copyfile(film, dest / "film.mp4")
@@ -79,7 +81,15 @@ def build(dest: Path, film: Path | None, portable: Path | None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dest", type=Path, default=DEST)
-    parser.add_argument("--film", type=Path, help="Optional H.264 film for the player")
+    movie = parser.add_mutually_exclusive_group()
+    movie.add_argument("--film", type=Path, help="Optional H.264 film for the player")
+    movie.add_argument(
+        "--stream",
+        action="store_true",
+        help="Load film.mp4 from the Cloudflare Worker without copying a film",
+    )
     parser.add_argument("--portable", type=Path, help="Also bundle the film inline")
     args = parser.parse_args()
-    build(args.dest, args.film, args.portable)
+    if args.stream and args.portable:
+        parser.error("Use --film to embed the video in a portable page.")
+    build(args.dest, args.film, args.portable, stream=args.stream)

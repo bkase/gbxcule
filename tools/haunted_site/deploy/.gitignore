@@ -1,0 +1,4 @@
+.alchemy/
+.env*
+public/
+*.mp4

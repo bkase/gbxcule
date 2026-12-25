@@ -1,5 +1,9 @@
 # GBxCuLE
 
+**[Play Haunted Neural Red at ghostcart.bkase.app](https://ghostcart.bkase.app/)**.
+Bring your own US Pokémon Red ROM. The patch runs in your browser.
+Watch the cartridge play, then hold SELECT to take over.
+
 A high-throughput vectorized Game Boy emulator and reinforcement learning stack built in **Blood + Blackwell `sm_121` CUDA**, paired with a **Sharp SM83 neural compiler** that runs full Pokémon Red policies natively on a 1989 Game Boy cartridge.
 
 - **147,850 SPS / 3.55M emulated FPS** live on Pokémon Red across **32,768 parallel Game Boys** on a single NVIDIA DGX Spark GB10 GPU (**90,838 SPS / 2.18M FPS** on a diverged 6-map battle mix).
