@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,7 +20,12 @@ def _edit(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new))
 
 
-def instrument(symbols: dict[str, int], runner: Path = RUNNER) -> None:
+def instrument(
+    symbols: dict[str, int],
+    runner: Path = RUNNER,
+    *,
+    configure: Callable[[Path], None] | None = None,
+) -> None:
     """Count T-cycles at the very same entry/exit PCs as haunted_verify.Probe.
 
     No writes to emulated memory. Disable instruction folding for timing
@@ -105,6 +111,8 @@ def instrument(symbols: dict[str, int], runner: Path = RUNNER) -> None:
         {marker}""",
         )
         _edit(cpu, "if budget > 8 && cycles == 0", "if budget > 70224 && cycles == 0")
+        if configure is not None:
+            configure(root)
         subprocess.run(["blood", "load", "."], cwd=root, check=True)
         subprocess.run(
             [
