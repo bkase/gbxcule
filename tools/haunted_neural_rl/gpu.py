@@ -19,6 +19,7 @@ from tools.haunted_wave2 import DEFAULT
 from tools.haunted_wave2.rollout import COLUMNS
 
 from . import CHECKPOINT, HERE, ROOT, log
+from .extension import load_memory
 from .model import Memory, Policy, forward, recall, unpack
 
 LOCK = Path("/tmp/t3-gb10-gpu.lock")
@@ -150,7 +151,7 @@ def rollout(args):
         # Replay the same native teaching observation in both arms. Erase
         # just two bytes in the control. Future writes remain enabled.
         t = load_checkpoint(DEFAULT)[1]
-        w = dict(np.load(CHECKPOINT / "memory.npz"))
+        w = load_memory(CHECKPOINT)
         w.update(np.load(CHECKPOINT / "gates.npz"))
         z = np.load(HERE / "probes.npz")
         h = forward(t, w, z["captain"][0], z["old"])[2]
@@ -163,12 +164,11 @@ def rollout(args):
             f"Paired post-Cut cabin intervention, {args.cabin} the two latch bytes"
         )
     elif args.policy:
-        path = (
-            CHECKPOINT / "memory.npz"
+        w = (
+            load_memory(CHECKPOINT)
             if args.policy == "release"
-            else ROOT / f"{args.policy}.npz"
+            else dict(np.load(ROOT / f"{args.policy}.npz"))
         )
-        w = dict(np.load(path))
         model = Memory(w)
         hypothesis = "Evaluate associative recall and collect on-policy corrections"
         # Restore the private code exclusively by replaying past screens.

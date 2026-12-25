@@ -15,8 +15,9 @@ from gbxcule.rl.haunted_verify import boot, word
 from tools.haunted_wave2 import HERE as WAVE2
 
 from . import CHECKPOINT, HERE, log
+from .extension import load_memory
 from .link import compile_cart
-from .model import Policy, forward, pack
+from .model import BASE, Policy, expert_id, forward, pack
 
 
 def fixtures(cart):
@@ -46,7 +47,7 @@ def fixtures(cart):
     # tens glyph in each of four held-out historical stall observations.
     data = np.load(WAVE2 / "traces/observations.npz")
     late = healed.copy()
-    late[:2] = np.frombuffer(pack(w["context"][-1]).to_bytes(2, "little"), "i1")
+    late[:2] = np.frombuffer(pack(w["context"][84 - BASE]).to_bytes(2, "little"), "i1")
     for h in (data["context"], late):
         for raw in data["pp"]:
             for tens in (127, 247, 248, 249):
@@ -62,6 +63,11 @@ def fixtures(cart):
     # Same winning associative rows on premature and legitimate transitions.
     for screen in f["ambiguous"]:
         add(screen, f["gym"])
+    with np.load(HERE / "late_probes.npz") as captured:
+        for screen, prior in zip(captured["obs"], captured["prior"], strict=True):
+            state = np.zeros(128, "i1")
+            state[:2] = prior.view("i1")
+            add(screen, state)
     return np.stack(screens), np.stack(states)
 
 
@@ -80,6 +86,15 @@ def tensor(model, x, h, device):
 
 
 def native(cart, x, h):
+    # Keep injections within the early boot window. On a longer run the
+    # game can interrupt a capture and restart the same input twice.
+    batches = [
+        _native_batch(cart, x[i : i + 47], h[i : i + 47]) for i in range(0, len(x), 47)
+    ]
+    return tuple(np.concatenate(z) for z in zip(*batches, strict=True))
+
+
+def _native_batch(cart, x, h):
     g = boot(cart.build.rom, "ff")
     m = g.memory
     rows = []
@@ -103,8 +118,13 @@ def native(cart, x, h):
             if count == len(rows):
                 continue
             assert count == len(rows) + 1 and d[256:] == x[len(rows)].tobytes()
+            prior = int.from_bytes(h[len(rows), :2].tobytes(), "little")
             rows.append(
-                (np.frombuffer(d[160:176], "<i2"), d[4], np.frombuffer(d[32:160], "i1"))
+                (
+                    np.frombuffer(d[160:176], "<i2"),
+                    expert_id(cart.memory, d[4], prior),
+                    np.frombuffer(d[32:160], "i1"),
+                )
             )
             if len(rows) == len(x):
                 break
@@ -128,8 +148,8 @@ def compare(expected, actual):
 def without_pp(root):
     # Remove the additional PP memory from the Hopfield competition.
     # All other weights, gates and observations are held constant.
-    base = dict(np.load(CHECKPOINT / "memory.npz"))
-    base["coarse"][-1].fill(0)
+    base = load_memory(CHECKPOINT)
+    base["coarse"][84 - BASE].fill(0)
     np.savez(root / "memory.npz", **base)
     (root / "gates.npz").write_bytes((CHECKPOINT / "gates.npz").read_bytes())
     return compile_cart(root / "ablated.gb", root)

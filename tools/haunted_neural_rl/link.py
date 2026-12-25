@@ -14,7 +14,8 @@ from tools.haunted_wave2 import DEFAULT
 from tools.haunted_wave2.link import ShipLink
 
 from . import CHECKPOINT, ROM
-from .model import BASE, DIM, GAIN, HIDDEN, LATCHES, STATE_GAIN, pack, unpack
+from .extension import load_memory
+from .model import BASE, DIM, GAIN, HIDDEN, LATCHES, STATE_GAIN, pack, slot, unpack
 
 QUERY, WINNER = 0xA750, 0xA752
 ENTRY = 0x6800
@@ -83,14 +84,15 @@ class NeuralLink(ShipLink):
         # occupied, the recurrent path needs only the raw hardware capture.
         start = 0x6000 + len(self.check())
         a = _Asm(start)
-        a.emit(_ld(BITS), 0x21, _word(BITS + 1), 0xB6, 0xC2, _word(ENTRY))
+        # LD A,[HL+] saves two cycles on the taken path, paid back on a miss.
+        a.emit(0x21, _word(BITS), 0x2A, 0xB6, 0xC2, _word(ENTRY), delay(2))
         # Sixteen cycles recovered by reusing H across nine embedding reads.
         a.emit(0x26, 0x70)
         for j in range(9):
             a.emit(_ld(hw.OBS + j), 0x6F, 0x7E, _st(hw.EMBED + j))
         a.emit(_jp(start + 90))
         assert a.here <= start + 90
-        # JP NZ not taken = 3, OR [HL] = 2, LD HL = 3, LD A = 4.
+
         self.put(hw.DRIVER, start, a.finish())
 
     def row(self, data, scale=0, fixup=0):
@@ -194,7 +196,7 @@ class NeuralLink(ShipLink):
             a.label("keep")
             self.row(a.finish())
 
-    def conditional_write(self, e, a, page):
+    def conditional_write(self, e, a, page, offset):
         # This expert has a single destination. Compile the two-stage key
         # into per-row (token, column) lookups. The usual HOLD and accepted
         # write each take 30 cycles. A rejected write takes ten more.
@@ -206,8 +208,8 @@ class NeuralLink(ShipLink):
         dest = np.unique(bits[token != 0], axis=0)
         assert len(dest) == 1 and self.chunk == 0 and page + 1 < 0x5F
         code = pack(dest[0])
-        self.put(self.bank, page << 8, token.tobytes())
-        self.put(self.bank, (page + 1) << 8, col.tobytes())
+        self.put(self.bank, (page << 8) + offset, token.tobytes())
+        self.put(self.bank, ((page + 1) << 8) + offset, col.tobytes())
         # L holds the winner. Token zero encodes no write.
         a.emit(
             0x26,
@@ -238,27 +240,39 @@ class NeuralLink(ShipLink):
             + _jp(resume),
         )
 
-    def readout(self, e):
+    def readout(self, e, offset, shared=None):
         """Read ternary values by column. Compute every hidden unit and logit."""
-        self.new_bank()
+        self.chunk = 0
         w = self.weights
         assert DIM + 4 <= 32 and w["keys"].shape[1] <= 256
         page = 0x40
         for col in w["value"][e].T:
-            self.put(self.bank, page << 8, col.tobytes())
+            self.put(self.bank, (page << 8) + offset, col.tobytes())
             page += 1
-        self.loc = 0x6000
         a = _Asm()
-        a.emit(_ld(WINNER), 0x6F, _set(hw.NEXT_EXPERT, BASE + e))
+        a.emit(_ld(WINNER), 0x6F, _set(hw.NEXT_EXPERT, slot(BASE + e)))
+        if shared is not None:
+            # Same trained projection, independent embedding columns and
+            # published identity. Spend four of the HOLD padding cycles on
+            # JP so that the shared arithmetic sees exactly the same phase.
+            a.emit(_ld(QUERY), _st(PENDING), 0x03, 0x0B, 0, 0, 0)
+            a.emit(_ld(QUERY + 1), _st(PENDING + 1), 0, 0, 0, _jp(shared))
+            self.row(a.finish())
+            return shared
         if "confirm" in w and w["confirm"][e].any():
-            self.conditional_write(e, a, page)
+            self.conditional_write(e, a, page, offset)
+        elif not w["gate"][e].any():
+            # A whole expert of learned HOLD commands. Keep the original
+            # 2 x 15 M-cycles without storing four columns of constants.
+            for i in range(2):
+                a.emit(_ld(QUERY + i), _st(PENDING + i), 0x03, 0x0B, 0, 0, 0)
         else:
             for i in range(2):
                 cmd = w["gate"][e, :, 8 * i : 8 * i + 8]
                 for mask in (cmd >= 0, cmd > 0):
                     self.put(
                         self.bank,
-                        page << 8,
+                        (page << 8) + offset,
                         np.packbits(mask, axis=1, bitorder="little").tobytes(),
                     )
                     page += 1
@@ -266,6 +280,7 @@ class NeuralLink(ShipLink):
                     _ld(QUERY + i), 0x26, page - 2, 0xA6, 0x24, 0xB6, _st(PENDING + i)
                 )
         self.row(a.finish())
+        body = self.loc
         for j, col in enumerate(w["up"][e].T):
             # Deadline checks may clobber A and B. Reload the winner.
             a = _Asm()
@@ -293,43 +308,57 @@ class NeuralLink(ShipLink):
             self.row(a.finish())
         self.write(self.check() + self.far(hw.DRIVER, 0x4800))
 
+        return body
+
     def expansion(self):
         w = self.weights
         n = len(w["keys"])
-        assert n + BASE <= 256
+        assert n <= 448
         self.new_bank()
         self.chunk = 0
         code = int(w["initial"])
         self.write(_set(QUERY, code & 255) + _set(QUERY + 1, code >> 8))
-        # The least significant latch selects a directory. Reuse HL from
-        # input_stage. The four saved cycles pay for RRCA and JP C, keeping
-        # the original path cycle-exact when a new directory is installed.
-        first = self.far(self.bank, self.loc)
-        split = int(np.count_nonzero(w["context"][:, 0] == 0))
-        assert not w["context"][:split, 0].any() and w["context"][split:, 0].all()
-        self.directory(0, split)
-        if split < n:
+        # The original codebook has bit eight set. On these queries the
+        # three extra cycles of RRCA/JR NC are paid for by input_stage
+        # and switching the low-bit test from JP C to JR C.
+        ctx = w["context"]
+        legacy = int(ctx[:, 8].sum())
+        split = int(np.count_nonzero(ctx[:legacy, 0] == 0))
+        assert ctx[:legacy, 8].all() and not ctx[legacy:, 8].any()
+        assert not ctx[:split, 0].any() and ctx[split:legacy, 0].all()
+        a = _Asm(ENTRY)
+        a.emit(0x3A, _st(QUERY + 1), 0x0F)
+        a.jump("more", 0x30)
+        a.emit(0x7E, _st(QUERY), 0x0F)
+        a.jump("second", 0x38)
+        a.emit(self.far(self.bank, self.loc))
+        branches = self.directory(0, split)
+        a.label("second")
+        if split < legacy:
             self.new_bank()
-            second = self.far(self.bank, self.loc)
-            self.directory(split, n)
-            self.put(
-                hw.DRIVER,
-                ENTRY,
-                bytes([0x3A])
-                + _st(QUERY + 1)
-                + bytes([0x7E])
-                + _st(QUERY)
-                + bytes([0x0F, 0xDA])
-                + _word(ENTRY + 21)
-                + first
-                + second,
-            )
-        else:
-            self.put(
-                hw.DRIVER,
-                ENTRY,
-                _ld(BITS) + _st(QUERY) + _ld(BITS + 1) + _st(QUERY + 1) + first,
-            )
+            a.emit(self.far(self.bank, self.loc))
+            branches.extend(self.directory(split, legacy))
+        a.label("more")
+        a.emit(0x7E, _st(QUERY))
+        lo = legacy
+        while lo < n:
+            code = pack(ctx[lo])
+            hi = lo + int((ctx == ctx[lo]).all(1).sum())
+            assert (ctx[lo:hi] == ctx[lo]).all() and hi - lo <= 40
+            # Small exact-code directories can share the final page table
+            # and bank. Reset row grouping at every external entry point.
+            # The bound includes score, check, dispatch, and reserve slack.
+            if self.loc + 400 * (hi - lo) + 32 > 0x8000:
+                self.new_bank()
+            self.chunk = 0
+            a.emit(_ld(QUERY), 0xFE, code & 255, 0x20, 16)
+            a.emit(_ld(QUERY + 1), 0xFE, code >> 8, 0x20, 9)
+            a.emit(self.far(self.bank, self.loc))
+            branches.extend(self.directory(lo, hi))
+            lo = hi
+        assert a.here < 0x7000
+        self.put(hw.DRIVER, ENTRY, a.finish())
+        self.pack_experts(branches)
 
     def directory(self, lo, hi):
         first = self.bank
@@ -344,13 +373,115 @@ class NeuralLink(ShipLink):
             self.write(_ld(WINNER) + bytes([0xFE, e, 0x20, 9]))
             branches.append((self.bank, self.loc))
             self.write(bytes(9))
-        for e, (bank, pc) in enumerate(branches, start=lo):
-            self.new_bank()
-            self.put(bank, pc, self.far(self.bank, self.loc))
-            self.attend(w["keys"][e], w["cols"][e])
-            self.reserve(9)
-            self.write(self.far(self.bank + 1, 0x6000))
-            self.readout(e)
+        return branches
+
+    def pack_experts(self, branches):
+        # Four sets of 64 rows share one 256-byte value page. Sorting by
+        # density and pairing opposite ends keeps the generated arithmetic
+        # within bank limits. Allocate the gated readouts separately.
+        w = self.weights
+        outputs = {}
+        density = np.count_nonzero(w["up"], (1, 2)) + np.count_nonzero(
+            w["head"], (1, 2)
+        )
+        gated = w["gate"].any((1, 2))
+        for active, width, start in ((True, 3, 0x6000), (False, 4, 0x5800)):
+            ids = np.flatnonzero(gated == active)
+            ids = ids[np.argsort(density[ids], kind="stable")]
+            groups = (len(ids) + width - 1) // width
+            if not groups:
+                continue
+            order = np.full((width, groups), -1)
+            order.flat[: len(ids)] = ids
+            order[1::2] = order[1::2, ::-1]
+            for group in order.T:
+                self.new_bank()
+                self.loc = start
+                bodies = {}
+                for position, e in enumerate(group):
+                    if e < 0:
+                        continue
+                    # Bound the unrolled code, including deadline checks.
+                    signature = (w["up"][e].tobytes(), w["head"][e].tobytes())
+                    shared = bodies.get(signature) if not active else None
+                    bound = 64 if shared is not None else 3 * int(density[e]) + 580
+                    if self.loc + bound + 9 > 0x8000:
+                        shared = None
+                        bodies.clear()
+                        self.new_bank()
+                        self.loc = start
+                    bank = self.bank
+                    outputs[e] = (position * 64, self.far(bank, self.loc))
+                    bodies[signature] = self.readout(e, position * 64, shared)
+                    assert self.bank == bank
+
+        # ShipLink moved these experts out of line. Entire interior banks
+        # between each fixed slot's entry and return are unreachable.
+        holes = [
+            bank
+            for (lo, _), (hi, _), _ in self.slots.values()
+            for bank in range(lo + 1, hi)
+        ]
+        bank = None
+        for e, (source, pc) in enumerate(branches):
+            if e % 2 == 0:
+                if holes:
+                    bank = holes.pop()
+                    assert not any(
+                        self.banks[bank - hw.DRIVER][hw.BANK_ENTRY - hw.BANK :]
+                    )
+                else:
+                    self.new_bank()
+                    bank = self.bank
+            assert bank is not None
+            addr = hw.BANK + (e % 2) * 8192
+            offset, dest = outputs[e]
+            blob, entry = self.packed_attention(e, addr, offset, dest)
+            assert len(blob) <= 8192
+            self.put(source, pc, self.far(bank, entry))
+            self.put(bank, addr, blob)
+
+    def packed_attention(self, e, addr, offset, dest):
+        """Pack each key once and share the dot product across all 64 rows.
+
+        Interrupts are masked in both invocation paths. Between checks only,
+        POP DE streams two ROM tokens at a time. Restore the private stack
+        before RET. Sorted columns let LD A,[HL+] serve consecutive inputs.
+        """
+        w = self.weights
+        order = np.argsort(w["cols"][e], kind="stable")
+        a = _Asm(addr)
+        a.emit(w["keys"][e][:, order].tobytes())
+        dot = a.here
+        a.emit(0xF9, 0x06, 0, 0x21, _word(hw.OBS))  # SP=HL, B=0
+        cycles = 3 + 6 + 2 + 2 + 3  # LD HL,key / CALL / LD SP / LD B / LD HL
+        col = 0
+        for i, k in enumerate(w["cols"][e, order]):
+            if not i % 2:
+                a.emit(0xD1)
+                cycles += 3
+            if k != col:
+                a.emit(0x2E, int(k))
+                cycles += 2
+            a.emit(0x2A, 0xBA if i % 2 else 0xBB, 0x20, 1, 0x04)
+            cycles += 6
+            col = int(k) + 1
+        # BFFE minus the three saved pairs and the CALL return address.
+        pad = 2 + 9 * len(order) - cycles - 3 - 4
+        if pad < 0:
+            raise ValueError("Too many discontiguous attention columns")
+        a.emit(0x31, _word(0xBFF6), delay(pad), 0xC9)
+        entry = a.here
+        for j in range(64):
+            # Preserve the old two inter-bank jumps and every LY check.
+            if j in (25, 50):
+                a.emit(delay(29))
+            a.emit(self.check(), 0x21, _word(addr + j * 70), 0xCD, _word(dot))
+            if j:
+                a.emit(_ld(hw.BEST), 0xB8, 0x30, 9)
+            a.emit(0x78, _st(hw.BEST), _set(WINNER, j + offset))
+        a.emit(dest)
+        return a.finish(), entry
 
 
 @dataclass
@@ -405,6 +536,21 @@ def validate(w):
         or not (codes == initial).all(-1).any()
     ):
         raise ValueError("Invalid latch codebook")
+    # A telemetry byte is scoped to one pre-decision context. The original
+    # split uses bit zero. Subsequent codes are arranged in contiguous groups.
+    legacy = int(w["context"][:, 8].sum())
+    if not w["context"][:legacy, 8].all() or np.any(
+        np.diff(w["context"][:legacy, 0].astype(int)) < 0
+    ):
+        raise ValueError("Invalid legacy directory order")
+    for code in codes:
+        rows = np.flatnonzero((w["context"] == code).all(1))
+        if not code[8] and (len(rows) > 40 or np.any(np.diff(rows) != 1)):
+            raise ValueError("Invalid extension directory")
+        if len({slot(i + BASE) for i in rows}) != len(rows):
+            raise ValueError("Ambiguous telemetry slot")
+    if "confirm" in w and w["confirm"].any((1, 2)).sum() > 1:
+        raise ValueError("Only one conditional readout is supported")
     gate = w["gate"]
     written = np.where(gate == 0, w["context"][:, None], gate > 0)
     if not (written[:, :, None] == codes).all(-1).any(-1).all():
@@ -418,8 +564,7 @@ def compile_cart(path=ROM, checkpoint=CHECKPOINT):
     cfg, t = load_checkpoint(DEFAULT)
     with np.load(checkpoint / "gates.npz") as z:
         weights = dict(z)
-    with np.load(checkpoint / "memory.npz") as z:
-        weights.update(z)
+    weights.update(load_memory(checkpoint))
     validate(weights)
     link = NeuralLink(cfg, t, weights)
     build = link.link(red)
