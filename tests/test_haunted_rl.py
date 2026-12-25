@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -138,7 +139,8 @@ def test_memory_distillation_needs_only_mentor_activations():
         assert round(float(h[0, -1]) / UNIT) == 8
 
 
-def test_cuda_obs_bit_exact_and_wram_invariant(lease):
+@pytest.mark.parametrize("compact", [False, True])
+def test_cuda_obs_bit_exact_and_wram_invariant(lease, compact):
     rng = np.random.default_rng(1401)
     n = 257
     data = rng.integers(0, 256, (n, 16896), dtype=np.uint8)
@@ -151,11 +153,13 @@ def test_cuda_obs_bit_exact_and_wram_invariant(lease):
     ram = torch.from_numpy(data).cuda()
     expected = np.stack(
         [
-            extract_obs(x[:8192], x[16384:16544], x[16640:], i % 8, i % 2)
+            extract_obs(
+                x[:8192], x[16384:16544], x[16640:], i % 8, i % 2, compact=compact
+            )
             for i, x in enumerate(data)
         ]
     )
-    obs = observe(ram, prev, release)
+    obs = observe(ram, prev, release, compact=compact)
     assert np.array_equal(obs.cpu().numpy(), expected)
     ram[:, 8192:16384].bitwise_not_()
     ram[:, :0x1800].bitwise_not_()
@@ -163,7 +167,7 @@ def test_cuda_obs_bit_exact_and_wram_invariant(lease):
     ram[:, 16544:16640].bitwise_not_()
     other = [16640 + i for i in range(256) if i not in (64, 66, 67, 74, 75)]
     ram[:, other] = ~ram[:, other]
-    assert torch.equal(obs, observe(ram, prev, release))
+    assert torch.equal(obs, observe(ram, prev, release, compact=compact))
     lease.tick()
 
 
@@ -429,3 +433,294 @@ def test_cuda_online_training_export_and_eval(lease, tmp_path, monkeypatch):
         assert group["rate"] == 0
         assert group["combat_max"]["party_level_sum"] == 5
         assert group["combat_max"]["blackouts"] == 0
+
+
+def test_cuda_select_bursts_pause_ghost_even_when_idle(lease):
+    n = 1024
+    injector = Injector(n, Noise(0.0, (1, 1), (10, 45), takeover=True), 114)
+    cmd = torch.full((n,), 6, dtype=torch.uint8, device="cuda")
+    reset = torch.ones(n, dtype=torch.bool, device="cuda")
+    injector.apply(cmd, reset)
+    reset.zero_()
+    cmd.fill_(7)
+    output = injector.apply(cmd, reset)
+    select = injector.select.bool().clone()
+    assert 0.4 < select.float().mean() < 0.6 and injector.human.all()
+    assert (output[injector.state[:, 3] == 4] == 7).all()
+    assert (injector.prev == 6).all()
+    duration = injector.state[:, 2].clone() + 1
+    assert duration.min() == 10 and duration.max() == 45
+    output = injector.apply(cmd, reset)
+    assert ((output == 0) & select).any()
+    for tick in range(3, 47):
+        injector.apply(cmd, reset)
+        ghost = duration >= tick
+        assert (injector.prev[ghost] == 6).all()
+        assert (injector.select[ghost].bool() == select[ghost]).all()
+        assert (injector.released[ghost].bool() == (duration[ghost] == tick)).all()
+    lease.tick()
+
+
+def test_cuda_generic_rewards_are_independent_of_quest_bits(lease):
+    if not Path("red.gb").exists():
+        pytest.skip("local ROM required")
+    env = HauntedEnv(4, seed=113, goal="kanto", compact=True, limit=3)
+    m = env.machine
+    ram = m.live.ram
+    w = ram[:, 8192:16384]
+    a = torch.zeros(4, device="cuda", dtype=torch.uint8)
+    # Every fresh event bit has the same value, including the parcel bit.
+    w[0, 0x174E] ^= 1
+    w[1, 0x1747] ^= 1
+    w[2, 0x1356] |= 2
+    w[3, 0x118C] += 1
+    assert torch.equal(env.obs, env._obs())
+    env._post(a)
+    torch.testing.assert_close(
+        env.reward, torch.tensor([0.2, 0.2, 100.0, 2.0], device="cuda")
+    )
+    env._post(a)
+    assert not env.reward.any()
+    # A live opponent going from full to zero HP pays damage + a KO once.
+    w[:, 0x1057] = 1
+    w[:, 0xFE6:0xFE8] = 0
+    w[:, 0xFF4:0xFF6] = 0
+    w[:, 0xFE7] = w[:, 0xFF5] = 20
+    w[:, 0xFF3] = 5
+    env._post(a)
+    w[:, 0xFE7] = 0
+    env._post(a)
+    torch.testing.assert_close(env.reward, torch.full_like(env.reward, 1.3))
+    env._post(a)
+    assert not env.reward.any()
+    w[:, 0x1057] = w[:, 0xF0B] = 0
+    env._post(a)
+    torch.testing.assert_close(env.reward, torch.full_like(env.reward, 0.75))
+    w[:, 0x135E] = 58
+    w[:, 0x116D] = 4
+    env._post(a)
+    w[:, 0x116D] = w[:, 0x118E]
+    env._post(a)
+    torch.testing.assert_close(env.reward, torch.full_like(env.reward, 0.5))
+    assert (env.critic[:, 83] == 1).all()
+    env.step(a)
+    assert env.done.all()
+    assert not env.critic[:, 84].any()
+    assert not env.critic[:, 83].any()
+    lease.tick()
+
+
+def test_wave1_value_depends_on_observed_directed_edges():
+    from tools.haunted_wave1.critic import Value
+
+    value = Value(np.array([[9, 4, 13], [9, 5, 8], [13, 6, 16]]), 16)
+    q = value.labels(np.array([9, 8, 13, 16, 12, 99]))
+    assert np.isclose(q[0, 4], 0.995**2) and not q[0, 5]
+    assert np.isclose(q[2, 6], 0.995)
+    assert q[3, 1] == 1
+    assert not q[[1, 4, 5]].any()
+
+
+def test_wave1_hard_qat_matches_cartridge():
+    from tools.haunted_wave1.student import CFG, Experts, extend, features
+
+    torch.manual_seed(157)
+    net = Experts()
+    t = net.tensors(extend())
+    x = np.full((7, 138), 127, np.uint8)
+    x[:, 110:] = 0
+    x[:, 134] = np.arange(len(x))
+    x[:4, 95:99] = np.where(np.eye(4), 237, 127)
+    data = np.stack([features(t, x, i) for i in range(3)])
+    pred = net(torch.from_numpy(data), True).detach().numpy()
+    for i in range(3):
+        h = np.zeros(CFG.d_model, np.int8)
+        h[118 : 121 + i] = 8
+        for row, estimate in zip(x, pred[i], strict=True):
+            logits, route, _ = forward_logits(CFG, t, row, h)
+            assert route == (2 - i,)
+            np.testing.assert_array_equal(estimate, logits)
+
+
+@pytest.mark.parametrize("checkpoint", ["brock", "recovery", "cascade", "north2"])
+def test_wave1_cartridge(checkpoint):
+    from dataclasses import replace
+
+    from tools.haunted_wave1.student import CFG
+
+    cfg, t = load_checkpoint(Path("tools/haunted_wave1") / checkpoint)
+    expected = replace(CFG, n_experts=7) if checkpoint == "north2" else CFG
+    assert cfg == expected and cfg.compact
+    for name in ("enc", "router", "up", "down", "state_in", "state_out", "head"):
+        assert np.isin(t[name], [-1, 0, 1]).all()
+
+
+def test_wave1_select_schedule():
+    from tools.haunted_wave1.native import inputs
+
+    for backend in ("pyboy", "blood"):
+        keys = inputs("hold11", backend, 46000)
+        assert keys[45000:45240] == bytes([8]) * 120 + bytes([9]) * 120
+        assert keys[:45000] == inputs("11", backend, 45000)
+    # Pin the full physical input stream of the verified two-badge trial.
+    keys = inputs("hold18", "pyboy", 860000)
+    assert keys.count(8) == keys.count(9) == 9240
+    assert hashlib.sha256(keys).hexdigest() == (
+        "fe5a32a7b5cbce0d5453b5f263bf62176e3d4b04190319dbc161a34a5b40516e"
+    )
+    blood_keys = inputs("hold6", "blood", 1481000)
+    assert hashlib.sha256(blood_keys).hexdigest() == (
+        "3dc8401cafe027c3fb8c53062893453cb533c2e134f49c38493ffe42093fb5af"
+    )
+    assert hashlib.sha256(inputs("hold6", "blood", 1100000)).hexdigest() == (
+        "5b66c85f45e8513b3dcbe455a083cd1ae55825fa9de2cab8599dee5f101b4627"
+    )
+
+
+@pytest.mark.parametrize(
+    "checkpoint,banks,digest",
+    [
+        (
+            "cascade",
+            38,
+            "106fb389bba1f601b37d5ba70c722ad5fef14f02dd26623be2865c57a73f363a",
+        ),
+        (
+            "north2",
+            43,
+            "9cabf57bc8d77e974aebf8d8583219dab19df65f720ac30dc04affed5b27f7e2",
+        ),
+    ],
+)
+def test_wave1_reproduce_cartridge(tmp_path, checkpoint, banks, digest):
+    from tools.haunted_wave1.native import compile_cart
+
+    if not Path("red.gb").exists():
+        pytest.skip("local ROM required")
+    cart = compile_cart(
+        Path("tools/haunted_wave1") / checkpoint, tmp_path / "cart.gb", seed=61
+    )
+    assert cart.build.banks_used == banks
+    assert hashlib.sha256(cart.path.read_bytes()).hexdigest() == digest
+
+
+def test_wave1_reject_invalid_sampler_seeds():
+    from tools.haunted_wave1.run import check_seeds
+
+    check_seeds(65534, 2)
+    for first, count in ((65534, 3), (65731, 264), (0, 1), (1, 0)):
+        with pytest.raises(ValueError, match="16-bit seed"):
+            check_seeds(first, count)
+
+
+def test_wave1_native_counter_wrap(monkeypatch, tmp_path):
+    from collections import defaultdict
+    from types import SimpleNamespace
+
+    from tools.haunted_wave1 import native
+
+    rom = tmp_path / "test.gb"
+    rom.write_bytes(b"")
+    memory = defaultdict(int)
+    memory[4, native.hw.MAGIC] = 72
+    game = SimpleNamespace(memory=memory, stop=lambda save: None)
+
+    def wrapped_counter(game, keys):
+        for i, d in enumerate((65534, 65535, 0, 1)):
+            game.memory[4, native.hw.DECISIONS] = d & 255
+            game.memory[4, native.hw.DECISIONS + 1] = d >> 8
+            yield 4 * i, 0
+
+    monkeypatch.setattr(native, "boot", lambda rom, fill: game)
+    monkeypatch.setattr(native, "play", wrapped_counter)
+    assert native.trial((rom, "clean", 16, False))["decisions"] == 4
+
+
+def test_wave1_post_badge_route_requires_a_visible_cue():
+    from tools.haunted_wave1.beyond import REFIT, append_expert
+
+    path = Path("tools/haunted_wave1/cascade")
+    base, original = load_checkpoint(path)
+    cfg, t = append_expert(path, refit=True)
+    x = np.zeros(138, np.uint8)
+    x[:110] = 127
+    h = np.zeros(128, np.int8)
+    h[118:123] = 8
+    before, _, _ = forward_logits(base, original, x, h)
+    after, route, h = forward_logits(cfg, t, x, h)
+    np.testing.assert_array_equal(after, before)
+    assert route == (0,) and not h[123]
+    cue = x.copy()
+    cue[list(REFIT[0])] = np.argmax(t["embed"][0])
+    cue[list(REFIT[1])] = np.argmin(t["embed"][0])
+    _, route, h = forward_logits(cfg, t, cue, h)
+    assert route == (6,) and h[123] > 0
+    for _ in range(100):
+        _, route, h = forward_logits(cfg, t, x, h)
+        assert route == (6,)
+    assert h[123] == 8
+
+
+def test_wave1_ghost_telemetry():
+    from tools.haunted_wave1.run import FIELDS
+
+    directory = Path("tools/haunted_wave1/traces")
+    for checkpoint in (
+        "live1",
+        "live2",
+        "holdout",
+        "recovery64",
+        "cascade64",
+        "north64",
+        "northLive",
+        "northHoldValid",
+    ):
+        with np.load(directory / f"swarm_trace_{checkpoint}.npz") as trace:
+            assert set(trace.files) == {"lane", *FIELDS}
+            assert np.unique(trace["lane"]).size == 64
+            steps = trace["step"]
+            assert steps.shape[1] == 64 and (np.diff(steps, axis=0) > 0).all()
+            for key in FIELDS:
+                assert trace[key].shape == steps.shape and trace[key].dtype == np.int32
+            human = trace["sabotage_active"].astype(bool)
+            assert human.any() and (~human).any()
+            np.testing.assert_array_equal(trace["expert_id"] == -1, human)
+            assert (trace["select"] <= human).all()
+            assert np.isin(trace["action"], range(8)).all()
+
+
+@pytest.mark.parametrize(
+    "run,frames,count,releases,furthest,digest",
+    [
+        (
+            "northExtra_hold22",
+            1980000,
+            59842,
+            189,
+            35,
+            "588d67ef95b92915a8c9fadd7428e0b7edb802a6d4da875899ea3861ee66d90c",
+        ),
+        (
+            "northLong_hold22_2080000",
+            2080000,
+            62767,
+            199,
+            36,
+            "47c61ab635cb409833fe7a380cd3c47cd81291fe63ad5f451319c6b8e8ef2243",
+        ),
+    ],
+)
+def test_wave1_verified_power_on_trace(run, frames, count, releases, furthest, digest):
+    from tools.haunted_wave1.native import inputs
+
+    directory = Path("tools/haunted_wave1/traces")
+    with np.load(directory / f"poweron_{run}.npz") as trace:
+        assert trace["physical"].tobytes() == inputs("hold22", "pyboy", frames)
+        assert hashlib.sha256(trace["physical"]).hexdigest() == digest
+        assert len(trace["frame"]) == count
+        assert (np.diff(trace["frame"]) > 0).all()
+        assert trace["released"].sum() == releases
+        assert np.unique(trace["expert_id"]).tolist() == list(range(7))
+        assert np.unique(trace["badges"]).tolist() == [0, 1, 3]
+        assert furthest in trace["map"]
+        assert (trace["badges"][trace["map"] == furthest] == 3).all()
