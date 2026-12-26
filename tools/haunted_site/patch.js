@@ -6,9 +6,10 @@ const OUTPUT_SHA = "d7e399372f0946396348cecf0ec4c789ce37c5240368f1b6ca5e9e7fb1bd
 
 class InputError extends Error {}
 
+const payloads = { patch: "@@PATCH@@", geometry: "@@cartridge.bin.gz@@" };
+
 async function unpack(id) {
-  const encoded = document.getElementById(id).textContent.trim();
-  const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(payloads[id]), (c) => c.charCodeAt(0));
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }

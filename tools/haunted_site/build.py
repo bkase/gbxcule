@@ -4,6 +4,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import html
 import re
 import shutil
 from pathlib import Path
@@ -14,6 +15,15 @@ ASSETS = HERE / "assets"
 PATCH = ROOT / "target/haunted_neural_red.ips"
 PATCH_SHA = "9ba3a5d1a679c203bfb31bf250cf49d9fdb293f74670ae7d7a38d1936aa4379f"
 DEST = ROOT / "target/haunted-site"
+CARD = HERE / "ghostcart-card.png"
+DESCRIPTION = (
+    "A neural network inside a Game Boy cartridge made the Hall of Fame. "
+    "Patch your copy of Pokémon Red and hold SELECT to take over."
+)
+CARD_ALT = (
+    "“Pokémon Red plays itself.” A pixel ghost peeks over the headline as "
+    "mint-green flames curl out of the Charizard label on a red Game Boy cartridge."
+)
 
 
 def encode(data: bytes) -> str:
@@ -32,12 +42,14 @@ def release_data() -> str:
     return encode(gzip.compress(patch, mtime=0))
 
 
-def page(film: bool) -> str:
+def page(film: bool) -> tuple[str, str]:
     text = (HERE / "page.html").read_text()
+    text = text.replace("@@DESCRIPTION@@", html.escape(DESCRIPTION))
+    text = text.replace("@@CARD_ALT@@", html.escape(CARD_ALT))
     text = text.replace("@@CSS@@", (HERE / "style.css").read_text())
     scripts = ("patch.js", "cartridge.js", "site.js")
     source = "\n".join((HERE / name).read_text() for name in scripts)
-    text = text.replace("@@JS@@", source).replace("@@PATCH@@", release_data())
+    source = source.replace("@@PATCH@@", release_data())
     srt = (HERE.parent / "haunted_film/Haunted-Neural-Red.srt").read_text()
     vtt = "WEBVTT\n\n" + re.sub(r"(\d\d),(\d\d\d)", r"\1.\2", srt)
     text = text.replace("@@VTT@@", encode(vtt.encode()))
@@ -47,15 +59,16 @@ def page(film: bool) -> str:
             licenses.append(path.read_text())
         elif path.is_file():
             tag = "@@" + path.name + "@@"
-            if tag not in text:
+            if tag in text:
+                text = text.replace(tag, encode(path.read_bytes()))
+            elif tag in source:
+                source = source.replace(tag, encode(path.read_bytes()))
+            else:
                 raise ValueError(f"Unused asset {path.name}")
-            text = text.replace(tag, encode(path.read_bytes()))
     text = text.replace("@@LICENSES@@", "\n".join(licenses))
     text = text.replace("@@HIDE_FILM@@", "" if film else "hidden")
     text = text.replace("@@MOVIE@@", "film.mp4" if film else "")
-    if "@@" in text:
-        raise ValueError("Unresolved page placeholder")
-    return text
+    return text, source
 
 
 def build(
@@ -63,8 +76,23 @@ def build(
 ):
     if film and not film.is_file():
         raise SystemExit(f"Missing film {film}")
-    site = page(stream or film is not None)
+    site, source = page(stream or film is not None)
+    if stream:
+        # Keep the hosted HTML small enough for link preview crawlers. Fetch
+        # the patch with the application, before the user chooses a game.
+        digest = encode(hashlib.sha256(source.encode()).digest())
+        script = f'<script src="ghostcart.js" integrity="sha256-{digest}"></script>'
+        policy = "'self'"
+    else:
+        script = f"<script>{source}</script>"
+        policy = "'unsafe-inline'"
+    site = site.replace("@@SCRIPT@@", script).replace("@@SCRIPT_POLICY@@", policy)
+    if "@@" in site or "@@" in source:
+        raise ValueError("Unresolved page placeholder")
     dest.mkdir(exist_ok=True, parents=True)
+    if stream:
+        (dest / "ghostcart.js").write_bytes(source.encode())
+        shutil.copyfile(CARD, dest / CARD.name)
     if film and film.resolve() != (dest / "film.mp4").resolve():
         shutil.copyfile(film, dest / "film.mp4")
     (dest / "index.html").write_text(site)

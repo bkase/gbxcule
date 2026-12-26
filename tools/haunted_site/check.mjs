@@ -7,9 +7,10 @@ import { chromium, firefox, webkit } from "playwright";
 const root = new URL("../../", import.meta.url);
 const source = fileURLToPath(new URL("red.gb", root));
 const output = fileURLToPath(new URL("target/haunted_neural_red.gb", root));
+const home = new URL("https://ghostcart.bkase.app/");
 const live = process.argv[2] === "--production";
 const site = live
-  ? new URL("https://ghostcart.bkase.app/")
+  ? home
   : process.argv[2]
     ? pathToFileURL(process.argv[2])
     : new URL("target/haunted-site/index.html", root);
@@ -27,7 +28,7 @@ try {
   page.setDefaultTimeout(live ? 30000 : 10000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const allowed = live ? [site.href] : [];
+  const allowed = live ? [site.href, new URL("ghostcart.js", site).href] : [];
   await page.route(/^https?:/, (route) => {
     const request = route.request();
     if (request.method() === "GET" && allowed.includes(request.url())) return route.continue();
@@ -35,10 +36,35 @@ try {
     return route.abort();
   });
   const response = await page.goto(site.href);
+  const card = await readFile(new URL("ghostcart-card.png", import.meta.url));
+  const cardURL = new URL("ghostcart-card.png", home).href;
+  const meta = (name) =>
+    page.locator(`head meta[name="${name}"], head meta[property="${name}"]`).getAttribute("content");
+  assert.equal(await meta("twitter:card"), "summary_large_image");
+  assert.equal(await meta("twitter:image"), cardURL);
+  assert.equal(await meta("og:image"), cardURL);
+  assert.equal(await meta("og:url"), home.href);
+  assert.equal(await meta("og:image:type"), "image/png");
+  assert.equal(await meta("og:image:width"), String(card.readUInt32BE(16)));
+  assert.equal(await meta("og:image:height"), String(card.readUInt32BE(20)));
+  assert.equal(card.readUInt32BE(16), 2 * card.readUInt32BE(20));
+  assert(card.length < 5_000_000);
+  for (const key of ["title", "description", "image:alt"]) {
+    const value = await meta("twitter:" + key);
+    assert(value && value === (await meta("og:" + key)), "Missing or inconsistent " + key);
+  }
   if (live) {
-    // Confirm the deployed document before giving the file picker a real ROM.
+    // Verify the served document, script and crawler response before selecting a ROM.
     const expected = await readFile(new URL("deploy/public/index.html", import.meta.url));
     assert(response?.ok() && (await response.body()).equals(expected), "Unexpected production HTML");
+    assert(expected.length < 2_000_000, "Keep the hosted HTML small enough for link crawlers");
+    assert(await page.evaluate(() => typeof patchROM === "function"), "Patcher failed to load");
+    const options = { headers: { "User-Agent": "Twitterbot/1.0" }, maxRedirects: 0 };
+    const html = await page.request.get(home.href, options);
+    assert(html.status() === 200 && (await html.body()).equals(expected), "Unexpected crawler HTML");
+    const image = await page.request.get(cardURL, options);
+    assert.equal(image.headers()["content-type"], "image/png");
+    assert(image.status() === 200 && (await image.body()).equals(card), "Unexpected crawler image");
   }
   await page.evaluate(() => document.fonts.ready);
   const choose = page.locator("#choose");
@@ -129,7 +155,7 @@ try {
 
   // Even with a valid base ROM, a damaged patch must never yield a download.
   await page.evaluate(() => {
-    document.querySelector("#patch").textContent = "AAAA";
+    payloads.patch = "AAAA";
   });
   await drop(1);
   await expectError("couldn’t verify");

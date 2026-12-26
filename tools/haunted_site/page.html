@@ -4,15 +4,32 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#ffce32" />
-    <meta
-      name="description"
-      content="Turn your US copy of Pokémon Red into an AI-powered Game Boy cartridge. The patch runs locally in your browser. Hold SELECT to take control."
-    />
+    <title>Haunted Neural Red — GBxCuLE</title>
+    <link rel="canonical" href="https://ghostcart.bkase.app/" />
+    <meta name="description" content="@@DESCRIPTION@@" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@bkase_" />
+    <meta name="twitter:title" content="Haunted Neural Red" />
+    <meta name="twitter:description" content="@@DESCRIPTION@@" />
+    <meta name="twitter:image" content="https://ghostcart.bkase.app/ghostcart-card.png" />
+    <meta name="twitter:image:alt" content="@@CARD_ALT@@" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Ghostcart" />
+    <meta property="og:url" content="https://ghostcart.bkase.app/" />
+    <meta property="og:title" content="Haunted Neural Red" />
+    <meta property="og:description" content="@@DESCRIPTION@@" />
+    <meta property="og:image" content="https://ghostcart.bkase.app/ghostcart-card.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1774" />
+    <meta property="og:image:height" content="887" />
+    <meta property="og:image:alt" content="@@CARD_ALT@@" />
+
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src data:; font-src data:; media-src 'self' data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; img-src data:; font-src data:; media-src 'self' data: blob:; style-src 'unsafe-inline'; script-src @@SCRIPT_POLICY@@; base-uri 'none'; form-action 'none'"
     />
-    <title>Haunted Neural Red — GBxCuLE</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' rx='4' fill='%23ffce32'/%3E%3Cpath fill='%2314122b' fill-rule='evenodd' d='M8 4h6v1h2v2h1v3h1v6h-2v-1h-3v2h-3v-2H7v1H3v-2H1v-1h2v-2h2V7h1V5h2zm2 3v3h2V7zm4 0v3h2V7z'/%3E%3C/svg%3E"
@@ -361,15 +378,7 @@
         <a download="Haunted-Neural-Red.mp4">Download the MP4</a>
       </p>
     </dialog>
-    <script type="application/octet-stream" id="patch">
-      @@PATCH@@
-    </script>
-    <script type="application/octet-stream" id="geometry">
-      @@cartridge.bin.gz@@
-    </script>
-    <script>
-      @@JS@@
-    </script>
+    @@SCRIPT@@
     <script type="text/plain" id="font-licenses">
       @@LICENSES@@
     </script>

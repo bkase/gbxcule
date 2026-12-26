@@ -42,12 +42,17 @@ and videos out of source control.
 ## Ghostcart on Cloudflare
 
 The [Alchemy stack](deploy/alchemy.run.ts) attaches `ghostcart.bkase.app` to
-the `ghostcart` Worker. Cloudflare serves the HTML as a static asset. The
+the `ghostcart` Worker. Cloudflare serves three static files. The
 [media handler](deploy/worker.ts) serves only `/film.mp4` from the private
 `ghostcart-media` R2 bucket. Byte ranges let the player seek in the 1080p film.
-The patcher uses the same code as the offline copy.
 
-Build the release and prepare the single public asset from the repository root.
+The hosted page puts X and Open Graph metadata at the start of `index.html`
+and links to the [2:1 preview](ghostcart-card.png). To keep the HTML small
+for crawlers, the browser loads the patch, geometry and application together
+from `ghostcart.js` on page load. The HTML pins the script's SHA-256 digest.
+The offline build embeds the same script directly.
+
+Build the release and prepare the public files from the repository root.
 
 ```sh
 uv run --no-sync python tools/haunted_site/build.py --stream --dest tools/haunted_site/deploy/public
@@ -55,7 +60,7 @@ uv run --no-sync python tools/haunted_site/build.py --stream --dest tools/haunte
 
 The production directory on the MacBook is `~/Documents/ghostcart-deploy`.
 Run Alchemy there with the personal Cloudflare profile for `bkase.app`.
-Copy the updated deployment sources and built HTML into that directory,
+Copy the updated deployment sources and the three files in `public/` there,
 preserving its local `.alchemy/` state. Keep credentials outside `public/`.
 For a page-only update run the checks, inspect the plan and deploy.
 
@@ -111,8 +116,9 @@ node check.mjs ../../target/Haunted-Neural-Red.html
 node check.mjs --production
 ```
 
-The production check compares the live HTML to `deploy/public/index.html`,
-tests seeking to 1:45 and blocks network access before selecting a ROM.
+The production check compares both the browser and Twitterbot responses to
+`deploy/public/index.html` and checks the public PNG against the source art.
+It blocks network access before selecting a ROM and tests seeking to 1:45.
 
 ## Art
 

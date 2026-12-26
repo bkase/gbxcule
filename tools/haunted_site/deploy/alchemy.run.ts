@@ -12,10 +12,11 @@ const stackName = "ghostcart";
 
 const stack = makeStack({ name: stackName, providers, state })(
   Effect.gen(function* () {
-    // The release workspace also contains a ROM. Only the generated HTML is public.
+    // Fail closed if a ROM or any other unexpected file enters the upload directory.
+    const assets = new Set(["index.html", "ghostcart.js", "ghostcart-card.png"]);
     const files = readdirSync("./public", { withFileTypes: true });
-    if (files.length !== 1 || files[0].name !== "index.html" || !files[0].isFile()) {
-      throw new Error("Expected public/ to contain only the built index.html");
+    if (files.length !== assets.size || files.some((f) => !f.isFile() || !assets.has(f.name))) {
+      throw new Error(`Expected public/ to contain only ${[...assets].join(", ")}`);
     }
     const media = yield* Cloudflare.R2.Bucket("Films", { name: bucketName }).pipe(retain());
     const site = yield* Cloudflare.Worker("Site", {
