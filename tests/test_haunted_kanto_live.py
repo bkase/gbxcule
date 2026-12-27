@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from tests import test_haunted_live as phase2
+from tools.haunted_live import evidence_capture as lcd
 from tools.haunted_live import harness as h
 from tools.haunted_live import kanto_model as km
 from tools.haunted_live import kanto_runner as r
@@ -19,6 +20,7 @@ from tools.haunted_live import kanto_train as train
 from tools.haunted_live import model
 from tools.haunted_live import sm83 as hw
 from tools.haunted_live import tas_load as tas
+from tools.haunted_live.evidence_timeline import FPS, GYM_TEXT, WIN_TEXT, timeline
 
 cpu_type, mart, saved = phase2.cpu_type, phase2.mart, phase2.saved
 old_runner = phase2.runner
@@ -252,6 +254,28 @@ def test_live_swap_after_deposit(replay, prepared):
         )
 
 
+def test_lcd_is_observer_only(prepared, runner, tmp_path):
+    pad = train.opening(train.parcel())[:600]
+    plain = r.blood(prepared, pad, runner)
+    sample = np.ones(len(pad) + 1, dtype="u1")
+    sample[400:450] = 0
+    sample.tofile(tmp_path / "sample")
+    assert r.blood(prepared, pad, runner, lcd=tmp_path) == plain
+    out = tmp_path / "out.gray"
+    assert lcd.grayscale(tmp_path, out, int(sample.sum())) == lcd.digest(out)
+    gray = np.fromfile(out, dtype="u1").reshape(-1, 144, 160)
+    assert len(gray) == sample.sum()
+    assert np.unique(gray).tolist() == [0, 85, 170, 255]
+    assert np.array_equal(gray[0], gray[1])
+    assert not np.array_equal(gray[1], gray[125])
+    # During the stream, the outlined USE cursor stays on the same image
+    # even across a gap in sampling and a 512-sample output chunk boundary.
+    assert np.array_equal(gray[200], gray[-1])
+    (tmp_path / "1.lcd").write_bytes(b"\x00")
+    with pytest.raises(ValueError, match="bad scanout"):
+        lcd.grayscale(tmp_path, out, int(sample.sum()))
+
+
 def test_continuous_blood(charmander, prepared, runner, tmp_path):
     course = train.Course.load()
     sections = course.sections()
@@ -405,6 +429,29 @@ def test_continuous_blood(charmander, prepared, runner, tmp_path):
 
     train.export(tmp_path, prepared, pad, sections, trace, summary)
     manifest = json.loads((tmp_path / "hof-manifest.json").read_text())
+    assert lcd.inputs(tmp_path) == manifest
+    mask = lcd.sample_mask(manifest)
+    assert mask[::4].all() and mask[:20_001].all() and mask[1_834_000:].all()
+    swap = manifest["uploads"][80]
+    assert mask[swap["start_frame"] : swap["end_frame"] + 1].all()
+    ticks = timeline(summary.milestones)
+    assert 150 * FPS <= len(ticks) <= 240 * FPS
+    visible = {tick.frame: tick.speed for tick in ticks}
+    assert all(frame in visible for frame in summary.milestones.values())
+    assert all(visible[i] == 1 for i in (*GYM_TEXT, *WIN_TEXT, *range(14809, 14817)))
+    previous = 0
+    for tick in ticks:
+        assert mask[tick.frame] and 1 <= tick.speed == tick.frame - previous <= 256
+        previous = tick.frame
+    assert previous == len(pad)
+    weights = lcd.weight_counts(manifest)
+    # Exclude both the loader and five-byte boot record headers.
+    assert weights[329] == 0 and weights[330] == 1
+    assert weights[681] == weights[686] == 352
+    assert weights[7748] == weights[14816] == 4096
+    assert weights[14817] == 4097 and weights[-1] == len(sections) * km.SIZE
+    for upload in manifest["uploads"][1:]:
+        assert weights[upload["end_frame"] - 3] == (upload["section"] + 1) * km.SIZE
     assert (
         manifest["rom_sha256"]
         == sha256(h.retail()).hexdigest()

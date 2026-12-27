@@ -137,6 +137,32 @@ test "scanline modes, rising STAT edge, VBlank and window counter" {
     assert m.ppu.ly == 0 && m.ppu.window_line == 0
 }
 
+test "DMG scanout preserves pixels through HBlank edits and long sleeps" {
+    let cart = test_cart()?
+    let e = Env.new(cart, true)
+    let p = Machine { ppu: Ppu { lcdc: 147 } }
+    e.memory.begin_lcd(true)
+    e.memory.ram[IO+71] = 228
+    e.memory.ram[IO+72] = 228
+    e.memory.ram.copy_from_slice(OAM, [16u8,8,1,0], 0, 4)
+    e.memory.ram[17] = 128
+    e.memory.ram[0] = 255
+    p.tick(80, mut e.memory)
+    assert e.memory.lcd[0] == 2 && e.memory.lcd[1] == 1
+    p.tick(172, mut e.memory)
+    e.memory.ram[IO+71] = 255
+    e.memory.ram[OAM] = 0
+    p.tick(144*456-252, mut e.memory)
+    assert p.ppu.ly == 144 && (p.if_reg & 1) != 0
+    assert e.memory.lcd[0] == 2 && e.memory.lcd[1] == 1
+    for i in 160..23040 { assert e.memory.lcd[i] == 3 }
+    e.memory.begin_lcd(true)
+    for pixel in e.memory.lcd { assert pixel == 0 }
+    e.memory.begin_lcd(false)
+    p.tick(11*456, mut e.memory)
+    assert e.memory.lcd[1] == 0
+}
+
 test "LCD enable and LDH disable reset tail" {
     let cart = test_cart()?
     let e = Env.new(cart,true)

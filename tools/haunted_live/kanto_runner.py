@@ -79,7 +79,15 @@ class Replay:
             yield status if include_events else status[:21], private, screen, ring
 
 
-def blood(state: bytes, tape: bytes, runner: Path, *, release: int = 0) -> Replay:
+def blood(
+    state: bytes,
+    tape: bytes,
+    runner: Path,
+    *,
+    release: int = 0,
+    lcd: Path | None = None,
+) -> Replay:
+    """Optionally export scanlines for the frames marked in lcd/sample."""
     h.retail()
     with TemporaryDirectory() as tmp:
         p = Path(tmp)
@@ -95,6 +103,7 @@ def blood(state: bytes, tape: bytes, runner: Path, *, release: int = 0) -> Repla
                 p / "wram",
                 str(release),
                 p / "release",
+                *([lcd / "sample", lcd] if lcd is not None else []),
             ]
         )
         h.retail()

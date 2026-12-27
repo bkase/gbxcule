@@ -76,6 +76,8 @@ pub struct Machine {
 
 pub struct Memory {
     ram: Vec<u8>, cart_ram: Vec<u8>, serial: Vec<u8>, lines: Vec<Line>,
+    // Optional DMG scanout, independent of the end-of-step observation.
+    lcd: Vec<u8> = [], capture_lcd: bool = false,
 }
 
 pub struct Env {

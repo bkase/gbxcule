@@ -87,6 +87,21 @@ fn draw(ram: [u8], line: Line, y: u64, stride: u64, mut out: [u8]) {
     if (line.lcdc & 2) != 0 { sprites(ram, line, y, stride, bg, mut out) }
 }
 
+/// Arm before a single frame. LCD-off time leaves the panel white.
+pub fn Memory.begin_lcd(mut mem: Memory, capture: bool) {
+    mem.capture_lcd = capture
+    if !capture { return }
+    if mem.lcd.len() == 0 { mem.lcd = Vec.filled(SCREEN_W * SCREEN_H, 0u8) }
+    else { for pixel in mut mem.lcd { pixel = 0 } }
+}
+
+fn Memory.scanout(mut mem: Memory, p: Ppu) {
+    if p.ly >= SCREEN_H { return }
+    let start = p.ly * SCREEN_W
+    let line = p.line(mem)
+    draw(mem.ram, line, p.ly, 1, mut mem.lcd[start..start+SCREEN_W])
+}
+
 pub fn Env.render_bg(mut e: Env) {
     if e.state.py.blank {
         for x in mut e.frame { x = 0 }

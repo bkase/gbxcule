@@ -52,6 +52,79 @@ locally in the ignored target directory.
 | Pad | `58611c4b39d4ec102c8c21f74da5f43c1fff21ab38a5d232f980a999db69ba0f` |
 | Sections | `724fbb75efa9fe81a65a9de267c9ca912c2064e62e2bab95410c6961f43ace1c` |
 
+## Capture and render the evidence video
+
+Run these commands after the frozen export. Capture needs about 28 GB
+of temporary space including the output. Rendering needs FFmpeg with
+libx264, ffprobe and the local [film fonts](../haunted_film/README.md).
+Supply `--fonts DIR` if the fonts live outside `target/film/fonts`.
+The five TTFs used are Barlow Black Italic, Barlow SemiBold, Barlow
+Condensed Bold, Barlow Condensed Black Italic and IBM Plex Mono SemiBold.
+
+```sh
+uv run --frozen python -m tools.haunted_live.evidence_video capture
+uv run --frozen python -m tools.haunted_live.evidence_video render
+uv run --frozen python -m tools.haunted_live.evidence_video qc
+```
+
+`all` combines capture and render. Render already runs QC. The separate
+`qc` step repeats the decode and contact sheet extraction without encoding.
+Use `--directory DIR` to select a different copy of the frozen export.
+The video is silent. All generated files stay in the same ignored directory.
+
+The Blood replay samples visible lines on entry to pixel transfer at dot 80
+using the core's background, window, sprite and palette renderer. This is
+Blood's scanline model. It does not simulate mid-line pixel FIFO effects.
+The capture branch never writes to emulated RAM or changes input or CPU
+timing. Before publishing any footage, the tool checks the ROM, replays
+the complete tape, verifies the starter, compares all decisions with
+NumPy, checks SRAM and regenerates the exact frozen manifest. Fixture
+index 0 is rendered from the imported state before the first pad mask.
+
+| Output | Contents |
+| --- | --- |
+| `hof-lcd.gray` | 577,707 raw 160×144 gray8 samples, row-major, 23,040 bytes each, 255/170/85/0 from lightest to darkest |
+| `hof-lcd.frames.npy` | Strictly increasing uint32 source frame for each sample |
+| `hof-telemetry.npy` | Structured data at every tape frame including physical pad, forwarded joypad, party, badges, battles, counters, latch and PRNG |
+| `hof-lcd.json` | Indexing notes, capture hashes, verification counts and final state |
+| `haunted-live-hof-evidence.mp4` | 1920×1080, 60 fps, 6× nearest-neighbour LCD in four olive shades |
+| `hof-evidence.frames.csv` | Zero-based video index, source frame, speed and zero-based LCD sample index |
+| `hof-contact-sheet.png` | 40 decoded video frames from the Mart to the trainer screen |
+| `hof-evidence-qc.json` | ffprobe metadata, decode and LCD comparison results, contact sheet frames and video hash |
+
+The file contains every fourth frame, plus **every frame** from 0 through
+26,000 and from 1,832,000 through 1,840,579, within 900 frames of every
+milestone, starting 2,400 frames before each badge, and from 600 frames
+before to 600 frames after the section 080 upload. Use the index for
+random access. This example reads Charizard's induction without emulation.
+
+```python
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+p = Path("target/haunted_live/hof")
+frames = np.load(p / "hof-lcd.frames.npy")
+lcd = np.memmap(p / "hof-lcd.gray", "u1", "r").reshape(-1, 144, 160)
+f = 1_839_150
+i = frames.searchsorted(f)
+assert frames[i] == f
+Image.fromarray(lcd[i]).save(p / "charizard.png")
+print(np.load(p / "hof-telemetry.npy")[f])
+```
+
+The multiplier is the exact number of tape frames advanced per video
+frame. At 1× one tape frame appears per 60 Hz video tick. Every output
+image uses its own physical mask, with no button persistence. A section
+number denotes the last accepted image. Gold marks incoming weight bytes
+and mint marks accepted data. The 4,096 bytes are part of the 8,072-byte
+reservation. The counter excludes the loader, headers, chords and CRCs.
+Gym dialogue comes before the badge flags, so the edit slows for both.
+Red's own single-colour fades remain in the footage. QC decodes the entire
+video and checks the centre of each enlarged LCD pixel against the
+corresponding source shade, including during those fades.
+
 ## What is prepared
 
 `kanto_starter.charmander()` replays 27,800 frames from PyBoy DMG power-on

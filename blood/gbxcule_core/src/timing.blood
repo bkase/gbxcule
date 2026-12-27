@@ -102,6 +102,8 @@ fn Ppu.next_line(mut p: Ppu, mut mem: Memory, mut irq: u64) {
         let latch = p.line(mem)
         mem.lines[p.ly] = latch
     }
+    // A long sleep can also cross dot 80 of the newly entered line.
+    if mem.capture_lcd && p.scanline_cycle >= 80 { mem.scanout(p) }
 }
 
 // Multi-line advances are only issued for a sleeping CPU or a stable
@@ -109,7 +111,7 @@ fn Ppu.next_line(mut p: Ppu, mut mem: Memory, mut irq: u64) {
 @inline(never)
 @overflow(wrap)
 fn Ppu.idle_lines(mut p: Ppu, mut mem: Memory, mut irq: u64) {
-    if mem.lines.len() != 0 {
+    if mem.lines.len() != 0 || mem.capture_lcd {
         while p.scanline_cycle >= 456 { p.next_line(mut mem, mut irq) }
         return
     }
@@ -143,6 +145,11 @@ fn Ppu.tick(mut p: Ppu, cycles: u64, mut mem: Memory, mut irq: u64) {
     }
     p.scanline_cycle += cycles
     if p.scanline_cycle < p.next_dot { return }
+    // Sample at entry to pixel transfer, before HBlank/VBlank edits to
+    // VRAM, palettes or OAM. No extra CPU stops or changes to IRQ timing.
+    if mem.capture_lcd && p.scanline_cycle >= 80 && p.scanline_cycle - cycles < 80 {
+        mem.scanout(p)
+    }
     if p.scanline_cycle >= 2*CYCLES_PER_SCANLINE { p.idle_lines(mut mem, mut irq) }
     else if p.scanline_cycle >= CYCLES_PER_SCANLINE { p.next_line(mut mem, mut irq) }
     let mode: u64 = if p.ly >= 144 { 1 } else if p.scanline_cycle < 80 { 2 }

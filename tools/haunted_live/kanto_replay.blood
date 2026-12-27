@@ -18,6 +18,17 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
         std.num.parse_u64(args[5]) ?? fail std.Malformed { at: 0 }
     } else { 0u64 }
     let frame: u64 = 0
+    // Optional sample bitmap indexed by completed tape frames. Index 0
+    // is the imported fixture. Keep the proof stream byte-for-byte unchanged.
+    let sample: Vec<u8> = if args.len() == 9 { std.sys.Fs.read(args[7])? } else { [] }
+    let lcd = std.bytes.Bytes.new()
+    let info = std.bytes.Bytes.new()
+    let chunk: u64 = 0
+    if args.len() == 9 {
+        if sample.len() != masks.len()+1 || sample[0] != 1 { fail std.Malformed { at: 0 } }
+        e.render_bg()
+        lcd.push_bytes(e.frame)
+    }
     for mask in masks {
         frame += 1
         let calls = e.monitor.calls
@@ -32,12 +43,23 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
             buf.push_bytes(r[6144..8192])
             buf.push_bytes(r[16384..16544])
         } else { buf.push_byte(0) }
+        let capture = sample.len() != 0 && sample[frame] != 0
+        e.memory.begin_lcd(capture)
         gbxcule_core.emulate(mut e, cart, 256 | mask.to_u64(), 1, 1, .Sm83)
         if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
         if waiting && e.monitor.calls != calls {
             reload_peak = std.num.max(reload_peak, e.monitor.last_callback)
         }
         let w: [u8] = e.memory.ram[8192..16384]
+        if sample.len() != 0 {
+            info.push_bytes([w[0x1164],w[0x1163],w[0x131d],w[0x131e],e.state.ppu.lcdc.to_u8()])
+            if capture { lcd.push_bytes(e.memory.lcd) }
+            if lcd.len() >= 512*160*144 || frame == masks.len() {
+                std.sys.Fs.write("${args[8]}/$chunk.lcd", std.bytes.Bytes.into_vec(move lcd))?
+                lcd = std.bytes.Bytes.new()
+                chunk += 1
+            }
+        }
         if frame == release { std.sys.Fs.write(args[6], e.memory.ram.slice(8192,16384))? }
         let flags: u8 = 0
         let items: u8 = 0
@@ -92,6 +114,9 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
         }
     }
     std.sys.Stdio.write_out(buf.view_of())?
+    if sample.len() != 0 {
+        std.sys.Fs.write("${args[8]}/info", std.bytes.Bytes.into_vec(move info))?
+    }
     let bank = e.state.banks.ram
     let enabled: u8 = if e.state.banks.enabled { 1 } else { 0 }
     let m: view gbxcule_core.Monitor = e.monitor
