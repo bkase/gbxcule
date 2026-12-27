@@ -1,5 +1,6 @@
 """Select superblocks, link proved successors and collapse verified idioms."""
 
+from .commands import commands, note_exits, play_sound
 from .emit import Emitter
 from .extra import audio, input_rng, overworld, predef
 from .frame import connections, frame, moving_tiles, overworld_loop, scripts
@@ -8,9 +9,13 @@ from .isa import Graph, cost, decode, fetch
 from .maps import maps, movement
 from .notes import notes, pitch
 from .stream import streams
-from .tail import battle, clears, divide, scale, scans, transitions
+from .tail import battle, clears, dex, divide, scale, scans, transitions
 from .unpack import unpack
 from .wait import glyph, input_waits, menu, text
+
+# The two transfer routines borrow SP as a read cursor. Only link
+# their epilogues if the saved SP can pop in the private stack window.
+SAVED_SP = "(((io[0xbf]<<8)|io[0xc0])-STACK_BASE<=0xdffeu-STACK_BASE)"
 
 
 class Regions:
@@ -50,7 +55,7 @@ class Regions:
         # stack. Pack the four stores only on the aligned c3xx path.
         for j, pc in enumerate((0x4B71, 0x4B79, 0x4B98, 0x4BA4)):
             e.stores[pc] = f"pixel |= $ << {j * 8};"
-        guard = "s.rom1 == 0x4000 && s.sp >= 0xd804 && s.sp <= 0xdffe"
+        guard = "s.rom1 == 0x4000 && s.sp >= STACK_BASE+4 && s.sp <= 0xdffe"
         assert g[0x4B37].target == g[0x4B64].target == 0x4BD1
         xy = b(0x4BD1, 0x4BED)
         self.add(
@@ -59,7 +64,7 @@ class Regions:
             f"""
     if (left <= {cost(g.path(0x4BD1, 0x4BED))} || (s.bcde>>24)!=0xc1) goto finish;
     {xy}
-    s.pc = red_pop(s,w);
+    s.pc = red_pop(s,bus.stack);
     goto finish;""",
             guard,
         )
@@ -72,8 +77,8 @@ class Regions:
     if (!{test(0x4B13)}) {{
         {b(0x4B15, 0x4B18)}
         if ({test(0x4B17)}) {{
-            s.pc = red_pop(s,w);
-            if (s.pc==0x205e && s.sp>=0xd810 && s.sp<=0xdff6) goto post_sprites;
+            s.pc = red_pop(s,bus.stack);
+            if (s.pc==0x205e && s.sp>=STACK_BASE+16 && s.sp<=0xdff6) goto post_sprites;
         }} else {{
             {b(0x4B18, 0x4B1E)}
             s.pc = {g[0x4B1B].target};
@@ -165,7 +170,7 @@ class Regions:
         }}
         s.hl+=12; s.a=io[0x90]=lo(dest+16); s.f=H;
         s.bcde=((0xc300|s.a)<<16)|(word(s.bcde)+4);
-        red_push(s,w,word(s.bcde)); s.sp+=2;
+        red_push(s,bus.stack,word(s.bcde)); s.sp+=2;
         goto next_slot;
     }}
     goto tile;""",
@@ -235,10 +240,10 @@ class Regions:
     if (n) s.f = 0;
     if (lo(s.hl)==s.a && left-dt > 24) {{
         s.f = Z|N;
-        s.pc = red_pop(s,w);
+        s.pc = red_pop(s,bus.stack);
         dt += 24; ic += 2;
     }}
-    if (s.pc==0x205e && s.sp>=0xd810 && s.sp<=0xdff6) goto post_sprites;
+    if (s.pc==0x205e && s.sp>=STACK_BASE+16 && s.sp<=0xdff6) goto post_sprites;
     goto finish;""",
             guard,
         )
@@ -279,11 +284,8 @@ class Regions:
                     "else if (s.sp<0x8000 && !(s.rom1&16383) && s.rom1<=0xfc000 "
                     f"&& (s.sp&16383)<=16384-{nbytes}) src = bus.rom(s,s.sp);"
                 )
-            saved_sp = (
-                "io[0xbf]>=0xd8 && io[0xbf]<0xe0 && (io[0xbf]!=0xdf || io[0xc0]!=255)"
-            )
             if bg:
-                restore = f"if ({saved_sp}) goto bg_restore;"
+                restore = f"if ({SAVED_SP}) goto bg_restore;"
             else:
                 setup, stop, resume = (
                     (0x1E06, 0x1E5E, 0x204E) if dup else (0x1E62, 0x1EBE, 0x204B)
@@ -301,12 +303,12 @@ class Regions:
                     Emitter(done).dag(
                         end,
                         on_ret=f"""
-                    if (s.pc=={resume} && s.sp>=0xd810) goto call_{resume:x};
+                    if (s.pc=={resume} && s.sp>=STACK_BASE+16) goto call_{resume:x};
                     goto finish;""",
                     ),
-                    saved_sp,
+                    SAVED_SP,
                 )
-                restore = f"if ({saved_sp}) goto restore_{start:x};"
+                restore = f"if ({SAVED_SP}) goto restore_{start:x};"
             write = "dst[j] = value;"
             if dup:
                 write = (
@@ -331,7 +333,7 @@ class Regions:
     while (left-dt > {step} && !(({"s.sp|" if bg else ""}s.hl)&3) &&
            s.hl-0x8000 <= 8192-{dest} && lo(s.hl) <= 256-{dest}) {{
         const B *src;
-        if (s.sp-0xc000 <= 8192-{nbytes}) src = w+(s.sp-0xc000);
+        if (s.sp-0xc000 < 8192 && red_room(s.sp)>={nbytes}) src = bus.work(s.sp);
         {rom_source}
         else break;
         U *dst = reinterpret_cast<U *>(bus.ram+(s.hl-0x8000));
@@ -376,7 +378,7 @@ class Regions:
         n = min(n,16384-(s.hl&16383));
         src = bus.rom(s,s.hl);
     } else {
-        n = min(n,8192-(s.hl&8191));
+        n = min(n,red_room(s.hl));
         src = red_window(bus,s.hl);
         if (!src) goto finish;
     }"""
@@ -391,7 +393,7 @@ class Regions:
     B *dst = red_window(bus,dest);
     if (!dst) goto finish;
     U count = word(s.bcde);
-    U n = min(min((left-dt-1)/{step},count ? count : 65536u),8192-(dest&8191));
+    U n = min(min((left-dt-1)/{step},count ? count : 65536u),red_room(dest));
     {source}
     if (!n) goto finish;
     // Ascending byte order is significant on a forward overlap.
@@ -420,7 +422,7 @@ class Regions:
             0x36E0,
             "fill_start",
             f"""
-    if (left <= 20 || s.sp<0xc002 || s.sp>0xe000) goto finish;
+    if (left <= 20 || s.sp<STACK_BASE+2 || s.sp>0xe000) goto finish;
     {Emitter(g).block(0x36E0, 0x36E2)}
     s.pc = 0x36e2;
     goto fill_bytes;""",
@@ -462,23 +464,23 @@ class Regions:
         )
         e = Emitter(g)
         b = e.block
-        guard = "s.sp >= 0xd810 && s.sp <= 0xe000"
+        guard = "s.sp >= STACK_BASE+16 && s.sp <= 0xe000"
         bg = self.graph("bg_setup", (0x1D57,), ((0x1D57, 0x1D9E),))
         restore = self.graph("bg_restore", (0x1DD9,), ((0x1DD9, 0x1DE1),))
         bg_done = """
-    if (s.pc == 0x2042 && s.sp>=0xd810 && s.sp<=0xe000) goto call_2042;
+    if (s.pc == 0x2042 && s.sp>=STACK_BASE+16 && s.sp<=0xe000) goto call_2042;
     goto finish;"""
         self.add(
             0x1D57,
             "bg_setup",
             Emitter(bg).dag(0x1D57, exits={0x1D9E: "row_1d9e"}, on_ret=bg_done),
-            "s.sp>=0xd800 && s.sp<=0xdffe",
+            "s.sp>=STACK_BASE && s.sp<=0xdffe",
         )
         self.add(
             0x1DD9,
             "bg_restore",
             Emitter(restore).dag(0x1DD9, on_ret=bg_done),
-            "io[0xbf]>=0xd8 && (io[0xbf]!=0xdf || io[0xc0]!=255) && io[0xbf]<0xe0",
+            SAVED_SP,
         )
         self.add(
             0x40,
@@ -581,10 +583,10 @@ class Regions:
             reinterpret_cast<uint4 *>(w+0x300)[j];
     s.a = 0; s.f = (s.f&C)|Z|N;
     dt += {ticks}; ic += {len(dma) + 2 * loops};
-    s.pc = red_pop(s,w);
-    if (s.pc == 0x2054 && s.sp >= 0xd810) goto bank1;
+    s.pc = red_pop(s,bus.stack);
+    if (s.pc == 0x2054 && s.sp >= STACK_BASE+16) goto bank1;
     goto finish;""",
-            "s.sp >= 0xd80e && s.sp <= 0xdffe",
+            "s.sp >= STACK_BASE+14 && s.sp <= 0xdffe",
         )
         assert g[0x2054].imm == 1 and g[0x2058].imm == 0x2000
         self.add(
@@ -611,7 +613,10 @@ class Regions:
         predef(self)
         audio(self)
         notes(self)
+        commands(self)
+        play_sound(self)
         pitch(self)
+        note_exits(self)
         overworld(self)
         input_rng(self)
         continuation(self)
@@ -630,4 +635,5 @@ class Regions:
         transitions(self)
         battle(self)
         scale(self)
+        dex(self)
         connections(self)

@@ -12,13 +12,16 @@ from .isa import H, Insn, N, Z, cost, fetch, instruction
 Value = str | int
 
 
-def certify(rom: bytes, visible: bool = True, repeat: bool = False) -> list[Insn]:
+def certify(
+    rom: bytes, visible: bool = True, repeat: bool = False, stopped: bool = False
+) -> list[Insn]:
+    assert not (visible and stopped)
     # The guard in the emitted code establishes this abstract input. Only
     # equality to zero, bit 5 and the three CPs observe the indicated bytes.
     mem: dict[int, Value] = {
         0xD09B: 0,
         0xC4F2: 0xEE if visible else "other",
-        0xFF8B: "counter",
+        0xFF8B: 0 if stopped else "counter",
         0xFFB8: "bank",
         0xFFF8: "joy",
         0xFFB1: "joy",
@@ -177,7 +180,7 @@ def certify(rom: bytes, visible: bool = True, repeat: bool = False) -> list[Insn
     # All inputs to the next path are invariant except HL and the
     # countdown. HL is only observed by the two Predef scratch stores.
     assert {a: mem[a] for a in written} == {
-        0xFF8B: "decremented",
+        **({} if stopped else {0xFF8B: "decremented"}),
         0xFFB8: "bank",
         0xFFB1: "joy",
         0xFFB2: 0,
@@ -195,8 +198,8 @@ def certify(rom: bytes, visible: bool = True, repeat: bool = False) -> list[Insn
         0xD0B7: 1,
     }
     assert (len(path), cycles) == (
-        127 + 2 * (not visible) + repeat,
-        1364 + 16 * (not visible) + 8 * repeat,
+        127 + 2 * (not visible) + repeat - 3 * stopped,
+        1364 + 16 * (not visible) + 8 * repeat - 24 * stopped,
     )
     return path
 
@@ -206,22 +209,28 @@ def text(r):
         for repeat in (True, False):
             path = certify(r.rom, visible, repeat)
             r.extra.extend(path)
+            if not visible:
+                # A hidden arrow already at zero returns at 3c26. It
+                # neither decrements nor toggles until an outside event.
+                r.extra.extend(certify(r.rom, visible, repeat, stopped=True))
     code = """
     U counter = io[0x8b], joy = io[0xf8], bank = io[0xb8];
-    if (s.sp < 0xd808 || s.sp > 0xe000 || counter < 2 || w[0x109b] ||
+    if (s.sp < STACK_BASE+8 || s.sp > 0xe000 || counter == 1 || w[0x109b] ||
         joy == 15 || io[0xb1] != joy || (w[0x1730] & 32) ||
         w[0xd6b] || !io[0xd5] ||
         w[0x112b] == 2 || w[0x112b] == 3 || w[0x112b] == 5) return 0;
     bool visible = w[0x4f2] == 0xee;
+    if (visible && !counter) return 0;
     U repeat = io[0xb7]!=0;
-    U ticks = (visible ? 1364 : 1380)+8*repeat;
-    U n = min(counter - 1, (left - 1) / ticks);
+    U ticks = (visible ? 1364 : counter ? 1380 : 1356)+8*repeat;
+    U n = (left - 1) / ticks;
+    if (counter) n = min(n, counter - 1);
     if (!n) return 0;
     U old_hl = n == 1 ? s.hl : 0x5a5f;
-    B *stack = w + (s.sp - 0xc008);
+    B *stack = bus.stack + (s.sp - (STACK_BASE+8));
     stack[0] = 0xa7; stack[1] = 1; stack[2] = 0x8d; stack[3] = 0x3e;
     stack[4] = Z; stack[5] = bank; stack[6] = 0x8b; stack[7] = 0x38;
-    io[0x8b] = counter - n;
+    if (counter) io[0x8b] = counter - n;
     io[0xb2] = io[0xb3] = io[0xb5] = 0;
     io[0xb4] = joy;
     w[0xc4e] = 45; w[0xf12] = bank;
@@ -231,10 +240,10 @@ def text(r):
     red_bank(s, bus, bank);
     s.a = 0; s.f = Z | H; s.hl = 0x5a5f;
     s.bcde = 0x3e8d0000 | (joy << 8) | lo(s.bcde);
-    s.instr_count += n * ((visible ? 127 : 129)+repeat);
+    s.instr_count += n * ((visible ? 127 : counter ? 129 : 126)+repeat);
     return n * ticks;
     """
-    r.add(0x3872, "wait_button", code, "left>1364")
+    r.add(0x3872, "wait_button", code, "left>1356")
 
 
 def menu(r):
@@ -277,18 +286,18 @@ def menu(r):
         "menu",
         f"""
     U joy=io[0xf8], bank=io[0xb8], tile=w[0x48e], limit=w[0xc34];
-    if (s.sp<0xd808 || s.sp>0xe000 || w[0x109b] || joy==15 || io[0xb1]!=joy ||
+    if (s.sp<STACK_BASE+8 || s.sp>0xe000 || w[0x109b] || joy==15 || io[0xb1]!=joy ||
         (w[0x1730]&32) || w[0xd6b] || !io[0xd5] || tile==0xee || io[0x8b] || limit==1)
         {{
-            if (s.sp>=0xd814 && s.sp<=0xe000 && !s.trial_sp) goto menu_enter;
+            if (s.sp>=STACK_BASE+20 && s.sp<=0xe000 && !s.trial_sp) goto menu_enter;
             return 0;
         }}
     U repeat = io[0xb7]!=0;
     U ticks = {ticks}+{g[0x383B].cycles + g[0x3839].cycles - g[0x3839].taken}*repeat;
     U n = (left-1)/ticks;
-    if (!n) {{ if (s.sp>=0xd814 && !s.trial_sp) goto menu_enter; return 0; }}
-    red_push(s,w,s.hl); red_push(s,w,0x3af8);
-    red_push(s,w,(bank<<8)|Z|H); red_push(s,w,0x1a7);
+    if (!n) {{ if (s.sp>=STACK_BASE+20 && !s.trial_sp) goto menu_enter; return 0; }}
+    red_push(s,bus.stack,s.hl); red_push(s,bus.stack,0x3af8);
+    red_push(s,bus.stack,(bank<<8)|Z|H); red_push(s,bus.stack,0x1a7);
     s.sp += 8;
     io[0xb2]=io[0xb3]=io[0xb5]=0; io[0xb4]=joy;
     red_bank(s,bus,bank);
@@ -309,12 +318,12 @@ def menu(r):
         "dex_wait",
         f"""
     U joy=io[0xf8], bank=io[0xb8], repeat=io[0xb7]!=0;
-    if (s.sp<0xd808 || s.sp>0xe000 || (bank&63)!=16 || joy==15 || io[0xb1]!=joy ||
+    if (s.sp<STACK_BASE+8 || s.sp>0xe000 || (bank&63)!=16 || joy==15 || io[0xb1]!=joy ||
         (w[0x1730]&32) || w[0xd6b] || !io[0xd5]) return 0;
     U ticks={ticks}+8*repeat, n=(left-1)/ticks;
     if (!n) return 0;
-    red_push(s,w,0x4426); red_push(s,w,0x3834);
-    red_push(s,w,(bank<<8)|(n==1 ? s.f : Z|H)); red_push(s,w,0x1a7);
+    red_push(s,bus.stack,0x4426); red_push(s,bus.stack,0x3834);
+    red_push(s,bus.stack,(bank<<8)|(n==1 ? s.f : Z|H)); red_push(s,bus.stack,0x1a7);
     s.sp+=8;
     red_bank(s,bus,bank);
     io[0xb2]=io[0xb3]=io[0xb5]=0; io[0xb4]=joy;
@@ -341,15 +350,16 @@ def glyph(r):
     if (left<={step} || s.hl-0xc000>=8192) goto finish;
     U value;
     if (de<0x8000) value=__ldg(bus.rom(s,de));
-    else if (de-0xc000<8192) value=w[de-0xc000];
+    else if (de-0xc000<8192) value=*bus.work(de);
     else goto finish;
     if (value<0x60) goto finish;
     s.a=value; alu(s,7,0x5a);
-    w[s.hl-0xc000]=value; ++s.hl;
-    red_push(s,w,0x19e8);
+    *bus.work(s.hl)=value; ++s.hl;
+    red_push(s,bus.stack,0x19e8);
     s.pc=0x38d3; ic={len(path)}; dt={step};
+    if (s.sp>=STACK_BASE+12) goto print_start;
     goto finish;""",
-        "s.sp>=0xd808 && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE+8 && s.sp<=0xdffe",
     )
 
 
@@ -357,6 +367,17 @@ def input_waits(r):
     """Held-button letter delay, menu exits and the arrow timer."""
     from .emit import Emitter
 
+    g = r.graph("print_start", (0x38D3,), ((0x38D3, 0x38F6),))
+    r.add(
+        0x38D3,
+        "print_start",
+        Emitter(g).dag(0x38D3, exits={0x38F6: "print_wait"}),
+        "s.sp>=STACK_BASE+12 && s.sp<=0xdffe",
+    )
+    g = r.graph("print_end", (0x390F,), ((0x390F, 0x3913),))
+    r.add(
+        0x390F, "print_end", Emitter(g).dag(0x390F), "s.sp>=STACK_BASE && s.sp<=0xdff8"
+    )
     g = r.graph("print_wait", (0x38F6,), ((0x38F6, 0x390F),), cuts=(0x38F6,))
     arms = (0x38FD, 0x3903, 0x390D, 0x4026)
     loop = (
@@ -371,18 +392,23 @@ def input_waits(r):
         0x38F6,
         "print_wait",
         f"""
-    U n=(left-1)/{ticks}, joy=io[0xf8], bank=io[0xb8];
-    if (!n || (joy&3) || io[0xb1]!=joy || (w[0x1730]&32) || w[0xd6b] || !io[0xd5])
-        goto finish;
-    red_push(s,w,0x38f9); red_push(s,w,(bank<<8)|(n==1 ? s.f : H)); red_push(s,w,0x1a7);
+    U n=(left-dt-1)/{ticks}, joy=io[0xf8], bank=io[0xb8];
+    if (!n || (joy&3) || io[0xb1]!=joy || (w[0x1730]&32) || w[0xd6b] || !io[0xd5]) {{
+        if (left-dt<=24 || s.trial_sp) goto finish;
+        {Emitter(g).block(0x38F6, 0x38F9)}
+        s.pc=0x19a;
+        goto joypad;
+    }}
+    red_push(s,bus.stack,0x38f9); red_push(s,bus.stack,(bank<<8)|(n==1 ? s.f : H));
+    red_push(s,bus.stack,0x1a7);
     s.sp+=6;
     red_bank(s,bus,bank);
     io[0xb2]=io[0xb3]=0; io[0xb4]=joy;
     s.bcde=(joy<<16)|(joy<<8)|lo(s.bcde);
     s.a=io[0xd5]; s.f=H;
-    ic=n*{len(loop)}; dt=n*{ticks};
+    ic+=n*{len(loop)}; dt+=n*{ticks};
     goto finish;""",
-        "s.sp>=0xd806 && s.sp<=0xe000",
+        "s.sp>=STACK_BASE+6 && s.sp<=0xe000",
     )
     g = r.graph("menu_enter", (0x3AD9,), ((0x3AD9, 0x3AEC),))
     e = Emitter(g)
@@ -395,16 +421,21 @@ def input_waits(r):
         0x3AE8,
         "menu_read",
         e.dag(0x3AE8, exits={0x3831: "button"}),
-        "s.sp>=0xd812 && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE+18 && s.sp<=0xdffe",
     )
     g = r.graph("menu_after", (0x3AEC,), ((0x3AEC, 0x3B01),))
     r.add(
         0x3AEC,
         "menu_after",
         Emitter(g).dag(0x3AEC, exits={0x3C04: "blink"}),
-        "s.sp>=0xd814 && s.sp<=0xe000",
+        "s.sp>=STACK_BASE+20 && s.sp<=0xe000",
     )
-    r.add(0x3AF8, "menu_resume", Emitter(g).dag(0x3AF8), "s.sp>=0xd812 && s.sp<=0xdffe")
+    r.add(
+        0x3AF8,
+        "menu_resume",
+        Emitter(g).dag(0x3AF8),
+        "s.sp>=STACK_BASE+18 && s.sp<=0xdffe",
+    )
     g = r.graph("blink", (0x3C04,), ((0x3C04, 0x3C3C),))
     e = Emitter(g)
     e.bind_wram()
@@ -417,5 +448,5 @@ def input_waits(r):
         if (s.pc==0x3af8 && s.sp<=0xdffe) goto menu_resume;
         goto finish;""",
         ),
-        "s.sp>=0xd810 && s.sp<=0xdffe && s.hl-0xc000<8192",
+        "s.sp>=STACK_BASE+16 && s.sp<=0xdffe && s.hl-0xc000<8192",
     )

@@ -72,7 +72,7 @@ def streams(r):
             setup = """
     B *ptr=red_window(bus,s.hl);
     if (!ptr) goto finish;
-    n=min(n,8192-(s.hl&8191));"""
+    n=min(n,red_room(s.hl));"""
         r.add(
             a,
             label,

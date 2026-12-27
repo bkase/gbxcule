@@ -183,13 +183,22 @@ __global__ void keys(U n, const U *planes, const B *ram, const B *actions, U *ou
     U pc = at(offsetof(GbState, pc)), sp = at(offsetof(GbState, sp));
     U work = history && at(offsetof(GbState, instr_count)) ? out[i] : 0;
     U group = work ? (work << 8) | (pc & 255) : ((sp & 255) << 13) | (pc & 8191);
+    U map = read(0xd35e), action = actions[i] & 7;
+    U key = (group << 3) | action;
 #if GBXCULE_STATIC_RECOMPILER
-    // In a compiled build the length of an accelerated loop predicts
-    // very little about dispatch cost. Keep the HALT bin, then group by
-    // guest control flow. The emulator still publishes ABI v7 history.
-    if (work) group = ((work >> 8) << 16) | ((pc & 255) << 8) | (sp & 255);
+    // In a single-map warp, nearby players taking the same action
+    // usually follow the same collision, object and scrolling paths.
+    // Group PCs within an eight-byte interval, then use action and the
+    // low coordinate nibbles. A mixed warp keeps both work bins above.
+    // Only the sort order changes. The ABI history is written by emulate.
+    int same_map;
+    __match_all_sync(__activemask(), map, &same_map);
+    if (work && same_map) {
+        U xy = ((read(0xd361) & 15) << 4) | (read(0xd362) & 15);
+        key = ((work >> 8) << 19) | ((pc & 0xf8) << 11) | (action << 8) | xy;
+    }
 #endif
-    out[i] = (read(0xd35e) << 24) | (group << 3) | (actions[i] & 7);
+    out[i] = (map << 24) | key;
 }
 
 template <bool pool, bool patches = false> __global__ void unpack(const U *packed, BF *dst, U n) {

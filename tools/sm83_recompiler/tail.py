@@ -38,7 +38,7 @@ def divide(r):
             io[0x98]=lo(q); io[0x97]=lo(q>>8);
             divisor=(lo(x)<<8)|lo(divisor);
             x=q>>16; s.a=q>>24; s.f=Z|N;
-            s.pc=red_pop(s,w);
+            s.pc=red_pop(s,bus.stack);
             break;
         }} else {{
             q<<=1;
@@ -65,7 +65,7 @@ def divide(r):
         io[0x9d]=lo(q>>8); io[0x9e]=lo(q);
     }}
     goto finish;""",
-        "s.rom1==13*16384 && s.sp>=0xc000 && s.sp<=0xdffe",
+        "s.rom1==13*16384 && s.sp>=STACK_BASE && s.sp<=0xdffe",
     )
 
 
@@ -96,7 +96,7 @@ def scans(r):
             pc,
             name,
             f"if ({test}) goto finish;\n" + e.dag(pc, exits={pc: name}),
-            "s.sp>=0xd810 && s.sp<=0xdffe",
+            "s.sp>=STACK_BASE+16 && s.sp<=0xdffe",
         )
 
     for pc, end, branch, column in (
@@ -127,8 +127,8 @@ def scans(r):
     U dest=s.bcde>>16, count=lo(s.bcde);
     #pragma unroll 1
     while (left-dt>{step} && dest-0x8000<8191 && s.hl-0xc000<8191) {{
-        bus.ram[dest-0x8000]=w[s.hl-0xc000];
-        bus.ram[dest-0x8000+1]=w[s.hl-0xc000+1];
+        bus.ram[dest-0x8000]=*bus.work(s.hl);
+        bus.ram[dest-0x8000+1]=*bus.work(s.hl+1);
         {update}
         s.hl+=2; count=lo(count-1);
         dt+={step}-(count ? 0 : 4); ic+={len(path)};
@@ -162,9 +162,9 @@ def clears(r):
         f"""
     U reg=s.pc==0x1950 ? 2 : s.pc==0x88 ? 0 : 1;
     if (s.hl-0xc000>=8192) goto finish;
-    U count=get(s,reg), n=min(min((left-1)/{step},count ? count : 256u),0xe000-s.hl);
+    U count=get(s,reg), n=min(min((left-1)/{step},count ? count : 256u),red_room(s.hl));
     if (!n) goto finish;
-    B *dst=w+(s.hl-0xc000);
+    B *dst=bus.work(s.hl);
     #pragma unroll 4
     for (U j=0;j<n;++j) dst[j]=s.a;
     s.hl+=n; count=lo(count-n); put(s,reg,count);
@@ -197,11 +197,11 @@ def transitions(r):
     U dest=s.bcde>>16;
     #pragma unroll 1
     while (left-dt>{dt} && dest-0x8000<=8192-20 && lo(dest)<236 &&
-           s.hl-0xc000<=8192-20 && !((dest|s.hl)&3)) {{
+           s.hl-0xc000<8192 && red_room(s.hl)>=20 && !((dest|s.hl)&3)) {{
         #pragma unroll
         for (U j=0;j<5;++j)
             reinterpret_cast<U *>(bus.ram+(dest-0x8000))[j] =
-                reinterpret_cast<U *>(w+(s.hl-0xc000))[j];
+                reinterpret_cast<U *>(bus.work(s.hl))[j];
         U b=lo(get(s,0)-1);
         dest+=32; s.hl+=20;
         s.bcde=(dest<<16)|(b<<8);
@@ -242,7 +242,7 @@ def transitions(r):
     if (de-0xc000>=8192) goto finish;
     n=min(n,256-lo(de));
     #pragma unroll 4
-    for (U j=0;j<n;++j) w[s.hl-0xc000+j]=w[de-0xc000+j]=s.a;
+    for (U j=0;j<n;++j) *bus.work(s.hl+j)=*bus.work(de+j)=s.a;
     put(s,3,lo(de+n));"""
         else:
             body = """
@@ -250,7 +250,7 @@ def transitions(r):
     n=min(n,16384-(de&16383));
     const B *src=bus.rom(s,de);
     #pragma unroll 4
-    for (U j=0;j<n;++j) w[s.hl-0xc000+j]=__ldg(src+j);
+    for (U j=0;j<n;++j) *bus.work(s.hl+j)=__ldg(src+j);
     if (n) s.a=__ldg(src+n-1);
     set_pair(s,1,de+n);"""
         r.add(
@@ -259,7 +259,7 @@ def transitions(r):
             f"""
     if (s.hl-0xc000>=8192) goto finish;
     U de=s.bcde>>16, count=get(s,{reg});
-    U n=min(min((left-1)/{step},count ? count : 256u),0xe000-s.hl);
+    U n=min(min((left-1)/{step},count ? count : 256u),red_room(s.hl));
     if (!n) goto finish;
     {body}
     s.hl+=n; count=lo(count-n); put(s,{reg},count);
@@ -344,7 +344,8 @@ def scale(r):
         U offset=de-0xa000;
         dst[0]=dst[-1]=__ldg(table+(p[offset]&15));
         dst[-56]=dst[-57]=s.a=__ldg(table+(p[offset]>>4));
-        red_push(s,w,word(s.bcde)); red_push(s,w,0x7e6b); red_push(s,w,s.hl-56);
+        red_push(s,bus.stack,word(s.bcde)); red_push(s,bus.stack,0x7e6b);
+        red_push(s,bus.stack,s.hl-56);
         s.sp+=6;
         s.hl-=2; --de; c=lo(c-1);
         s.bcde=(de<<16)|(s.bcde&0xff00)|c;
@@ -353,5 +354,60 @@ def scale(r):
         if (!c) {{ s.pc=0x7e6f; break; }}
     }}
     goto finish;""",
-        "s.rom1==11*16384 && s.sp>=0xd806 && s.sp<=0xe000",
+        "s.rom1==11*16384 && s.sp>=STACK_BASE+6 && s.sp<=0xe000",
+    )
+
+
+def dex(r):
+    # CountSetBits visits the bits of a byte from low to high. DEC D,
+    # then DEC B, preserve only the carry of the very last ADC. It can
+    # overflow iff that bit was set and the final byte count wrapped.
+    g = r.graph("count_set_bits", (0x2B81,), ((0x2B81, 0x2B91),), cuts=(0x2B81, 0x2B85))
+    inner = g.path(0x2B85, 0x2B85, (0x2B8C,))
+    outer = g.path(0x2B81, 0x2B81, (0x2B8F,))
+    assert [i.op for i in inner] == [0xCB, 0x3E, 0x89, 0x4F, 0x15, 0x20]
+    assert g[0x2B85].imm == 0x3B and g[0x2B83].imm == 8
+    step = cost(outer, (0x2B8F,)) + 7 * cost(inner, (0x2B8C,))
+    r.add(
+        0x2B81,
+        "count_set_bits",
+        f"""
+    U b=get(s,0), c=lo(s.bcde);
+    if (s.hl-0xc000>=8192) goto finish;
+    U n=min((left-1)/{step},min(b ? b : 256u,red_room(s.hl)));
+    if (!n) goto finish;
+    U last=0;
+    #pragma unroll 1
+    for (U i=0;i<n;++i) {{
+        last=*bus.work(s.hl+i);
+        c+=__popc(last);
+    }}
+    s.hl+=n; b=lo(b-n); s.a=lo(c);
+    s.bcde=(b<<8)|s.a;
+    s.f=N|zflag(b)|((b&15)==15 ? H : 0)|(!s.a && last>=128 ? C : 0);
+    ic=n*{len(outer) + 7 * len(inner)}; dt=n*{step}-(b ? 0 : 4);
+    if (!b) s.pc=0x2b91;
+    goto finish;""",
+    )
+    g = r.graph("dex_index", (0x5004,), ((0x5004, 0x5009),), 16, cuts=(0x5004,))
+    assert [i.op for i in g.path(0x5004, 0x5004, (0x5007,))] == [12, 42, 184, 32]
+    step, insns = g.measure(0x5004, 0x5004, 0x5007)
+    r.add(
+        0x5004,
+        "dex_index",
+        f"""
+    if (s.hl-0x4000>=16384) goto finish;
+    U n=min((left-1)/{step},0x8000-s.hl), b=get(s,0);
+    if (!n) goto finish;
+    U i=0;
+    #pragma unroll 1
+    do {{
+        s.a=__ldg(bus.rom(s,s.hl+i));
+        ++i;
+    }} while (s.a!=b && i<n);
+    s.hl+=i; put(s,1,lo(s.bcde+i)); alu(s,7,b);
+    dt=i*{step}-(s.a==b ? 4 : 0); ic=i*{insns};
+    if (s.a==b) s.pc=0x5009;
+    goto finish;""",
+        "s.rom1==16*16384",
     )

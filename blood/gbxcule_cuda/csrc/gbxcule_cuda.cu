@@ -293,8 +293,7 @@ D U sleep_ticks(const Hot &s) {
     }
     return (dt + 3) & ~3u;
 }
-D void sync_io(const Hot &s, B *ram) {
-    B *p = ram + IO;
+D void sync_io(const Hot &s, B *p) {
     p[4] = s.div >> 8;
     p[5] = s.tima;
     p[6] = s.tma;
@@ -313,19 +312,35 @@ D U joyp(U action, U select) {
     return 0xcf ^ ((row >> (action * 4)) & 15);
 }
 
+// Top of WRAM used for the live guest stack. The split is aligned to
+// both the wide row accesses and the DMA copy chunks.
+constexpr U STACK_BASE = 0xdf80, STACK_BYTES = 0xe000 - STACK_BASE;
+static_assert(!(STACK_BYTES & 15) && STACK_BASE >= 0xd800);
 template <bool live> struct Bus {
     Device v;
     B *ram, *cart, *serial;
     Planes cold;
+    B *io = ram + IO, *stack = ram + WRAM + (STACK_BASE - 0xc000);
 
+    // Caller proves a canonical C000..DFFF address. Never form an
+    // out-of-object pointer, even for the alternate (unselected) span.
+    D B *work(U a) const {
+        return a >= STACK_BASE ? stack + (a - STACK_BASE) : ram + WRAM + (a - 0xc000);
+    }
+
+    // The repeat detector stores offsets in the flat ABI image. Its one
+    // undo byte can be in either staged range.
+    D U saved_byte(U pos) const {
+        return pos >= IO ? io[pos - IO] : *work(0xc000 + (pos - WRAM));
+    }
     D const B *rom(const Hot &s, U a) const {
         U base = live ? 0 : s.rom0;
         return v.rom + (a < 0x4000 ? base : s.rom1) + (a & 16383);
     }
     D U read(Hot &s, U a) const {
         a = word(a);
-        if (a >= 0xc000 && a < 0xfe00) return ram[WRAM + (a & 8191)];
-        if (a >= 0xff80 && a < 0xffff) return ram[IO + (a & 255)];
+        if (a >= 0xc000 && a < 0xfe00) return *work(0xc000 | (a & 8191));
+        if (a >= 0xff80 && a < 0xffff) return io[lo(a)];
         if (a < 0x8000) {
             if constexpr (!live) {
                 if (a < 256 && s.boot) return __ldg(v.boot + a);
@@ -370,7 +385,7 @@ template <bool live> struct Bus {
         case 0xffff:
             return s.ie;
         default:
-            return ram[OAM + (a & 511)];
+            return (a >= 0xff00 ? io : ram + OAM)[lo(a)];
         }
     }
     // Fetch opcode and operands together within a ROM bank or ordinary
@@ -395,7 +410,7 @@ template <bool live> struct Bus {
         }
         if constexpr (live) s.trial_sp = 0;
         if (pc >= 0xff80 && pc <= 0xfffc) {
-            const B *p = ram + IO + lo(pc);
+            const B *p = io + lo(pc);
             return p[0] | (p[1] << 8) | (p[2] << 16);
         }
         U bits = 0, length = 1;
@@ -428,7 +443,7 @@ template <bool live> struct Bus {
                 if (!pos)
                     s.trial_sp = 0;
                 else if (pos != word(s.undo)) {
-                    U old = ram[pos];
+                    U old = saved_byte(pos);
                     if (old != x) {
                         if (s.undo)
                             s.trial_sp = 0;
@@ -439,11 +454,11 @@ template <bool live> struct Bus {
             }
         }
         if (a >= 0xc000 && a < 0xfe00) {
-            ram[WRAM + (a & 8191)] = x;
+            *work(0xc000 | (a & 8191)) = x;
             return;
         }
         if (a >= 0xff80 && a < 0xffff) {
-            ram[IO + (a & 255)] = x;
+            io[lo(a)] = x;
             return;
         }
         if (a < 0x8000) {
@@ -469,17 +484,17 @@ template <bool live> struct Bus {
         switch (a) {
         case 0xff00:
             s.select = x & 48;
-            ram[IO] = joyp(s.action, s.select);
+            io[0] = joyp(s.action, s.select);
             break;
         case 0xff02:
-            ram[IO + 2] = x;
+            io[2] = x;
             if ((x & 129) == 129) {
                 U &len = cold.at(offsetof(State, serial_len));
                 if (len < SERIAL)
-                    serial[len++] = ram[IO + 1];
+                    serial[len++] = io[1];
                 else
                     cold.at(offsetof(State, overflow)) = 1;
-                ram[IO + 2] &= 127;
+                io[2] &= 127;
                 s.irq |= 8;
             }
             break;
@@ -520,24 +535,27 @@ template <bool live> struct Bus {
             if (x) s.boot = 0;
             break;
         case 0xff46: {
-            ram[IO + 70] = x;
-            if (x == 255) sync_io(s, ram);
+            io[70] = x;
+            if (x == 255) sync_io(s, io);
             // Warp copies the unbanked backing buffer, including the boot page.
             const B *src = x == 0                  ? v.boot
                            : (x >= 128 && x < 160) ? ram + (x - 128) * 256
-                           : (x >= 192 && x < 224) ? ram + WRAM + (x - 192) * 256
-                           : x >= 254              ? ram + OAM + (x - 254) * 256
+                           : x >= 254              ? (x == 255 ? io : ram + OAM)
                                                    : nullptr;
             // Both pages are aligned for uint4. Source and destination can
             // coincide (FE) but otherwise never overlap.
 #pragma unroll 2
-            for (U i = 0; i < 10; ++i)
+            for (U i = 0; i < 10; ++i) {
+                // The last WRAM source page can straddle the split.
+                const B *chunk = x >= 192 && x < 224 ? work(x * 256 + i * 16)
+                                 : src ? src + i * 16 : nullptr;
                 reinterpret_cast<uint4 *>(ram + OAM)[i] =
-                    src ? reinterpret_cast<const uint4 *>(src)[i] : uint4{};
+                    chunk ? *reinterpret_cast<const uint4 *>(chunk) : uint4{};
+            }
             break;
         }
         default:
-            ram[OAM + (a & 511)] = x;
+            (a >= 0xff00 ? io : ram + OAM)[lo(a)] = x;
         }
     }
 };
@@ -569,13 +587,17 @@ D U repeat_trip(Hot &s, const Bus<true> &bus) {
     // The lane owns its hot planes until hot<true> writes them back.
     // Leave the original instruction count intact for scheduling feedback.
     Planes scratch = bus.cold;
-    const B *p = bus.ram + WRAM + (s.sp - 0xc008);
+    if (s.sp > STACK_BASE && s.sp < STACK_BASE + 8) {
+        s.trial_sp = 0;
+        return 0;
+    }
+    const B *p = bus.work(s.sp - 8);
     U a = stack_word(p), b = stack_word(p + 4);
     U low = scratch.at(offsetof(State, lo)), offset = scratch.at(offsetof(State, ram_off));
 #define SAVED(field) scratch.at(offsetof(State, field))
     if (s.trial_sp == s.sp && SAVED(pc) == s.pc && SAVED(a) == afhl && SAVED(b) == s.bcde &&
         SAVED(c) == s.rom1 && SAVED(d) == low && SAVED(e) == offset && SAVED(h) == a &&
-        SAVED(l) == b && SAVED(irq) == s.irq && (!s.undo || bus.ram[word(s.undo)] == (s.undo >> 16))) {
+        SAVED(l) == b && SAVED(irq) == s.irq && (!s.undo || bus.saved_byte(word(s.undo)) == (s.undo >> 16))) {
         U dt = s.frame_cycle - SAVED(frame_cycle);
         U count = U(s.instr_count) - SAVED(sp);
         if (dt && count <= 192) {
@@ -891,7 +913,7 @@ template <bool live> D U wram_poll(Hot &s, const Bus<live> &bus, U off) {
     for (U i = 0; i < n; ++i) {
         U op = __ldg(p + 4 + i);
         if (op == 0xb6)
-            value |= bus.ram[WRAM + (addr & 8191)];
+            value |= *bus.work(0xc000 | (addr & 8191));
         else if (op == 0x23)
             ++addr;
         else
@@ -1284,6 +1306,21 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
     }
     Bus<live> bus{v, v.ram + size_t(id) * RAM, v.cart_size ? v.cart + size_t(id) * v.cart_size : nullptr,
             v.serial + size_t(id) * SERIAL, cold};
+    // Stage the guest stack and FF00..FFFF once per decision. CUDA
+    // interleaves thread-local words across lanes, so repeated accesses
+    // to the same port or HRAM slot no longer stride by the full image.
+    // Only live launches without a scanline recorder use this path.
+    uint4 page[16], stack[STACK_BYTES / 16];
+    if constexpr (compiled) {
+        bus.io = reinterpret_cast<B *>(page);
+        bus.stack = reinterpret_cast<B *>(stack);
+#pragma unroll 4
+        for (U j = 0; j < STACK_BYTES / 16; ++j)
+            stack[j] = reinterpret_cast<const uint4 *>(bus.ram + OAM - STACK_BYTES)[j];
+#pragma unroll 2
+        for (U j = 0; j < 16; ++j)
+            page[j] = reinterpret_cast<const uint4 *>(bus.ram + IO)[j];
+    }
     Line *lines = id == 0 && plan.bg ? v.lines : nullptr;
     s.action = plan.release ? actions[live ? id : order[id]] : 0;
 #if GBXCULE_SM83_PROFILE
@@ -1309,11 +1346,13 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
                 // With no action change or host observation, a prefix may
                 // straddle one accounting boundary. Its strict LCD deadline
                 // caps it at less than FRAME. Retirement below counts the wrap.
-                cycles = red_step(s, bus, done + 1 < plan.frames && done + 1 != plan.release);
-                halts += !was_halted && s.halted;
-                // The tag alone is just a filter. Preserve it across calls
-                // so a scalar wait can still start a trial on its next JR.
-                if (cycles && s.trial_sp) s.trial_sp = s.tag = 0;
+                if (!was_halted && red_candidate(s.pc)) {
+                    cycles = red_step(s, bus, done + 1 < plan.frames && done + 1 != plan.release);
+                    halts += s.halted != 0;
+                    // The tag alone is just a filter. Preserve it across calls
+                    // so a scalar wait can still start a trial on its next JR.
+                    if (cycles && s.trial_sp) s.trial_sp = s.tag = 0;
+                }
             }
 #endif
 #if GBXCULE_SM83_PROFILE
@@ -1408,7 +1447,15 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
         }
     }
     if (v.has_rtc) rtc_tick(cold, s.cycle_count);
-    sync_io(s, bus.ram);
+    sync_io(s, bus.io);
+    if constexpr (compiled) {
+#pragma unroll 4
+        for (U j = 0; j < STACK_BYTES / 16; ++j)
+            reinterpret_cast<uint4 *>(bus.ram + OAM - STACK_BYTES)[j] = stack[j];
+#pragma unroll 2
+        for (U j = 0; j < 16; ++j)
+            reinterpret_cast<uint4 *>(bus.ram + IO)[j] = page[j];
+    }
 #ifdef GBXCULE_RL
     if constexpr (live) {
         if (v.history) {

@@ -5,7 +5,7 @@ from .isa import cost
 
 
 def continuation(r):
-    guard = "s.sp>=0xd812 && s.sp<=0xdff6"
+    guard = "s.sp>=STACK_BASE+18 && s.sp<=0xdff6"
 
     # The saved register frame occupies ten bytes including the IRQ PC.
     # Every nested call either checks its own stack or returns here with
@@ -17,7 +17,7 @@ def continuation(r):
     add(0x205E, 0x2061, "post_sprites", {0x3E5C: "rng_guard"})
     r.parts.append("""
 rng_guard:
-    if (s.sp>=0xd810) goto random_bytes;
+    if (s.sp>=STACK_BASE+16) goto random_bytes;
     goto finish;""")
     add(0x2061, 0x2074, "frame_counters", {0x28CB: "fade"})
     fade = r.graph("fade", (0x28CB,), ((0x28CB, 0x28DC),))
@@ -69,7 +69,7 @@ rng_guard:
         0x4DEE,
         "track_time",
         Emitter(track).dag(0x4DEE, exits={0x4E36: "ignore_counter"}),
-        "s.rom1==6*16384 && s.sp>=0xd808 && s.sp<=0xdffe",
+        "s.rom1==6*16384 && s.sp>=STACK_BASE+8 && s.sp<=0xdffe",
     )
     r.parts.append(
         "ignore_counter: {"
@@ -83,7 +83,7 @@ rng_guard:
 time_pop:
     if (s.pc!=0x35e4 || s.sp>0xdffc || left-dt<={leave_cost}) goto finish;
     {body(leave, 0x35E4, 0x35EC)}
-    s.pc=red_pop(s,w);
+    s.pc=red_pop(s,bus.stack);
     if (s.pc!=0x209c || s.sp>0xdff6) goto finish;
     goto check_input;""")
     r.add(
@@ -95,7 +95,7 @@ time_pop:
     ++ic;
     if (s.f&Z) {{
         dt+={g[0x209F].taken};
-        red_push(s,w,0x20a2);
+        red_push(s,bus.stack,0x20a2);
         s.pc={g[0x209F].target};
         goto read_joypad;
     }}
@@ -110,7 +110,7 @@ time_pop:
         f"""
     if (left-dt<={cost(g.path(0x20A2, 0x20AF))}) goto finish;
     {b(0x20A2, 0x20AF)}
-    s.pc=red_pop(s,w);
+    s.pc=red_pop(s,bus.stack);
     s.ime=1;
     if (s.pc==0x20b4 && s.sp<=0xdffe) goto wake;
     goto finish;""",

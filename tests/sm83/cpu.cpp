@@ -86,6 +86,7 @@ U check(Hot s, const Image &input, bool intermediate = false, Hot *exit = nullpt
         assert(memcmp(&s, &t, sizeof s) == 0 && memcmp(&actual, &input, sizeof input) == 0);
         return 0;
     }
+    assert(red_candidate(entry));
     ++hits;
     U limit = intermediate ? FRAME : FRAME - t.frame_cycle;
     if (t.lcdc & 128)
@@ -179,6 +180,21 @@ void countdown_tests(Image &image) {
             }
         }
     w[0x4f2] = 0xee;
+    io[0xb7] = 0;
+    for (U repeat : {0, 1, 255}) {
+        io[0xb7] = repeat;
+        io[0x8b] = 0;
+        w[0x4f2] = 0x7f;
+        U step = 1356 + 8 * (repeat != 0);
+        for (U room : {step, step + 1, 2 * step, 2 * step + 1, 65000u}) {
+            Hot t = base;
+            t.frame_cycle = FRAME - room;
+            t.sp = STACK_BASE + 8;
+            assert(check(t, image) == ((room - 1) / step) * step);
+        }
+    }
+    w[0x4f2] = 0xee;
+    io[0x8b] = 255;
     io[0xb7] = 0;
     Hot trial = base;
     trial.trial_sp = trial.sp;
@@ -282,6 +298,144 @@ void audio_tests() {
             t.rom1 = 1 << 14;
             assert(!check(t, image));
         }
+}
+
+// Valid commands must retire to the same PC with exactly the same
+// nested CALL residue, including the two branches around IsCry.
+void command_tests() {
+    Image image;
+    B *w = image.ram + WRAM;
+    for (U bank : {2, 8, 31}) {
+        U pc = bank == 2 ? 0x51e6 : bank == 8 ? 0x5967 : 0x525a;
+        U caller = bank == 2 ? 0x5131 : bank == 8 ? 0x58a7 : 0x51a5;
+        for (U j = 0; j < 256; ++j) {
+            constexpr B ids[] = {0, 19, 20, 133, 134, 135};
+            U ptr = std::find(rom, rom + 0x4000, B(j)) - rom;
+            assert(ptr < 0x4000);
+            for (U c : {0, 1, 2, 3, 4, 7}) {
+                Hot t = initial(pc);
+                t.rom1 = bank << 14;
+                t.bcde = (rng() & ~255u) | c;
+                t.sp = j & 1 ? STACK_BASE + 8 : 0xdffb;
+                B *sp = w + (t.sp - 0xc000);
+                sp[0] = lo(pc - 1);
+                sp[1] = (pc - 1) >> 8;
+                sp[2] = lo(caller);
+                sp[3] = caller >> 8;
+                w[6 + c * 2] = lo(ptr);
+                w[7 + c * 2] = ptr >> 8;
+                w[0xc6 + c] = j;
+                w[0xd6 + c] = j & 7;
+                w[0xe8] = 255;
+                w[0xe9] = lo(~j);
+                w[0x2a] = ids[j % 6];
+                w[0x36 + c] = j & 1;
+                w[0x2e + c] = j & 5;
+                poison = j & 240;
+                U dt = check(t, image);
+                if (c < 3 && j < 0xd0)
+                    assert(dt);
+                t.frame_cycle = FRAME - 800;
+                assert(!check(t, image));
+                t.frame_cycle--;
+                check(t, image);
+                t.frame_cycle = FRAME - 2733;
+                check(t, image);
+                t.frame_cycle = 0;
+                w[7 + c * 2] = 0x80;
+                assert(!check(t, image));
+            }
+        }
+    }
+}
+
+void sound_tests() {
+    Image image;
+    B *w = image.ram + WRAM;
+    for (U bank : {2, 8, 31}) {
+        U offset = bank == 2 ? 0 : bank == 8 ? 0x7bf : 0x74;
+        for (U j = 0; j < 256; ++j) {
+            memset(w, ~j, 256);
+            Hot t = initial(0x59a3 + offset);
+            t.rom1 = bank << 14;
+            t.sp = j & 1 ? STACK_BASE + 6 : 0xe000;
+            t.bcde = (j << 16) | word(rng());
+            assert(bool(check(t, image)) == (j < 8));
+            w[1] = j;
+            t.pc = 0x5a8f + offset;
+            assert(check(t, image));
+            t.pc = 0x5ab1 + offset;
+            t.a = j & 7;
+            t.hl = 0xc006;
+            t.bcde = ((0x3fff + (j % 4)) << 16) | ((j % 5) << 8);
+            assert(check(t, image));
+            t.frame_cycle = FRAME - j * 4;
+            check(t, image);
+            t.frame_cycle = 0;
+            t.hl = 0xd7ff;
+            assert(!check(t, image));
+        }
+    }
+}
+
+void column_tests() {
+    Image image;
+    image.bus().cold.at(offsetof(State, enabled)) = 1;
+    B *p = image.ram + WRAM + 0x10a0;
+    for (U j = 0; j < 8192; ++j)
+        image.cart[j] = lo(rng());
+    for (U start : {0xa000, 0xa0ff, 0xbffe, 0xbfff})
+        for (U dst : {0xa000, 0xa001, 0xa101, 0xbfff})
+            for (U n : {0, 1, 17, 255}) {
+                Hot t = initial(0x16cf);
+                t.hl = dst;
+                t.bcde = (start << 16) | 0x5a00 | n;
+                assert(check(t, image));
+                t.frame_cycle = FRAME - 97;
+                check(t, image);
+            }
+    for (U width : {8, 16, 56})
+        for (U height : {1, 2, 13})
+            for (U flip : {0, 1}) {
+                p[1] = p[2] = 0;
+                p[3] = width;
+                p[4] = height;
+                p[10] = flip;
+                p[13] = p[15] = 0xff;
+                p[14] = p[16] = 0xa0;
+                p[17] = 0xa7;
+                p[18] = 0x27;
+                p[19] = 0xaf;
+                p[20] = 0x27;
+                Hot t = initial(0x2704);
+                t.sp = STACK_BASE + 8;
+                for (U room : {1200, 1600, 4000, 12000, 65000}) {
+                    t.frame_cycle = FRAME - room;
+                    check(t, image);
+                }
+            }
+}
+
+void bit_count_tests() {
+    Image image;
+    B *w = image.ram + WRAM;
+    for (U byte = 0; byte < 256; ++byte) {
+        Hot s = initial(0x2b81);
+        s.hl = STACK_BASE - 1;
+        w[s.hl - 0xc000] = byte;
+        for (U n : {0, 1, 2, 17}) {
+            s.bcde = 0x12340000 | (n << 8) | lo(-__popc(byte));
+            s.frame_cycle = FRAME - (n ? 20000 : 1200);
+            assert(check(s, image));
+        }
+        s = initial(0x5004);
+        s.rom1 = 16 << 14;
+        s.bcde = (byte << 8) | 254;
+        for (U src : {0x4000, 0x7ffe, 0x7fff}) {
+            s.hl = src;
+            assert(check(s, image));
+        }
+    }
 }
 
 void unpack_tests(Image &image) {
@@ -540,6 +694,45 @@ void compare_schedule(Image ref, Hot s, GbSchedule schedule) {
     assert(!ref.traps && hist1 == hist2 && !memcmp(&ref, &got, sizeof got));
 }
 
+// Include the scalar bus and the final writeback. DMA from DF crosses
+// the stack split and DMA from FF must observe synchronized device bytes.
+void staged_tests() {
+    Image image;
+    for (U j = 0; j < 8192; ++j)
+        image.ram[WRAM + j] = lo(rng());
+    for (U src : {0xdf, 0xff, 0xc0, 0xfe}) {
+        const B code[] = {0x31, B(STACK_BASE + 1),
+                          0xdf, // LD SP, split+1
+                          0x01, 0x43,
+                          0x54, 0xc5,
+                          0xd1, // PUSH BC and POP DE across split
+                          0x3e, 0x73,
+                          0xe0, 0x89, // write HRAM
+                          0xe0, 0x01,
+                          0x3e, 0x81,
+                          0xe0, 0x02, // serial transfer
+                          0x3e, B(src),
+                          0xe0, 0x46, // start DMA
+                          0xfa, 0x80,
+                          0xdf, 0xe0,
+                          0x91, // stack page to HRAM
+                          0x76};
+        memcpy(image.ram + WRAM + 0x100, code, sizeof code);
+        memcpy(image.ram + IO + 0xa0, code, sizeof code);
+        for (U pc : {0xc100, 0xffa0}) {
+            Hot s = initial(pc);
+            compare_schedule(image, s, {2, 1});
+        }
+    }
+    for (U pc : {0xb5, 0x36e2, 0x1166, 0x2b81, 0x1d17, 0x1d44})
+        for (int offset = -4; offset <= 4; ++offset) {
+            Hot s = initial(pc);
+            s.hl = STACK_BASE + offset;
+            s.bcde = ((pc == 0x1d17 || pc == 0x1d44 ? 0x8800u : STACK_BASE - offset) << 16) | 0x0208;
+            check(s, image);
+        }
+}
+
 void retirement_tests(Image &image) {
     for (U room : {4, 16, 396, 400, 404, 796, 800, 804, 1360, 1364, 1368}) {
         for (U mode = 0; mode < 10; ++mode) {
@@ -632,12 +825,28 @@ void frame_tests() {
         for (U release : {0, 1, 2})
             compare_schedule(image, t, {2, release});
     }
-    for (U sp : {0xd810, 0xdff4, 0xdff6}) {
+    for (U sp : {STACK_BASE + 16, 0xdff4u, 0xdff6u}) {
         Hot t = initial(0x20a2);
         t.sp = sp;
         w[sp - 0xc000 + 8] = 0xb4;
         w[sp - 0xc000 + 9] = 0x20;
         check(t, image);
+    }
+    // The table callback can return to a stub with room to pop three
+    // register pairs but no WRAM word left for its caller's return PC.
+    for (U sp : {STACK_BASE + 8, 0xdffeu, 0xdfffu, 0xe000u}) {
+        Hot t = initial(0x3d97);
+        t.rom1 = 7 << 14;
+        t.sp = sp;
+        t.a = 0;
+        t.hl = 0x4b28;
+        while (t.hl < 0x7fff && (*image.bus().rom(t, t.hl) != 0x09 || *image.bus().rom(t, t.hl + 1) != 0x50))
+            ++t.hl;
+        assert(t.hl < 0x7fff);
+        Hot exit;
+        assert(check(t, image, false, &exit));
+        if (sp > 0xdffe)
+            assert(exit.pc == 0x3da7);
     }
     // Dynamic returns into both callers, including SP at E000.
     w[0x1fff] = 4;
@@ -671,7 +880,9 @@ void frame_tests() {
         t.pc = 0x38f6;
         io[0xd5] = 7;
         io[0xf8] = io[0xb1] = j;
-        assert(bool(check(t, image)) == !(j & 3));
+        Hot exit;
+        assert(check(t, image, false, &exit));
+        assert((exit.pc == 0x38f6) == !(j & 3));
         t.pc = 0x4b21;
         t.sp = 0xdffe;
         t.a = 0;
@@ -805,7 +1016,8 @@ void random_tests(Image &image) {
                 s.ly = rng() % 154;
                 s.wy = lo(rng());
                 s.stat = rng() % 5 ? 0 : 120;
-                s.sp = 0xd810 + rng() % (0xdfff - 0xd810);
+                U low = j & 2 ? STACK_BASE : 0xd800;
+                s.sp = low + rng() % (0xe001 - low);
                 status(s, s.ly >= 144 ? 1 : s.dot < 80 ? 2 : s.dot < 250 ? 3 : 0);
             }
             if (pc == 0x4dee)
@@ -909,5 +1121,10 @@ int main() {
     random_tests(image);
     frame_tests();
     tail_tests();
+    command_tests();
+    sound_tests();
+    column_tests();
+    bit_count_tests();
+    staged_tests();
     printf("512 opcodes x 16 flags, %u prefix/guard checks, %u committed\n", tests, hits);
 }

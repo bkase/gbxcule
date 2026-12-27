@@ -10,7 +10,9 @@ from .isa import ALL, Graph, H, Insn, N, Z, fetch
 
 
 def ram(addr: int) -> str:
-    if 0xC000 <= addr < 0xE000:
+    if 0xD800 <= addr < 0xE000:
+        return f"*bus.work(0x{addr:x})"
+    if 0xC000 <= addr < 0xD800:
         return f"w[0x{addr - 0xC000:x}]"
     if 0xFF80 <= addr < 0xFFFF or addr in (
         0xFF24,
@@ -43,8 +45,8 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
         return f"misc(s,{y});"
     if i.flow == "call":
         if i.conditional:
-            return f"if (condition(s,{y & 3})) red_push(s,w,0x{i.end:x});"
-        return f"red_push(s,w,0x{i.end:x});"
+            return f"if (condition(s,{y & 3})) red_push(s,bus.stack,0x{i.end:x});"
+        return f"red_push(s,bus.stack,0x{i.end:x});"
     if i.flow in ("ret", "jp", "jr", "jp_hl"):
         return ""  # control, including conditional pops, owned by builder
     if op in (0xFA, 0xF0):
@@ -57,9 +59,9 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
             return "s.wy = s.a;"
         return f"{ram(addr)} = s.a;"
     if op & 0xCF == 0xC5:
-        return f"red_push(s,w,pair(s,{p},true));"
+        return f"red_push(s,bus.stack,pair(s,{p},true));"
     if op & 0xCF == 0xC1:
-        return f"set_pair(s,{p},red_pop(s,w),true);"
+        return f"set_pair(s,{p},red_pop(s,bus.stack),true);"
     if op & 0xCF == 1:
         return f"set_pair(s,{p},0x{v:x});"
     if op & 0xCF == 9:
@@ -153,11 +155,11 @@ class Emitter:
         """
         for i in self.g.nodes.values():
             if i.memory in ("r:hl", "rw:hl"):
-                self.loads[i.pc] = "w[s.hl-0xc000]"
+                self.loads[i.pc] = "*bus.work(s.hl)"
             if i.memory in ("w:hl", "rw:hl"):
-                self.stores[i.pc] = "w[s.hl-0xc000] = $;"
+                self.stores[i.pc] = "*bus.work(s.hl) = $;"
             if de_reads and i.memory == "r:de":
-                self.loads[i.pc] = "w[(s.bcde>>16)-0xc000]"
+                self.loads[i.pc] = "*bus.work(s.bcde>>16)"
 
     def block(self, pc: int, end: int, *, custom=None) -> str:
         """One basic block with a selected final arm. The caller links it."""
@@ -270,7 +272,7 @@ class Emitter:
                 raise ValueError("RETI requires explicit interrupt retirement")
             if i.flow in ("ret", "jp_hl"):
                 take = (
-                    "s.pc=red_pop(s,w); " + on_ret
+                    "s.pc=red_pop(s,bus.stack); " + on_ret
                     if i.flow == "ret"
                     else "s.pc=s.hl; " + on_jump
                 )

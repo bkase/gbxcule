@@ -57,7 +57,7 @@ def test_lowered_diamond_and_guards():
     )
     # The longer arm takes 8+24+16+16. A call leaves its stack residue.
     assert "left-dt <= 64" in body
-    assert "red_push(s,w,0x5);" in body and "s.sp+=2;" in body
+    assert "red_push(s,bus.stack,0x5);" in body and "s.sp+=2;" in body
     assert "s.pc=8192; goto next;" in body
     assert "s.pc=4096; goto finish;" in Emitter(graph).dag(0)
     loop = Graph(bytes.fromhex("18 fe").ljust(16384, b"\0"), 0, (0,), ((0, 2),))
@@ -72,7 +72,10 @@ def test_lowered_diamond_and_guards():
     # 12+16 ticks, longer than the taken CALL's 24 ticks.
     call = Graph(bytes.fromhex("c4 00 10 c9").ljust(16384, b"\0"), 0, (0,), ((0, 4),))
     body = Emitter(call).dag(0)
-    assert "left-dt <= 28" in body and "if (condition(s,0)) red_push(s,w,0x3);" in body
+    assert (
+        "left-dt <= 28" in body
+        and "if (condition(s,0)) red_push(s,bus.stack,0x3);" in body
+    )
     with pytest.raises(ValueError, match="conditional CALL"):
         Emitter(call).dag(0, calls={0x1000: ("s.sp+=2;", 16)})
     reti = Graph(bytes([0xD9]).ljust(16384, b"\0"), 0, (0,), ((0, 1),))

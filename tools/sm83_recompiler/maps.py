@@ -5,7 +5,7 @@ from .isa import cost
 
 
 def maps(r):
-    guard = "s.sp>=0xd810 && s.sp<=0xdffc"
+    guard = "s.sp>=STACK_BASE+16 && s.sp<=0xdffc"
     # The map's six tiles per row each have a 24-byte destination pitch.
     # DE reads precede the tile stores. The disjoint stack retains all five
     # saved words, including the last BC pushed inside DrawTileBlock.
@@ -36,8 +36,9 @@ def maps(r):
         if (source>=0x8000 || (source&16383)>16368) break;
         const U *block=reinterpret_cast<const U *>(bus.rom(s,source&~3u));
         U *dest=reinterpret_cast<U *>(w+(s.hl-0xc000));
-        red_push(s,w,word(s.bcde)); red_push(s,w,s.bcde>>16);
-        red_push(s,w,s.hl); red_push(s,w,0xcce); red_push(s,w,((tile>>4)<<8)|1);
+        red_push(s,bus.stack,word(s.bcde)); red_push(s,bus.stack,s.bcde>>16);
+        red_push(s,bus.stack,s.hl); red_push(s,bus.stack,0xcce);
+        red_push(s,bus.stack,((tile>>4)<<8)|1);
         s.sp+=10;
         U shift=(source&3)*8;
         U last=shift ? __ldg(block+4) : 0;
@@ -95,7 +96,7 @@ def maps(r):
     ):
         name = f"view_{a:x}"
         g = r.graph(name, (a,), ((a, b),))
-        valid = guard if a == 0xCAA else "s.sp>=0xd810 && s.sp<=0xdff8"
+        valid = guard if a == 0xCAA else "s.sp>=STACK_BASE+16 && s.sp<=0xdff8"
         r.add(a, name, Emitter(g).dag(a, exits=exits), valid)
     g = r.graph("map_row", (0xCC2,), ((0xCC2, 0xCC6),))
     r.parts.append(
@@ -118,11 +119,11 @@ def movement(r):
             start,
             name,
             e.dag(start, exits=to, on_ret="goto npc_return;"),
-            "s.rom1==0x4000 && s.sp>=0xd810 && s.sp<=0xdffe",
+            "s.rom1==0x4000 && s.sp>=STACK_BASE+16 && s.sp<=0xdffe",
         )
     r.parts.append("""
 check_pair:
-    if (s.sp>=0xd810 && !(io[0xda]&15)) goto collision_start;
+    if (s.sp>=STACK_BASE+16 && !(io[0xda]&15)) goto collision_start;
     goto finish;""")
     g = r.graph("advance", (0xD27,), ((0xD27, 0xD4B),))
     e = Emitter(g)
@@ -165,6 +166,16 @@ check_pair:
     count=lo(count-n); put(s,3,count);
     s.f=N|zflag(count)|((count&15)==15 ? H:0)|(s.a<14 ? C:0);
     ic+=n*{len(path)}; dt+=n*{step}-(count ? 0 : 4);
-    if (!count) s.pc=0xe64;
+    if (!count) {{
+        s.pc=0xe64;
+        if (s.sp>=STACK_BASE+22 && s.sp<=0xdffe) goto step_return;
+    }}
     goto finish;""",
+    )
+
+    g = r.graph("step_return", (0xE64,), ((0xE64, 0xE65),))
+    r.parts.append(
+        "step_return: {"
+        + Emitter(g).dag(0xE64, on_ret="if(s.pc==0x5df) goto check_step; goto finish;")
+        + "}"
     )

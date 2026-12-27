@@ -11,7 +11,7 @@ def notes(r):
         (31, 0x557E, 0x58BB),
     ):
         delta = base - 0x557E
-        guard = f"s.rom1=={bank << 14} && s.sp>=0xd808 && s.sp<=0xdffe"
+        guard = f"s.rom1=={bank << 14} && s.sp>=STACK_BASE+8 && s.sp<=0xdffe"
         g = r.graph(
             f"note_{bank}",
             (base,),
@@ -46,7 +46,7 @@ next_byte: {{
     U pos=lo(s.bcde*2)+6;
     if (left<={cost(byte.path(0x5899, 0x58AC))} || w[pos+1]>=128) goto finish;
     {e.block(0x5899, 0x58AC)}
-    s.pc=red_pop(s,w);
+    s.pc=red_pop(s,bus.stack);
     goto finish;
 }}""")
 
@@ -95,13 +95,13 @@ next_byte: {{
     r.parts.append(f"""
 note: {{
     U c=lo(s.bcde);
-    if ((c>=4 && c!=7) || left<=2000) goto finish;
+    if ((c>=4 && c!=7) || left-dt<=2000) goto finish;
     U note=get(s,2), speed=w[0xc6+c];
     U units=lo(((note&15)+1)*speed);
     U tempo=c==7 ? 256 : (w[0xe8]<<8)|w[0xe9];
     U result=word(w[0xce + c]+tempo*units);
-    red_push(s,w,(note<<8)|s.f);
-    red_push(s,w,s.pc+0x3f); s.sp+=2;
+    red_push(s,bus.stack,(note<<8)|s.f);
+    red_push(s,bus.stack,s.pc+0x3f); s.sp+=2;
     {multiply("speed")}
     {multiply("units")}
     if (c==7) {{ {charge(0x557E, 0x55B2, 0x5593, 0x55A5)} }}
@@ -117,8 +117,8 @@ note: {{
         s.hl=0xc02e + c; s.f=H|Z;
     }} else {{
         {charge(0x55B2, 0x55DC)}
-        s.hl=red_pop(s,w); s.f=H;
-        s.pc=red_pop(s,w);
+        s.hl=red_pop(s,bus.stack); s.f=H;
+        s.pc=red_pop(s,bus.stack);
         goto finish;
     }}
     s.pc+=0x5e;
@@ -142,7 +142,7 @@ def pitch(r):
         assert fetch(r.rom, (g[0x5692 + d].imm, bank), 4) == bytes([238, 221, 187, 119])
         graphs.append((d, g, tone, freq))
         r.entries[base] = (
-            f"s.rom1=={bank << 14} && s.sp>=0xd808 && s.sp<=0xdffc",
+            f"s.rom1=={bank << 14} && s.sp>=STACK_BASE+8 && s.sp<=0xdffc",
             "pitch",
         )
     g, tone = r.graphs["pitch_31"], r.graphs["tone_31"]
@@ -167,8 +167,9 @@ def pitch(r):
 pitch: {{
     U c=lo(s.bcde);
     if (left-dt<=3500 || c>=4 || w[0x2a+c] || (w[0x2e + c]&16)) goto finish;
-    U note=w[s.sp-0xc000+1]>>4, octave=w[0xd6+c];
-    if (note==12 || octave>7) goto finish;
+    U note=bus.stack[s.sp-STACK_BASE+1]>>4, octave=w[0xd6+c];
+    if (note==12) goto rest;
+    if (octave>7) goto finish;
     const B *wave=nullptr;
     if (c==2) {{
         const B *table=bus.rom(s,0x4361+lo(2*w[0xe6]));
@@ -214,11 +215,11 @@ pitch: {{
     // Live residues below the CALL at 5668 are GetRegisterPointer's
     // return address and the earlier duty-cycle helper's nested call.
     s.sp+=2;
-    red_push(s,w,s.pc+{0x566B - 0x55DC});
-    red_push(s,w,s.pc+{0x5700 - 0x55DC});
-    red_push(s,w,s.pc+{0x56BD - 0x55DC}); s.sp+=4;
+    red_push(s,bus.stack,s.pc+{0x566B - 0x55DC});
+    red_push(s,bus.stack,s.pc+{0x5700 - 0x55DC});
+    red_push(s,bus.stack,s.pc+{0x56BD - 0x55DC}); s.sp+=4;
     s.bcde=(high<<24)|(low<<16)|(3<<8)|c;
     s.a=base+3; s.f=c==3 ? H : 0; s.hl=0xff04+base;
     s.pc+={0x5703 - 0x55DC};
-    goto finish;
+    goto pitch_tail;
 }}""")

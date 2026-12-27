@@ -34,21 +34,30 @@ constexpr char RED_SHA256[] = "{SHA256}";
 #define RED_POISON(bits) ((void)0)
 #endif
 
-D void red_push(Hot &s, B *w, U value) {{
+D void red_push(Hot &s, B *stack, U value) {{
+#ifndef __CUDACC__
+    assert(s.sp>=STACK_BASE+2 && s.sp<=0xe000);
+#endif
     s.sp -= 2;
-    w[s.sp-0xc000+1] = value>>8;
-    w[s.sp-0xc000] = value;
+    stack[s.sp-STACK_BASE+1] = value>>8;
+    stack[s.sp-STACK_BASE] = value;
 }}
-D U red_pop(Hot &s, const B *w) {{
-    const B *at = w+(s.sp-0xc000);
+D U red_pop(Hot &s, const B *stack) {{
+#ifndef __CUDACC__
+    assert(s.sp>=STACK_BASE && s.sp<=0xdffe);
+#endif
+    const B *at = stack+(s.sp-STACK_BASE);
     s.sp += 2;
     return at[0] | (at[1]<<8);
 }}
-// A valid result is contiguous through the end of this 8 KiB window.
+// Never cross between staged WRAM and its ordinary backing store.
+D U red_room(U addr) {{
+    return addr>=0xc000 && addr<STACK_BASE ? STACK_BASE-addr : 8192-(addr&8191);
+}}
 // RTC register selections, disabled SRAM and echo aliases stay scalar.
 D B *red_window(const Bus<true> &bus, U addr) {{
     if (addr-0x8000 < 8192) return bus.ram+(addr-0x8000);
-    if (addr-0xc000 < 8192) return bus.ram+WRAM+(addr-0xc000);
+    if (addr-0xc000 < 8192) return bus.work(addr);
     if (addr-0xa000 < 8192 && bus.cart && bus.cold.at(offsetof(State,enabled)) &&
         bus.cold.at(offsetof(State,rtc_sel))<4 &&
         bus.cold.at(offsetof(State,ram_off))<=24576)
@@ -70,8 +79,10 @@ __device__ const B red_bitmap[] = {{{bitmap}}};
 #else
 constexpr B red_bitmap[] = {{{bitmap}}};
 #endif
+D bool red_candidate(U pc) {{
+    return __ldg(red_bitmap+(pc&1023)) & (1u << ((pc>>10)&7));
+}}
 D U red_step(Hot &s, const Bus<true> &bus, bool intermediate = false) {{
-    if (!(__ldg(red_bitmap+(s.pc&1023)) & (1u << ((s.pc>>10)&7)))) return 0;
     // A countdown proof may supersede an active trial. Other regions
     // must not bypass the interpreter's write log during a trial.
     if (s.boot || s.halted ||
@@ -95,7 +106,7 @@ D U red_step(Hot &s, const Bus<true> &bus, bool intermediate = false) {{
         return 0;
     }}
     U dt = 0, ic = 0;
-    B *w = bus.ram+WRAM, *io = bus.ram+IO;
+    B *w = bus.ram+WRAM, *io = bus.io;
     switch (s.pc) {{
 {chr(10).join(cases)}
     }}

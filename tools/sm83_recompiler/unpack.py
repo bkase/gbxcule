@@ -8,7 +8,7 @@ def unpack(r):
     # All dynamic references are to ROM, the active SRAM window, D0xx or
     # the guest stack. Do not specialize disabled SRAM or RTC registers.
     guard = (
-        "s.sp>=0xd808 && s.sp<=0xdffe && bus.cart && "
+        "s.sp>=STACK_BASE+8 && s.sp<=0xdffe && bus.cart && "
         "bus.cold.at(offsetof(State,enabled)) && "
         "bus.cold.at(offsetof(State,rtc_sel))<4 && "
         "bus.cold.at(offsetof(State,ram_off))<=24576"
@@ -43,7 +43,7 @@ def unpack(r):
             data=__ldg(bus.rom(s,src));
             put(s,0,data); s.hl=src+1;
             p[11]=lo(s.hl); p[12]=s.hl>>8;
-            red_push(s,w,0x2679); s.sp+=2;
+            red_push(s,bus.stack,0x2679); s.sp+=2;
             {charge(0x2670, 0x268B)}
             {charge(0x268B, 0x269F)}
             bits=9;
@@ -63,9 +63,9 @@ def unpack(r):
     if (left<=320 || {rom}) goto finish;
     {bit}
     s.f=zflag(s.a)|H;
-    s.pc=red_pop(s,w);
+    s.pc=red_pop(s,bus.stack);
     goto finish;""",
-        "s.sp>=0xd808 && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE+8 && s.sp<=0xdffe",
     )
     r.entries[0x2580] = (guard, "unpack")
     r.add(
@@ -86,7 +86,7 @@ def unpack(r):
             // count, which wraps to FF on DEC.
             #pragma unroll 1
             for (U j=0;j<2;++j) {{
-                red_push(s,w,j ? 0x2587 : 0x2583);
+                red_push(s,bus.stack,j ? 0x2587 : 0x2583);
                 {bit}
                 s.sp+=2;
                 pair_bits=pair_bits*2+s.a;
@@ -104,7 +104,7 @@ def unpack(r):
             {charge(0x25C4, 0x25CD)}
         }}
         // The move call overwrites the write call's return slot.
-        red_push(s,w,run ? 0x25cd : 0x2593); s.sp+=2;
+        red_push(s,bus.stack,run ? 0x25cd : 0x2593); s.sp+=2;
         dt+=offset==0 ? {writes[0][0]} : offset==1 ? {writes[1][0]} :
             offset==2 ? {writes[2][0]} : {writes[3][0]};
         ic+=offset==0 ? {writes[0][1]} : offset==1 ? {writes[1][1]} :
@@ -150,8 +150,43 @@ def unpack(r):
         guard,
     )
     runs(r, bit, rom)
+    center(r, guard)
     differential(r, guard)
     merge(r, guard)
+
+
+def center(r, guard):
+    g = r.graph("center_column", (0x16CF,), ((0x16CF, 0x16D5),), cuts=(0x16CF,))
+    step, insns = g.measure(0x16CF, 0x16CF, 0x16D3)
+    assert [i.op for i in g.path(0x16CF, 0x16CF, (0x16D3,))] == [
+        0x1A,
+        0x13,
+        0x22,
+        0x0D,
+        0x20,
+    ]
+    r.add(
+        0x16CF,
+        "center_column",
+        f"""
+    U de=s.bcde>>16, count=lo(s.bcde);
+    if (de-0xa000>=8192 || s.hl-0xa000>=8192) goto finish;
+    U n=min((left-1)/{step},min(count ? count : 256u,0xc000-max(de,s.hl)));
+    if (!n) goto finish;
+    B *cart=bus.cart+bus.cold.at(offsetof(State,ram_off));
+    // The source and destination can overlap. Read each byte just
+    // before writing it, including the final value published in A.
+    #pragma unroll 1
+    for (U j=0;j<n;++j)
+        cart[s.hl-0xa000+j]=s.a=cart[de-0xa000+j];
+    count=lo(count-n);
+    s.hl+=n; s.bcde+=n<<16; put(s,1,count);
+    s.f=(s.f&C)|N|zflag(count)|((count&15)==15 ? H : 0);
+    ic=n*{insns}; dt=n*{step}-(count ? 0 : 4);
+    if (!count) s.pc=0x16d5;
+    goto finish;""",
+        guard,
+    )
 
 
 def differential(r, guard):
@@ -187,6 +222,13 @@ def differential(r, guard):
     bound = ticks + 2 * max(
         nybble(x, y, False)[0] for x in (False, True) for y in (False, True)
     )
+    advance = r.graph(
+        "differential_column", (0x2747,), ((0x2747, 0x276D), (0x2897, 0x28A6))
+    )
+    assert advance[0x2763].target == 0x2897
+    charge = Emitter(advance).charge
+    more = advance.measure(0x2747, 0x2704)[0] + advance.measure(0x2897, 0x28A6)[0]
+    assert more >= advance.measure(0x2747, 0x276D, 0x2758)[0]
     r.add(
         0x2704,
         "differential",
@@ -209,7 +251,7 @@ def differential(r, guard):
             prev=(packed>>((part&1) ? 0 : 4))&15;
             decoded=(decoded<<4)|prev;
         }}
-        red_push(s,w,0x271e); s.sp+=2;
+        red_push(s,bus.stack,0x271e); s.sp+=2;
         cart[ptr-0xa000]=decoded;
         U carry=lo(ptr)+p[4]>255;
         s.hl=ptr+(carry<<8);
@@ -219,7 +261,25 @@ def differential(r, guard):
         s.a=p[3]; alu(s,7,col);
         ic+={insns}+carry;
         dt+={ticks}-(s.a==col ? 4 : 0);
-        if (s.a==col) {{ s.pc=0x2747; break; }}
+        if (s.a==col) {{
+            if (left-dt<={more}) {{ s.pc=0x2747; break; }}
+            p[1]=0; put(s,3,0);
+            U row=p[2]=lo(p[2]+1);
+            put(s,0,row);
+            if (row==p[4]) {{
+                {charge(0x2747, 0x276D, 0x2758)}
+                s.a=p[2]=0; s.f=Z;
+                s.pc=red_pop(s,bus.stack);
+                break;
+            }}
+            {charge(0x2747, 0x2704)}
+            {charge(0x2897, 0x28A6)}
+            s.a=p[4]; alu(s,7,row);
+            s.hl=word(p[15]+256*p[16]+1);
+            p[13]=p[15]=lo(s.hl);
+            s.a=p[14]=p[16]=s.hl>>8;
+            red_push(s,bus.stack,0x2766); s.sp+=2;
+        }}
     }}
     goto finish;""",
         guard,
@@ -290,7 +350,7 @@ def merge(r, guard):
         *dst^=cart[s.hl-0xa000+j];
     }}
     if (flip) {{
-        red_push(s,w,de+n-1); red_push(s,w,0x2808); s.sp+=4;
+        red_push(s,bus.stack,de+n-1); red_push(s,bus.stack,0x2808); s.sp+=4;
     }}
     s.hl+=n; s.bcde+=n<<16;
     U pos=w[0x10a2]=lo(start+n);
@@ -310,7 +370,7 @@ def runs(r, bit, rom):
     g = r.graph("zero_length", (0x2595,), ((0x2595, 0x25C4),), cuts=(0x2597, 0x25B2))
     charge = Emitter(g).charge
     assert g[0x25A2].imm == 0x269F and g[0x2597].target == g[0x25B2].target == 0x2670
-    guard = "s.sp>=0xd808 && s.sp<=0xdffe"
+    guard = "s.sp>=STACK_BASE+8 && s.sp<=0xdffe"
     r.entries[0x2597] = (guard, "zero_length")
     r.add(
         0x25B2,
@@ -320,7 +380,7 @@ def runs(r, bit, rom):
     #pragma unroll 1
     while (left-dt>600 && !({rom})) {{
         bool unary=s.pc==0x2597;
-        red_push(s,w,unary ? 0x259a : 0x25b5);
+        red_push(s,bus.stack,unary ? 0x259a : 0x25b5);
         {bit}
         s.sp+=2;
         U c=lo(s.bcde);
@@ -334,7 +394,7 @@ def runs(r, bit, rom):
                 U offset=lo(2*c), addr=0x269f+offset;
                 if (offset>96) ++ic;
                 s.a=__ldg(bus.v.rom+addr);
-                red_push(s,w,s.a|(__ldg(bus.v.rom+addr+1)<<8));
+                red_push(s,bus.stack,s.a|(__ldg(bus.v.rom+addr+1)<<8));
                 s.hl=addr+1; set_pair(s,1,0); put(s,1,lo(c+1));
                 s.f=zflag(lo(c+1))|((c&15)==15 ? H : 0)|(offset>96 ? C : 0);
                 s.pc=0x25b2;
@@ -348,7 +408,7 @@ def runs(r, bit, rom):
                 s.f=zflag(get(s,2))|((value>>11)&C);
             }} else {{
                 {charge(0x25B2, 0x25C4, 0x25B8)}
-                U base=red_pop(s,w), sum=base+value;
+                U base=red_pop(s,bus.stack), sum=base+value;
                 s.hl=word(sum); set_pair(s,1,s.hl);
                 s.f=Z|((sum>>12)&C)|(((base^value^sum)&4096)>>7);
                 s.pc=0x25c4;

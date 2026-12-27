@@ -27,11 +27,11 @@ def frame(r):
         Emitter(wake).dag(
             0x20B4,
             on_ret="""
-        if (s.pc==0x405 && s.sp>=0xd818 && s.sp<=0xe000) goto start_frame;
+        if (s.pc==0x405 && s.sp>=STACK_BASE+24 && s.sp<=0xe000) goto start_frame;
         if (s.pc==0x402) goto delay_again;
         goto finish;""",
         ),
-        "s.sp>=0xd800 && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE && s.sp<=0xdffe",
     )
     for pc, label in ((0x3FF, "overworld_loop"), (0x402, "delay_again")):
         g = r.graph(label, (pc,), ((pc, pc + 3),))
@@ -39,7 +39,7 @@ def frame(r):
             pc,
             label,
             Emitter(g).dag(pc, exits={0x20AF: "delay_frame"}),
-            "s.sp>=0xd802 && s.sp<=0xe000",
+            "s.sp>=STACK_BASE+2 && s.sp<=0xe000",
         )
 
 
@@ -120,10 +120,10 @@ def moving_tiles(r):
             ic+=3; s.a=io[0xd8]=0; s.f=Z;
         }}
     }}
-    s.pc=red_pop(s,w);
-    if (s.pc==0x2051 && s.sp>=0xd810) goto call_2051;
+    s.pc=red_pop(s,bus.stack);
+    if (s.pc==0x2051 && s.sp>=STACK_BASE+16) goto call_2051;
     goto finish;""",
-        "s.sp>=0xd80e && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE+14 && s.sp<=0xdffe",
     )
 
 
@@ -131,7 +131,7 @@ def overworld_loop(r):
     # All frame-local indirect WRAM references start from constants.
     # A call can leave the region at any time. Recheck SP on dynamic
     # returns before following any continuation that uses the stack.
-    guard = "s.sp>=0xd818 && s.sp<=0xe000"
+    guard = "s.sp>=STACK_BASE+24 && s.sp<=0xe000"
     g = r.graph("palette", (0x20BA,), ((0x20BA, 0x20D1),))
     e = Emitter(g)
     # The subtraction constructs 2116 - unsigned byte, always in ROM0.
@@ -146,7 +146,7 @@ def overworld_loop(r):
         if (s.pc==0x408 && s.sp<=0xe000) goto controls;
         goto finish;""",
         ),
-        "s.sp>=0xd816 && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE+22 && s.sp<=0xdffe",
     )
     exits = {
         0x101B: "script",
@@ -185,13 +185,18 @@ def overworld_loop(r):
             e.dag(
                 a, exits={**exits, 0x4EB: "direction", 0x4CD: "stationary"}, on_ret=ret
             ),
-            "s.sp>=0xd816 && s.sp<=0xdffe" if 0xF4D <= a < 0xF78 else guard,
+            "s.sp>=STACK_BASE+22 && s.sp<=0xdffe" if 0xF4D <= a < 0xF78 else guard,
         )
+
+    g = r.graph("check_step", (0x5DF,), ((0x5DF, 0x603),))
+    e = Emitter(g)
+    e.bind_wram()
+    r.add(0x5DF, "check_step", e.dag(0x5DF, exits={0x7BA: "connections"}), guard)
 
     g = r.graph("update_sprites", (0x2429,), ((0x2429, 0x2442),))
     e = Emitter(g)
     ret = """
-    if (s.sp>=0xd818 && s.sp<=0xe000) {
+    if (s.sp>=STACK_BASE+24 && s.sp<=0xe000) {
         if (s.pc==0x4d5) goto idle_done;
         if (s.pc==0x5c7) goto walking_done;
     }
@@ -200,10 +205,13 @@ def overworld_loop(r):
         0x2429,
         "update_sprites",
         e.dag(0x2429, exits={0x4C34: "update"}, on_ret=ret),
-        "s.sp>=0xd814 && s.sp<=0xdffe",
+        "s.sp>=STACK_BASE+20 && s.sp<=0xdffe",
     )
     r.add(
-        0x243B, "update_done", e.dag(0x243B, on_ret=ret), "s.sp>=0xd812 && s.sp<=0xdffc"
+        0x243B,
+        "update_done",
+        e.dag(0x243B, on_ret=ret),
+        "s.sp>=STACK_BASE+18 && s.sp<=0xdffc",
     )
 
 
@@ -257,8 +265,10 @@ def scripts(r):
     w[0xf09]=3; w[0xf08]=bank;
     io[0xe8]=io[0xb8]=target;
     red_bank(s,bus,target);
-    red_push(s,w,0x104c); red_push(s,w,0xd736); red_push(s,w,word(s.bcde));
-    red_push(s,w,0x12d0); red_push(s,w,(bank<<8)|s.f); red_push(s,w,0x35e4);
+    red_push(s,bus.stack,0x104c); red_push(s,bus.stack,0xd736);
+    red_push(s,bus.stack,word(s.bcde));
+    red_push(s,bus.stack,0x12d0); red_push(s,bus.stack,(bank<<8)|s.f);
+    red_push(s,bus.stack,0x35e4);
     s.sp+=10;
     set_pair(s,1,0x104c);
     s.a=w[0x136e]; s.f=Z;
@@ -266,7 +276,7 @@ def scripts(r):
     dt+={cost(path, arms)}; ic+={len(path)};
     if (s.pc==0x4b0e && s.rom1==7*16384) goto lab;
     goto finish;""",
-        "s.sp>=0xd810 && s.sp<=0xe000",
+        "s.sp>=STACK_BASE+16 && s.sp<=0xe000",
     )
     g = r.graph("script_call", (0x3D97,), ((0x3D97, 0x3DA7),))
     e = Emitter(g)
@@ -276,12 +286,50 @@ def scripts(r):
     r.add(
         0x3D97,
         "script_call",
-        e.dag(0x3D97),
-        "s.sp>=0xd808 && s.sp<=0xe000 && s.hl+lo(2*s.a)<0x7fff"
+        e.dag(
+            0x3D97,
+            on_jump="""
+          if (s.pc==0x5009 && s.rom1==7*16384) goto lab_return;
+          goto finish;""",
+        ),
+        "s.sp>=STACK_BASE+8 && s.sp<=0xe000 && s.hl+lo(2*s.a)<0x7fff"
         " && s.rom1<=0xfc000 && !(s.rom1&16383)",
     )
     g = r.graph("script_pop", (0x3DA7,), ((0x3DA7, 0x3DAB),))
-    r.add(0x3DA7, "script_pop", Emitter(g).dag(0x3DA7), "s.sp>=0xd800 && s.sp<=0xdff8")
+    r.add(
+        0x3DA7,
+        "script_pop",
+        Emitter(g).dag(
+            0x3DA7,
+            on_ret="""
+        if (s.pc==0x104c && s.sp<=0xdffe) goto script_return;
+        goto finish;""",
+        ),
+        "s.sp>=STACK_BASE && s.sp<=0xdff8",
+    )
+    # The table dispatcher pushed 3da7. Read the actual stack even
+    # for the one-instruction callback and continue through the caller.
+    g = r.graph("lab_return", (0x5009,), ((0x5009, 0x500A),), 7)
+    r.parts.append(
+        "lab_return: {"
+        + Emitter(g).dag(
+            0x5009,
+            on_ret="if (s.pc==0x3da7 && s.sp<=0xdff8) goto script_pop; goto finish;",
+        )
+        + "}"
+    )
+    g = r.graph("script_return", (0x104C,), ((0x104C, 0x104D),))
+    r.add(
+        0x104C,
+        "script_return",
+        Emitter(g).dag(
+            0x104C,
+            on_ret="""
+        if (s.pc==0xf57 && s.sp>=STACK_BASE+22 && s.sp<=0xdffe) goto read_controls;
+        goto finish;""",
+        ),
+        "s.sp>=STACK_BASE && s.sp<=0xdffe",
+    )
 
 
 def connections(r):
@@ -301,7 +349,7 @@ def connections(r):
         0x7BA,
         "connections",
         Emitter(g).dag(0x7BA, exits={0x3FF: "overworld_loop"}),
-        "s.sp>=0xd802 && s.sp<=0xe000",
+        "s.sp>=STACK_BASE+2 && s.sp<=0xe000",
     )
     # The callee can return only to the bank switch stub. A dynamic
     # return requires rechecking the caller's stack bounds.
@@ -313,17 +361,18 @@ def connections(r):
         "safari",
         e.dag(
             0x6988,
-            on_ret="if (s.pc==0x35e4 && s.sp>=0xd810 && s.sp<=0xdffc) goto bank_return;"
+            on_ret="if (s.pc==0x35e4 && s.sp>=STACK_BASE+16 && s.sp<=0xdffc) "
+            "goto bank_return;"
             " goto finish;",
         ),
-        "s.rom1==7*16384 && s.sp>=0xd808 && s.sp<=0xdffe",
+        "s.rom1==7*16384 && s.sp>=STACK_BASE+8 && s.sp<=0xdffe",
     )
     g = r.graph("lab", (0x4B0E,), ((0x4B0E, 0x4B28),), 7)
     r.add(
         0x4B0E,
         "lab",
         Emitter(g).dag(0x4B0E, exits={0x3D97: "script_call"}),
-        "s.rom1==7*16384 && s.sp>=0xd808 && s.sp<=0xe000",
+        "s.rom1==7*16384 && s.sp>=STACK_BASE+8 && s.sp<=0xe000",
     )
     g = r.graph("schedule_column", (0xEF7,), ((0xEF7, 0xF07),), cuts=(0xEF7,))
     step, n = g.measure(0xEF7, 0xEF7, 0xF05)
@@ -335,8 +384,8 @@ def connections(r):
     U dest=s.bcde>>16, count=lo(s.bcde);
     #pragma unroll 1
     while (left-dt>{step} && dest-0xc000<8191 && s.hl-0xc000<8191) {{
-        w[dest-0xc000]=w[s.hl-0xc000];
-        w[dest-0xc000+1]=w[s.hl-0xc000+1];
+        *bus.work(dest)=*bus.work(s.hl);
+        *bus.work(dest+1)=*bus.work(s.hl+1);
         s.hl+=20; s.a=lo(s.hl);
         dest+=2; count=lo(count-1);
         s.bcde=(dest<<16)|(s.bcde&0xff00)|count;
