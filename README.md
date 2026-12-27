@@ -103,6 +103,16 @@ All emulator backends (PyBoy oracle, Warp CPU/CUDA, Blood CPU, and Blood `sm_121
 
 Requires [uv](https://docs.astral.sh/uv/), the [Blood](blood/README.md) toolchain (for Blood CPU/CUDA builds), and a local clean US Pokémon Red ROM (`red.gb`, not included).
 
+### Replay the Hall of Fame on retail Red
+
+The [sectional SM83 run](tools/haunted_live/KANTO.md) uses a prepared
+Viridian Mart 8F fixture and an unmodified US Red ROM. Blood verifies
+all 41,648 autonomous decisions across eight badges and five League wins.
+
+```bash
+uv run --frozen python -m tools.haunted_live.kanto_train --export target/haunted_live/hof
+```
+
 ### Build the Playable Neural Hall of Fame Cartridge
 
 ```bash
@@ -147,6 +157,8 @@ CUDA_VISIBLE_DEVICES="" uv run --frozen python -m tools.haunted_viz.build_report
 ```bash
 make setup           # Install Python dependencies
 make roms            # Generate 23 micro-ROMs
+make bench           # Run baseline emulator benchmarks
+make verify          # Verify Warp CPU against PyBoy
 make verify-smoke    # Lockstep PyBoy vs Warp CPU check
 make check           # Format, lint, typecheck, build ROMs, test
 ```

@@ -8,10 +8,13 @@ Only training has a return channel to try a different pending readout.
 """
 
 import argparse
+import json
 import subprocess
+from binascii import crc_hqx
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,7 +28,8 @@ from tools.haunted_live import kanto_model as km
 from tools.haunted_live import kanto_runner as runner
 from tools.haunted_live import kanto_sm83 as hw
 from tools.haunted_live import kanto_starter as starter
-from tools.haunted_live import model
+from tools.haunted_live import model, sm83
+from tools.haunted_live import tas_load as tas
 
 LESSONS = Path(__file__).with_name("kanto_lessons.npz")
 SPANS = (16,) * 4 + (10,) * 8
@@ -359,6 +363,184 @@ def train(
     return fitted, stats
 
 
+def verify_game(
+    mart: bytes,
+    state: bytes,
+    tape: bytes,
+    trace: runner.Replay,
+    sections: Sequence[km.Section],
+    *,
+    examples: list[runner.Example] | None = None,
+) -> runner.Report:
+    """Require an entire controller-only game, including frames without polls."""
+    first = sections[0]
+    prefix = opening(first)
+    if (
+        not tape.startswith(prefix)
+        or not trace.timing
+        or not h.valid_save(h.battery(state))
+    ):
+        raise AssertionError("missing retail opening, Blood timing or checksummed save")
+    starter.verify(mart, trace.release_wram)
+    report = runner.verify(
+        state, tape, trace, first, release=len(prefix), examples=examples
+    )
+    if (
+        report.rejections
+        or report.released_overrides
+        or report.swaps + 1 != len(sections)
+        or trace.timing.uploads != 1
+        or trace.timing.copied != 39
+    ):
+        raise AssertionError("unexpected transport or human input")
+    # Compare the wire bytes against the observed confirmation frames. This
+    # also excludes stray masks on frames where Red never called the hook.
+    previous = len(prefix)
+    for section, end in zip(sections[1:], report.confirmations, strict=True):
+        wire = km.transfer(section.serialize())
+        start = end - len(wire)
+        if start < previous or any(tape[previous:start]) or tape[start:end] != wire:
+            raise AssertionError(f"unexpected pad data before confirmation {end}")
+        previous = end
+    if any(tape[previous:]):
+        raise AssertionError("unexpected pad data after last section")
+    events = report.milestones
+    events["pc_cleanup_start"] = len(prefix) - len(starter.CLEANUP) + 1
+    events["pc_cleanup"] = len(prefix)
+    required = (
+        "8f",
+        "activation",
+        "pc_cleanup_start",
+        "pc_cleanup",
+        "parcel",
+        *runner.BADGES,
+        "indigo_center",
+        *(
+            event
+            for name in runner.LEAGUE.values()
+            for event in (name + "_battle", name)
+        ),
+        "hall_room",
+        "hall_of_fame",
+        "hall_record",
+    )
+    w = trace.wram
+    if (
+        any(name not in events for name in required)
+        or any(
+            events[a] >= events[b] for a, b in zip(required, required[1:], strict=False)
+        )
+        or (w[0x135E], w[0x1356], w[0x15A2]) != (118, 255, 1)
+        or not all(flag & 2 for flag in w[0x1863:0x1868])
+    ):
+        raise AssertionError("incomplete Hall of Fame progression")
+    return report
+
+
+def export(
+    directory: Path,
+    state: bytes,
+    tape: bytes,
+    sections: Sequence[km.Section],
+    trace: runner.Replay,
+    report: runner.Report,
+) -> None:
+    """Freeze one verified Blood run and a one-based rendering timeline."""
+    assert trace.timing
+    files = {
+        "charmander-hof.pad": tape,
+        "charmander-8f.state": state,
+        "kanto-hof.sections": b"".join(q.serialize() for q in sections),
+    }
+    events = report.milestones
+    uploads = []
+    # The initial CRC covers the complete record stream, including code.
+    # Subsequent CRCs cover exactly the 4 KiB section following each chord.
+    ends = [events["activation"] - 1, *report.confirmations]
+    decisions = report.decision_frames
+    for q, end, until in zip(sections, ends, [*ends[1:], len(tape)], strict=True):
+        start = (
+            end - len(km.transfer(q.serialize())) + 1 if q.number else len(tas.MENU) + 1
+        )
+        crc_start = start + (8 if q.number else len(hw.LOADER))
+        crc_end = end - int(bool(q.number))
+        wire_crc = tape[crc_end - 2 : crc_end]
+        if crc_hqx(tape[crc_start - 1 : crc_end], 65535):
+            raise AssertionError("incorrect manifest transfer boundaries")
+        uploads.append(
+            dict(
+                section=q.number,
+                start_frame=start,
+                end_frame=end,
+                crc16=wire_crc.hex(),
+                crc_start_frame=crc_start,
+                weights_crc16=f"{crc_hqx(q.serialize(), 65535):04x}",
+                latch=q.contexts[0].code,
+                decisions=bisect_right(decisions, until) - bisect_right(decisions, end),
+            )
+        )
+    w = trace.wram
+    party = []
+    for j in range(w[0x1163]):
+        at = 0x116B + j * 44
+        mon = w[at : at + 44]
+        party.append(
+            dict(
+                species_id=mon[0],
+                level=mon[33],
+                hp=int.from_bytes(mon[1:3], "big"),
+                max_hp=int.from_bytes(mon[34:36], "big"),
+                moves=list(mon[8:12]),
+                pp=list(mon[29:33]),
+            )
+        )
+    manifest = dict(
+        rom_sha256=sha256(h.retail()).hexdigest(),
+        files={
+            name: dict(sha256=sha256(data).hexdigest(), bytes=len(data))
+            for name, data in files.items()
+        },
+        frame_indexing="One-based, inclusive. Section IDs start at zero.",
+        frames=len(tape),
+        release_frame=events["pc_cleanup"],
+        sections=len(sections),
+        weight_bytes=len(sections) * km.SIZE,
+        crc="CRC-16/CCITT-FALSE",
+        uploads=uploads,
+        milestones={
+            name: dict(frame=frame, section=bisect_right(report.confirmations, frame))
+            for name, frame in sorted(events.items(), key=lambda item: item[1])
+        },
+        battles=report.battles,
+        polls=report.polls,
+        swaps=report.swaps,
+        failed_transfers=report.rejections,
+        post_release_overrides=report.released_overrides,
+        captures=report.captures,
+        decisions=report.commits,
+        numpy_matches=report.commits,
+        sampled_non_argmax=report.sampled_non_argmax,
+        decision_frames=decisions,
+        timing=dict(
+            **asdict(trace.timing),
+            elapsed_m=trace.elapsed_m,
+            reload_peak_m=trace.reload_peak_m,
+            complete_irq_m=report.complete_irq_m,
+        ),
+        occupied_sram_bytes=sum(b - a for bank in sm83.OCCUPIED for a, b in bank),
+        main_save_sha256=sha256(trace.sram[h.MAIN]).hexdigest(),
+        hall_record=runner.hall_record(w).hex(),
+        final=dict(
+            map=w[0x135E], badges=w[0x1356], hall_of_fame_count=w[0x15A2], party=party
+        ),
+    )
+    files["hof-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        with (directory / name).open("xb") as out:
+            out.write(data)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -367,11 +549,17 @@ def main() -> None:
         help="repeat live failure collection and compare to the published weights",
     )
     parser.add_argument("--tape", type=Path, help="write the verified raw pad bytes")
+    parser.add_argument(
+        "--export",
+        type=Path,
+        help="freeze the verified Hall of Fame run in a fresh directory",
+    )
     args = parser.parse_args()
     course = Course.load()
     sections = course.sections()
     expected = course.tape(sections)
-    state = starter.prepare(h.with_retail_save(starter.charmander()))
+    mart = starter.charmander()
+    state = starter.prepare(h.with_retail_save(mart))
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         if args.refit:
@@ -381,16 +569,10 @@ def main() -> None:
             if course.tape(sections) != expected:
                 raise AssertionError("live refit changed the published tape")
         binary = h.build_blood(root / "proof", "kanto_replay.blood")
-        trace = runner.blood(state, expected, binary)
-        report = runner.verify(
-            state, expected, trace, sections[0], release=len(opening(sections[0]))
-        )
-        if (
-            report.rejections
-            or report.released_overrides
-            or report.swaps + 1 != len(sections)
-        ):
-            raise AssertionError("unexpected transport or human input")
+        trace = runner.blood(state, expected, binary, release=len(opening(sections[0])))
+        report = verify_game(mart, state, expected, trace, sections)
+        if args.export:
+            export(args.export, state, expected, sections, trace, report)
         print(report)
         print(trace.timing)
         print(f"Peak callback during reload {trace.reload_peak_m} M-cycles")

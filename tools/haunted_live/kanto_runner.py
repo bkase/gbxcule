@@ -15,6 +15,45 @@ from tools.haunted_live import kanto_sm83 as k
 from tools.haunted_live import sm83 as hw
 from tools.haunted_live import tas_load as tas
 
+BADGES = ("brock", "misty", "surge", "erika", "koga", "sabrina", "blaine", "giovanni")
+LEAGUE = {245: "lorelei", 246: "bruno", 247: "agatha", 113: "lance", 120: "champion"}
+ITEMS = (
+    "lift_key",
+    "silph_scope",
+    "flute",
+    "teeth",
+    "hm03",
+    "hm04",
+    "card_key",
+    "secret_key",
+)
+AREAS = {
+    199: "hideout",
+    142: "tower",
+    148: "tower_7f",
+    149: "fuji_house",
+    23: "route12",
+    24: "route13",
+    25: "route14",
+    26: "route15",
+    7: "fuchsia",
+    220: "safari_zone",
+    222: "secret_house",
+    155: "warden",
+    181: "silph",
+    212: "silph_7f",
+    235: "silph_11f",
+    0: "pallet_return",
+    8: "cinnabar",
+    165: "mansion",
+    108: "victory_1f",
+    194: "victory_2f",
+    198: "victory_3f",
+    9: "indigo",
+    174: "indigo_center",
+    118: "hall_room",
+}
+
 
 @dataclass
 class Replay:
@@ -25,25 +64,38 @@ class Replay:
     timing: h.Timing | None = None
     mapper: bytes = b""
     reload_peak_m: int = 0
+    release_wram: bytes = b""
 
-    def frames(self) -> Iterator[tuple[bytes, bytes, bytes, bytes]]:
+    def frames(
+        self, *, include_events: bool = False
+    ) -> Iterator[tuple[bytes, bytes, bytes, bytes]]:
         f = io.BytesIO(self.raw)
         while tag := f.read(1):
             screen = f.read(2213) if tag == b"\1" else b""
-            status = f.read(21)
+            # Blood appends 16 bytes of spectator data after the DMA hook.
+            status = f.read(37 if self.timing else 21)
             private = f.read(53)
             ring = f.read(256) if f.read(1) == b"\1" else b""
-            yield status, private, screen, ring
+            yield status if include_events else status[:21], private, screen, ring
 
 
-def blood(state: bytes, tape: bytes, runner: Path) -> Replay:
+def blood(state: bytes, tape: bytes, runner: Path, *, release: int = 0) -> Replay:
     h.retail()
     with TemporaryDirectory() as tmp:
         p = Path(tmp)
         (p / "state").write_bytes(state)
         (p / "tape").write_bytes(tape)
         raw = subprocess.check_output(
-            [runner, h.ROM, p / "state", p / "tape", p / "sram", p / "wram"]
+            [
+                runner,
+                h.ROM,
+                p / "state",
+                p / "tape",
+                p / "sram",
+                p / "wram",
+                str(release),
+                p / "release",
+            ]
         )
         h.retail()
         frames, _, line = raw.rpartition(b"! ")
@@ -56,6 +108,7 @@ def blood(state: bytes, tape: bytes, runner: Path) -> Replay:
             h.Timing(*counts),
             bytes((bank, enabled)),
             reload_peak,
+            (p / "release").read_bytes() if release else b"",
         )
 
 
@@ -130,6 +183,62 @@ class Report:
     sampled_non_argmax: int = 0
     complete_irq_m: int = 0
     milestones: dict[str, int] = field(default_factory=dict)
+    confirmations: list[int] = field(default_factory=list, repr=False)
+    decision_frames: list[int] = field(default_factory=list, repr=False)
+
+
+def _events(events: dict[str, int], i: int, status: bytes, previous: bytes) -> None:
+    """Observe Red after the frame. These bytes never enter the NumPy policy."""
+    area, _, _, battle, oak, script, badges, _, flags = status[:9]
+    if area == 40 and oak & 32 and script == 3 and not flags & 1:
+        events.setdefault("parcel", i)
+    for bit, name in enumerate(BADGES):
+        if badges & (1 << bit):
+            events.setdefault(name, i)
+    for bit, name in ((2, "ticket"), (4, "hm01"), (8, "cut")):
+        if flags & bit:
+            events.setdefault(name, i)
+    if len(status) == 21 or "erika" not in events:
+        return
+    items, party, movement, field_flags, snorlax, boss, teams, hi, lo = status[22:31]
+    for bits, names in (
+        (items, ITEMS),
+        (party, ("rhyhorn", "lapras", "surf", "strength")),
+    ):
+        for bit, name in enumerate(names):
+            if bits & (1 << bit):
+                events.setdefault(name, i)
+    if area in AREAS:
+        events.setdefault(AREAS[area], i)
+    if previous and previous[3] == 2 and not battle and (hi or lo):
+        if area == 212:
+            events.setdefault("silph_rival", i)
+        if area == 33 and badges == 255:
+            events.setdefault("route22_rival", i)
+    if area == 235 and boss & 128:
+        events.setdefault("silph_giovanni", i)
+    if area == 23 and snorlax & 128:
+        events.setdefault("snorlax", i)
+    if area == 32 and movement == 2:
+        events.setdefault("surf_crossing", i)
+    if (
+        area in (108, 194, 198)
+        and field_flags & 1
+        and previous
+        and previous[0] == area
+        and not previous[25] & 1
+    ):
+        events.setdefault(AREAS[area] + "_strength", i)
+    if area in LEAGUE and badges == 255:
+        j = tuple(LEAGUE).index(area)
+        if battle == 2:
+            events.setdefault(LEAGUE[area] + "_battle", i)
+        if status[31 + j] & 2:
+            events.setdefault(LEAGUE[area], i)
+    if area == 118 and teams == 1 and badges == 255:
+        events.setdefault("hall_of_fame", i)
+        if status[36]:
+            events.setdefault("hall_record", i)
 
 
 @dataclass(frozen=True)
@@ -150,6 +259,29 @@ def observation(screen: bytes, previous: int) -> bytes:
     ).tobytes()
 
 
+HALL = slice(0x598, 0x1858)
+
+
+def hall_record(wram: bytes) -> bytes:
+    """Reconstruct Red's first 96-byte team solely from the final party."""
+    count = wram[0x1163]
+    if not 1 <= count <= 6 or wram[0x1164 + count] != 255:
+        raise AssertionError("invalid Hall of Fame party")
+    record = bytearray(6 * 16)
+    for j in range(count):
+        mon = 0x116B + 44 * j
+        nickname = 0x12B5 + 11 * j
+        species = wram[0x1164 + j]
+        if wram[mon] != species:
+            raise AssertionError("party species mismatch")
+        record[16 * j : 16 * j + 13] = (
+            bytes((species, wram[mon + 33])) + wram[nickname : nickname + 11]
+        )
+    if count < 6:
+        record[16 * count] = 255
+    return bytes(record)
+
+
 def _integrity(
     before: bytes,
     after: bytes,
@@ -157,8 +289,15 @@ def _integrity(
     image: hw.Image,
     partial: bool,
     installed: bool,
+    inducted: bytes = b"",
 ) -> None:
     expected = bytearray(before)
+    if inducted:
+        # Only the first team in a previously empty Hall. Do not exempt
+        # unused bytes in its record, other teams, the save or any PC box.
+        if any(before[HALL]) or len(inducted) != 96:
+            raise AssertionError("expected a first Hall of Fame entry")
+        expected[HALL.start : HALL.start + 96] = inducted
     # Red itself redraws its sprites in bank 0. The Blood bus probe traps
     # even temporary writes by the model to these buffers.
     allowed = [(0, 0xA000, 0x498), (1, k.STATE, 64 + 256 + 256)]
@@ -215,38 +354,32 @@ def verify(
     delay = hw.WARMUP
     active = activated = installed
     partial = False
+    last_status = b""
     for i, (mask, (status, s, screen, ring)) in enumerate(
-        zip(tape, trace.frames(), strict=True), 1
+        zip(tape, trace.frames(include_events=True), strict=True), 1
     ):
-        area, _, _, battle, oak, script, badges, _, flags, joy, gate = status[:11]
+        battle, joy, gate = status[3], status[9], status[10]
+        dma = status[11:21]
         if i <= release and (battle or report.commits):
             raise AssertionError(f"early battle or autonomous decision at {i}")
+        if i > release and (
+            status[:9] != last_status[:9] or status[21:] != last_status[21:]
+        ):
+            _events(report.milestones, i, status, last_status)
+        last_status = status
         report.battles += int(bool(battle) and not last_battle)
         last_battle = battle
-        if area == 40 and oak & 32 and script == 3 and not flags & 1:
-            report.milestones.setdefault("parcel", i)
-        for bit, name in (
-            (1, "brock"),
-            (2, "misty"),
-            (4, "surge"),
-            (8, "erika"),
-            (16, "koga"),
-        ):
-            if badges & bit:
-                report.milestones.setdefault(name, i)
-        for bit, name in ((2, "ticket"), (4, "hm01"), (8, "cut")):
-            if flags & bit and i > release:
-                report.milestones.setdefault(name, i)
         if not active:
-            if status[11:] == image.dma:
+            if trace.timing and status[21]:
+                report.milestones.setdefault("8f", i)
+            if dma == image.dma:
                 active = activated = True
+                report.milestones.setdefault("activation", i)
                 if s != initial or gate:
                     raise AssertionError(f"unexpected activation at {i}")
                 if tape[: i - 1] != k.upload(net)[: -len(tas.CLOSE)]:
                     raise AssertionError("unexpected initial upload")
-            elif status[11:] != hw.STOCK_DMA or (
-                not activated and (joy != mask or gate)
-            ):
+            elif dma != hw.STOCK_DMA or (not activated and (joy != mask or gate)):
                 raise AssertionError(f"invalid DMA or boot input at {i}")
             prev = s
             continue
@@ -278,6 +411,7 @@ def verify(
                 mode = k.ACTIVE
                 net = incoming
                 report.swaps += 1
+                report.confirmations.append(i)
                 partial = False
             else:
                 mode = k.WAITING
@@ -320,6 +454,7 @@ def verify(
                     examples.append(Example(obs, recurrent, pending, net.number, i))
                 recurrent = pending.state
                 report.commits += 1
+                report.decision_frames.append(i)
                 scores = memoryview(pending.logits).cast("b")
                 report.sampled_non_argmax += int(scores[pending.action] < max(scores))
                 if i <= release or int.from_bytes(s[46:48], "little") != recurrent.code:
@@ -356,7 +491,7 @@ def verify(
             raise AssertionError(
                 f"frame {i} scheduler {s.hex()}, wanted {phase} {mode} {output}"
             )
-        if status[11:] != (image.dma if active else hw.STOCK_DMA):
+        if dma != (image.dma if active else hw.STOCK_DMA):
             raise AssertionError(f"DMA mismatch at {i}")
         prev = s
     if trace.timing:
@@ -374,5 +509,10 @@ def verify(
         raise AssertionError("missing activation")
     if report.polls and trace.sram[offset + 64 : offset + 320] != recurrent.ring:
         raise AssertionError("corrupt final history ring")
-    _integrity(before, trace.sram, net, image, partial, installed)
+    inducted = b""
+    if "hall_record" in report.milestones:
+        if not all(name in report.milestones for name in LEAGUE.values()):
+            raise AssertionError("Hall of Fame without all five League victories")
+        inducted = hall_record(trace.wram)
+    _integrity(before, trace.sram, net, image, partial, installed, inducted)
     return report

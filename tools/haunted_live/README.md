@@ -1,7 +1,7 @@
 # Retail Red runtime
 
-[Phase 3B-1](KANTO.md) covers the genuine starter handoff, resident 4 KiB
-section receiver, trainer and continuous Blood replay through Erika.
+[Phase 3B-2](KANTO.md) covers the genuine starter handoff, resident 4 KiB
+section receiver, trainer and continuous Blood replay through the Hall of Fame.
 
 ## Phase 2 parcel runtime
 

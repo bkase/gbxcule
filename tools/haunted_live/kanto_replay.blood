@@ -14,7 +14,12 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
     let io = gbxcule_core.IO
     let buf = std.bytes.Bytes.new()
     let reload_peak: u64 = 0
+    let release = if args.len() >= 7 {
+        std.num.parse_u64(args[5]) ?? fail std.Malformed { at: 0 }
+    } else { 0u64 }
+    let frame: u64 = 0
     for mask in masks {
+        frame += 1
         let calls = e.monitor.calls
         let waiting = e.memory.cart_ram[S+11] != 0 && e.memory.cart_ram[S+9] == 0
         let prior = e.memory.cart_ram[S+4]
@@ -33,12 +38,22 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
             reload_peak = std.num.max(reload_peak, e.monitor.last_callback)
         }
         let w: [u8] = e.memory.ram[8192..16384]
+        if frame == release { std.sys.Fs.write(args[6], e.memory.ram.slice(8192,16384))? }
         let flags: u8 = 0
+        let items: u8 = 0
         for j in 0..std.num.min(w[0x131d].to_u64(),20) {
             match w[0x131e+2*j] {
                 70 => { flags |= 1 },
                 63 => { flags |= 2 },
                 196 => { flags |= 4 },
+                74 => { items |= 1 },
+                72 => { items |= 2 },
+                73 => { items |= 4 },
+                64 => { items |= 8 },
+                198 => { items |= 16 },
+                199 => { items |= 32 },
+                48 => { items |= 64 },
+                43 => { items |= 128 },
                 _ => {},
             }
         }
@@ -47,6 +62,25 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
             w[0x1356],w[0x118c],flags,e.memory.ram[io+248],e.memory.ram[io+249]]
         buf.push_bytes(status)
         buf.push_bytes(e.memory.ram[io+128..io+138])
+        // Observer only. Report the occupied party slots, field moves,
+        // map events and League flags independently of the policy capture.
+        let party: u8 = 0
+        for j in 0..std.num.min(w[0x1163].to_u64(),6) {
+            if w[0x1164+j] == 18 { party |= 1 }
+            if w[0x1164+j] == 19 {
+                party |= 2
+                for i in 0..4 {
+                    let ability = w[0x1173+44*j+i]
+                    if ability == 57 { party |= 4 }
+                    if ability == 70 { party |= 8 }
+                }
+            }
+        }
+        let route = [e.monitor.stage.to_u8(),items,party,w[0x1700],w[0x1728],
+            w[0x17d8],w[0x1838],w[0x15a2],w[0x116c],w[0x116d]]
+        buf.push_bytes(route)
+        buf.push_bytes(w[0x1863..0x1868])
+        buf.push_byte(e.memory.cart_ram[0x598])
         buf.push_bytes(e.memory.cart_ram[S..S+53])
         if prior != e.memory.cart_ram[S+4] && e.memory.ram[io+128] == 0xf5 {
             buf.push_byte(1)

@@ -1,6 +1,8 @@
 """Retail US Red. The only writes in the proof are Game Boy instructions."""
 
+import json
 import shutil
+from binascii import crc_hqx
 from dataclasses import replace
 from hashlib import sha256
 
@@ -250,52 +252,192 @@ def test_live_swap_after_deposit(replay, prepared):
         )
 
 
-def test_continuous_blood(prepared, runner):
+def test_continuous_blood(charmander, prepared, runner, tmp_path):
     course = train.Course.load()
     sections = course.sections()
     pad = course.tape(sections)
-    assert len(sections) == 62 and len(pad) == 841215
-    trace = r.blood(prepared, pad, runner)
+    assert len(sections) == 159 and len(pad) == 1840579
+    assert len(course.labels) == 1885
+    assert sum(map(len, course.labels.values())) == 24876
+    assert sha256(pad).hexdigest() == (
+        "58611c4b39d4ec102c8c21f74da5f43c1fff21ab38a5d232f980a999db69ba0f"
+    )
+    # The first 61 sections are frozen. Section 61 acquired an exit after
+    # Erika, so check the previous endpoint inside this same full replay.
+    assert course.ends[60] == 825396
+    assert sha256(pad[:825396]).hexdigest() == (
+        "13ab4c2eb7cec946ee89ff4bc95fa6d8db0ba4a27b56763279a25caea95bcca8"
+    )
+    trace = r.blood(prepared, pad, runner, release=len(train.opening(sections[0])))
     examples = []
-    summary = r.verify(
-        prepared,
-        pad,
-        trace,
-        sections[0],
-        examples=examples,
-        release=len(train.opening(sections[0])),
+    summary = train.verify_game(
+        charmander, prepared, pad, trace, sections, examples=examples
     )
-    assert summary.milestones == dict(
-        parcel=25236,
-        brock=174593,
-        ticket=402409,
-        misty=454397,
-        hm01=493213,
-        cut=499254,
-        surge=536853,
-        erika=841208,
+    assert summary.milestones == {
+        "8f": 125,
+        "activation": 7748,
+        "pc_cleanup_start": 7798,
+        "pc_cleanup": 14668,
+        "parcel": 25236,
+        "brock": 174593,
+        "ticket": 402409,
+        "misty": 454397,
+        "hm01": 493213,
+        "cut": 499254,
+        "surge": 536853,
+        "erika": 841208,
+        "hideout": 865896,
+        "lift_key": 889880,
+        "silph_scope": 924673,
+        "tower": 984667,
+        "tower_7f": 1031345,
+        "fuji_house": 1048916,
+        "flute": 1059756,
+        "route12": 1062846,
+        "snorlax": 1089926,
+        "route13": 1102131,
+        "route14": 1116898,
+        "route15": 1128296,
+        "fuchsia": 1134572,
+        "safari_zone": 1148391,
+        "rhyhorn": 1168150,
+        "teeth": 1175050,
+        "secret_house": 1175856,
+        "hm03": 1176574,
+        "warden": 1187488,
+        "hm04": 1188483,
+        "koga": 1227445,
+        "silph": 1265425,
+        "card_key": 1275021,
+        "silph_7f": 1282268,
+        "silph_rival": 1296588,
+        "lapras": 1298438,
+        "silph_11f": 1299410,
+        "silph_giovanni": 1322520,
+        "sabrina": 1349482,
+        "strength": 1358849,
+        "surf": 1364814,
+        "pallet_return": 1425547,
+        "surf_crossing": 1426728,
+        "cinnabar": 1442759,
+        "mansion": 1445994,
+        "secret_key": 1469282,
+        "blaine": 1530639,
+        "giovanni": 1596995,
+        "route22_rival": 1617567,
+        "victory_1f": 1636717,
+        "victory_1f_strength": 1642788,
+        "victory_2f": 1652039,
+        "victory_2f_strength": 1652421,
+        "victory_3f": 1662595,
+        "victory_3f_strength": 1663004,
+        "indigo": 1698457,
+        "indigo_center": 1698792,
+        "lorelei_battle": 1714559,
+        "lorelei": 1722523,
+        "bruno_battle": 1729638,
+        "bruno": 1741618,
+        "agatha_battle": 1743294,
+        "agatha": 1758142,
+        "lance_battle": 1766090,
+        "lance": 1798572,
+        "champion_battle": 1808721,
+        "champion": 1834202,
+        "hall_room": 1837289,
+        "hall_of_fame": 1838707,
+        "hall_record": 1840254,
+    }
+    assert summary.commits == len(examples) == 41648
+    assert summary.decision_frames == [e.frame for e in examples]
+    after_erika = examples[20361]
+    assert (after_erika.frame, after_erika.number) == (841216, 61)
+    assert (after_erika.state.code, after_erika.state.seed) == (725, 0x96D7)
+    # Independently recorded from the original 841,215-frame proof.
+    prefix = sha256()
+    for sample in examples[:20361]:
+        prefix.update(sample.frame.to_bytes(4, "little"))
+        prefix.update(bytes([sample.decision.action]))
+        prefix.update(sample.decision.state.code.to_bytes(2, "little"))
+        prefix.update(sample.decision.state.seed.to_bytes(2, "little"))
+    assert prefix.hexdigest() == (
+        "95daf2d3473a12f4804d97b5afa8cddcbfb83717e7e4b6987f198def7425a1fa"
     )
-    assert summary.commits == len(examples) == 20361
-    assert len({sample.state.code for sample in examples}) == 726
-    assert len({(sample.number, sample.decision.row) for sample in examples}) == 4583
-    assert summary.swaps == 61 and summary.battles == 145
+    assert len({sample.state.code for sample in examples}) == 1886
+    assert len({(sample.number, sample.decision.row) for sample in examples}) == 12368
+    assert summary.swaps == 158 and summary.battles == 223
     assert summary.rejections == summary.released_overrides == 0
-    assert summary.sampled_non_argmax == 1186
+    assert summary.sampled_non_argmax == 3622
+    assert summary.captures == 41651
     assert summary.complete_irq_m == 16730
     assert trace.timing and trace.timing.max_callback_m == 3821
     assert trace.timing.max_irq_m == 16725
+    assert trace.timing.max_receiver_m == 567
     assert trace.reload_peak_m == 1750
-    assert trace.timing.callbacks == summary.polls == 831511
+    assert trace.elapsed_m == 32304406763
+    assert trace.timing.callbacks == summary.polls == 1829098
     assert trace.timing.uploads == 1 and trace.timing.copied == 39
+    assert trace.wram[0x1356] == 255 and trace.wram[0x135E] == 118
+    assert trace.wram[0x15A2] == 1
+    assert trace.wram[0x1863:0x1868] == bytes.fromhex("42 42 42 c2 02")
+    assert trace.sram[0x2160:0x2168] == bytes.fromhex("5d 07 e0 92 b0 a2 9e 00")
     assert h.valid_save(trace.sram)
-    assert trace.wram[0x1356] == 15 and trace.wram[0x118C] == 38
-    assert h.battery(prepared)[h.MAIN] == trace.sram[h.MAIN]
-    assert sha256(h.retail()).hexdigest() == (
-        "5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b"
+    before = h.battery(prepared)
+    assert before[h.MAIN] == trace.sram[h.MAIN]
+    for start in (0x4000, 0x6000):
+        assert before[start : start + 0x1A53] == trace.sram[start : start + 0x1A53]
+    record = r.hall_record(trace.wram)
+    assert record[:49] == bytes.fromhex(
+        "b43b8287809188998091835050000000"
+        "121a8080808080808080808050000000"
+        "130f8b808f9180925050505050000000ff"
     )
-    assert sha256(pad).hexdigest() == (
-        "064d0d71c1761b97d3b5033f134dd36adaf9f893f7b69c5b379ef106d31fd420"
+    assert trace.sram[r.HALL] == record.ljust(4800, b"\0")
+    # A nickname, padding, the second team, a PC box and a checksum byte
+    # are all protected by the same full-SRAM comparison.
+    image = k.build(sections[0])
+    for at in (0x59A, 0x5A5, 0x5F8, 0x4000, 0x7A52, 0x3523):
+        corrupt = bytearray(trace.sram)
+        corrupt[at] ^= 1
+        with pytest.raises(AssertionError, match="unexpected SRAM"):
+            r._integrity(
+                before, bytes(corrupt), sections[-1], image, False, False, record
+            )
+
+    train.export(tmp_path, prepared, pad, sections, trace, summary)
+    manifest = json.loads((tmp_path / "hof-manifest.json").read_text())
+    assert (
+        manifest["rom_sha256"]
+        == sha256(h.retail()).hexdigest()
+        == ("5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b")
     )
+    assert (tmp_path / "charmander-hof.pad").read_bytes() == pad
+    assert (tmp_path / "charmander-8f.state").read_bytes() == prepared
+    weights = (tmp_path / "kanto-hof.sections").read_bytes()
+    assert sha256(weights).hexdigest() == (
+        "724fbb75efa9fe81a65a9de267c9ca912c2064e62e2bab95410c6961f43ace1c"
+    )
+    assert manifest["weight_bytes"] == len(weights) == 651264
+    assert manifest["decision_frames"] == summary.decision_frames
+    assert manifest["milestones"]["hall_record"] == {"frame": 1840254, "section": 158}
+    assert manifest["timing"]["complete_irq_m"] == 16730
+    assert [mon["level"] for mon in manifest["final"]["party"]] == [59, 26, 15]
+    uploads = manifest["uploads"]
+    assert sum(row["decisions"] for row in uploads) == summary.commits
+    assert (
+        uploads[0]["start_frame"],
+        uploads[0]["end_frame"],
+        uploads[0]["crc16"],
+    ) == (126, 7747, "19e1")
+    for section, row in zip(sections, uploads, strict=True):
+        data = section.serialize()
+        n = section.number
+        assert row["section"] == n
+        assert weights[n * km.SIZE : (n + 1) * km.SIZE] == data
+        assert int(row["weights_crc16"], 16) == crc_hqx(data, 65535)
+        if n:
+            assert row["start_frame"] == course.ends[n - 1] + 1
+            assert pad[row["start_frame"] - 1 : row["end_frame"]] == km.transfer(data)
+            assert row["crc16"] == row["weights_crc16"]
 
 
 class CaptureBus(phase2.Bus):
