@@ -39,6 +39,10 @@ def similarity(key):
 
 
 class NeuralLink(ShipLink):
+    # The original Badge 3 repacker relocates whole pages and depends on
+    # the original branch timing. Later releases use the packed directory.
+    packed_layout = True
+
     def __init__(self, cfg, t, weights):
         super().__init__(cfg, t, 24, 0.17, 61, 20, use_tables=True)
         self.weights = weights
@@ -56,7 +60,8 @@ class NeuralLink(ShipLink):
 
     def driver(self):
         super().driver()
-        packed.install(self)
+        if self.packed_layout:
+            packed.install(self)
         live = np.flatnonzero(self.live).tolist()
         assert live[:6] == list(range(96, 102))
         copy = b"".join(
@@ -85,8 +90,11 @@ class NeuralLink(ShipLink):
         # occupied, the recurrent path needs only the raw hardware capture.
         start = 0x6000 + len(self.check())
         a = _Asm(start)
-        # LD A,[HL+] saves two cycles on the taken path, paid back on a miss.
-        a.emit(0x21, _word(BITS), 0x2A, 0xB6, 0xC2, _word(ENTRY), delay(2))
+        if self.packed_layout:
+            # LD A,[HL+] saves two cycles on the taken path, paid back on a miss.
+            a.emit(0x21, _word(BITS), 0x2A, 0xB6, 0xC2, _word(ENTRY), delay(2))
+        else:
+            a.emit(_ld(BITS), 0x21, _word(BITS + 1), 0xB6, 0xC2, _word(ENTRY))
         # Sixteen cycles recovered by reusing H across nine embedding reads.
         a.emit(0x26, 0x70)
         for j in range(9):
@@ -262,7 +270,7 @@ class NeuralLink(ShipLink):
             return shared
         if "confirm" in w and w["confirm"][e].any():
             self.conditional_write(e, a, page, offset)
-        elif not w["gate"][e].any():
+        elif self.packed_layout and not w["gate"][e].any():
             # A whole expert of learned HOLD commands. Keep the original
             # 2 x 15 M-cycles without storing four columns of constants.
             for i in range(2):

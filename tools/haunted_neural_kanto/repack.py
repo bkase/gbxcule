@@ -90,6 +90,8 @@ def key_kernel(origin, columns, lane, readout, check):
 
 
 class RepackLink(NeuralLink):
+    packed_layout = False
+
     def __init__(self, cfg, t, w, extension):
         super().__init__(cfg, t, w)
         self.extension = extension
@@ -206,9 +208,11 @@ class RepackLink(NeuralLink):
                 )
                 self.put(data[g], origin, scan)
                 self.put(data[g], origin + 0x3C0, w["keys"][e][:, order].tobytes())
-                # Reuse the frozen sparse ternary projection emitter verbatim,
-                # then relocate its position-independent code and columns.
-                super().readout(e)
+                # readout now emits into the caller's current bank. Build a
+                # temporary slab in lane zero before relocating its columns.
+                self.new_bank()
+                self.loc = 0x6000
+                super().readout(e, offset=0)
                 slab = self.banks.pop()
                 for page in range(28):
                     i = page << 8
