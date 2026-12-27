@@ -1,0 +1,44 @@
+namespace gbxcule_core
+
+// Read-only CPU observer in the temporary Blood workspace. The original
+// CALL $ff80 at $2051 must return to $2054 with only its return word popped.
+pub struct Monitor {
+    start: u64 = 0, entry: u64 = 0, calls: u64 = 0, peak: u64 = 0,
+    irq_peak: u64 = 0, states: u64 = 0,
+    regs: u64 = 0, sp: u64 = 0, rom: u64 = 0, ram: u64 = 0, ie: u64 = 0,
+}
+
+fn signature(m: Machine) -> u64 {
+    let r: view Cpu = m.cpu
+    (r.a << 56) | (r.f << 48) | (r.b << 40) | (r.c << 32) |
+        (r.d << 24) | (r.e << 16) | (r.h << 8) | r.l
+}
+
+fn Monitor.observe(mut probe: Monitor, m: Machine, mem: Memory) -> bool {
+    let pc = m.cpu.pc
+    let now = m.cpu.cycle_count
+    if pc == 0x40 {
+        probe.start = now
+    } else if pc == 0x20ae && probe.start != 0 {
+        probe.irq_peak = std.num.max(probe.irq_peak, (now - probe.start)/4 + 4)
+        probe.start = 0
+    } else if pc == 0xff80 && mem.ram[IO+128] == 0xf5 {
+        probe.entry = now
+        probe.regs = signature(m)
+        probe.sp = m.cpu.sp + 2
+        probe.ie = m.ie
+        probe.rom = m.banks.lo
+        probe.ram = m.banks.ram + (if m.banks.enabled { 4u64 } else { 0u64 })
+        return !m.cpu.ime && !m.cpu.ime_delay
+    } else if pc == 0x2054 && probe.entry != 0 {
+        probe.calls += 1
+        probe.states |= 1u64 << probe.ram
+        probe.peak = std.num.max(probe.peak, (now - probe.entry)/4)
+        probe.entry = 0
+        let ram = m.banks.ram + (if m.banks.enabled { 4u64 } else { 0u64 })
+        return probe.regs == signature(m) && probe.sp == m.cpu.sp &&
+            probe.ie == m.ie && probe.rom == m.banks.lo && probe.ram == ram &&
+            !m.cpu.ime && !m.cpu.ime_delay
+    }
+    true
+}

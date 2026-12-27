@@ -1,0 +1,62 @@
+namespace live
+
+// Independent observations for offline comparison. The only controls are a
+// prerecorded byte per frame. All policy code runs inside emulate().
+fn screen(e: gbxcule_core.Env) -> str {
+    let ram: [u8] = e.memory.ram
+    let io = gbxcule_core.IO
+    let regs = [ram[io+64],ram[io+67],ram[io+66],ram[io+75],ram[io+74]]
+    "${std.enc.hex_str(regs)}${std.enc.hex_str(ram[6144..8192])}"
+}
+
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let rom = std.sys.Fs.read(args[0])?
+    let cart = gbxcule_core.Cartridge.new(move rom)?
+    let state = std.sys.Fs.read(args[1])?
+    let masks = std.sys.Fs.read(args[2])?
+    let e = gbxcule_core.load_state(state, cart, .Sm83)?
+    let io = gbxcule_core.IO
+    let start: u64 = 8192 + 0x510
+    for i in 0..masks.len() {
+        let armed = e.memory.ram[io+128] == 0xf5
+        let candidate = armed && e.memory.cart_ram[start+29] == 0 &&
+            e.memory.cart_ram[start+30] == 0 && masks[i] == 0
+        let display = if candidate { screen(e) } else { "" }
+        gbxcule_core.emulate(mut e, cart, masks[i].to_u64(), 1, 1, .Sm83)
+        if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
+        let w: [u8] = e.memory.ram[8192..16384]
+        let parcel = false
+        for j in 0..std.num.min(w[0x131d].to_u64(), 20) {
+            if w[0x131e+2*j] == 0x46 { parcel = true }
+        }
+        let status = [w[0x135e],w[0x1362],w[0x1361],w[0x1057],w[0x174b],w[0x174e],
+            if parcel { 1u8 } else { 0u8 }, e.memory.ram[io+248], e.memory.ram[io+249]]
+        let dma = std.enc.hex_str(e.memory.ram[io+128..io+138])
+        let data = std.enc.hex_str(e.memory.cart_ram[start..start+37])
+        std.sys.Stdio.write_out("${std.enc.hex_str(status)}$dma$data $display\n")?
+        if w[0x135e] == 40 && (w[0x174b] & 32) != 0 && w[0x174e] == 3 && !parcel {
+            break
+        }
+    }
+    std.sys.Stdio.write_out("! ${e.monitor.calls} ${e.monitor.states} ${e.monitor.peak} ${e.monitor.irq_peak}\n")?
+    std.sys.Fs.write(args[3], e.memory.cart_ram)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("Invalid state or CPU trap at $at")
+                1
+            },
+            _ => {
+                std.sys.Stdio.eprintln("Live runner I/O failed")
+                1
+            },
+        }
+    }
+}
