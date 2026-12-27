@@ -30,6 +30,10 @@ All Pokémon Red benchmarks below run on an NVIDIA DGX Spark (20-core ARM, GB10 
 | **Full PPO Training — PyTorch + CUDA Graphs** | 32,768 | **137,290** | **3,294,960** | 16 steps × 4 epochs + GAE + AdamW ([blood/CUDA_LIVE.md](blood/CUDA_LIVE.md)) |
 | **Full PPO Training — Native Blood+CUDA** (no PyTorch) | 32,768 | **140,403** | **3,369,667** | **2.69–3.16×** faster isolated PPO; 2.5× lower RSS ([blood/NO_PYTORCH.md](blood/NO_PYTORCH.md)) |
 
+The optional [static SM83 recompiler](blood/SM83.md) reached **5.63M FPS**
+on fresh Parcel, **5.83M** on fresh Stage 1 and **2.93M** on Diverged at
+32,768 lanes. All 1,572,864 lane-decisions matched the frozen interpreter.
+
 ### Historical v1 Baseline (Original NVIDIA Warp vs. PyBoy on Tetris)
 
 The original v1 Warp prototype benchmarked Tetris on the same DGX Spark GB10 (24 frames/step, divergent random actions, prior to the Blood + `sm_121` CUDA rewrite):
@@ -123,15 +127,18 @@ for the optional film, standalone download and browser tests.
 
 ### Build & Benchmark Blood CPU, `sm_121` CUDA & Native PPO
 
+To opt into the [verified Red live kernel](blood/SM83.md), run
+`export GBXCULE_STATIC_RECOMPILER=1` before the build. The default uses the interpreter.
+
 ```bash
 # Pure Blood CPU & GB10 CUDA emulator + tests (see blood/README.md for full options)
 blood/build_rl.sh
-uv run --no-sync python tools/bench_blood_live.py prepare
-uv run --no-sync python tools/bench_blood_live.py fresh --num-envs 32768
-uv run --no-sync python tools/bench_blood_live.py ppo
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/bench_blood_live.py prepare
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/bench_blood_live.py fresh --num-envs 32768
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/bench_blood_live.py ppo
 
 # Oak's Parcel RL evaluation & video (see blood/PPO.md)
-uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
 ```
 
 ### Open or Rebuild the Offline Interactive Report
@@ -148,6 +155,8 @@ CUDA_VISIBLE_DEVICES="" uv run --frozen python -m tools.haunted_viz.build_report
 make setup           # Install Python dependencies
 make roms            # Generate 23 micro-ROMs
 make verify-smoke    # Lockstep PyBoy vs Warp CPU check
+make verify          # Verify ALU_LOOP and MEM_RWB for 1,024 steps
+make bench           # Benchmark the Warp CPU backend
 make check           # Format, lint, typecheck, build ROMs, test
 ```
 

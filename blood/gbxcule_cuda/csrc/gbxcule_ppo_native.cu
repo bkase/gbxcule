@@ -8,6 +8,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <chrono>
+#if GBXCULE_STATIC_RECOMPILER
+#include <dlfcn.h>
+#endif
 #include <fstream>
 #include <random>
 #include <string>
@@ -84,7 +87,27 @@ struct Result {
     U trapped;
 };
 
+#if GBXCULE_STATIC_RECOMPILER
+// The DGX runtime has OpenSSL 3 but does not require development headers.
+// Resolve it only for the optional path. Missing provider means scalar.
+bool verified_red(const B *rom, size_t bytes) {
+    if (bytes != (1u << 20)) return false;
+    void *lib = dlopen("libcrypto.so.3", RTLD_LOCAL | RTLD_LAZY);
+    if (!lib) return false;
+    using Hash = B *(*)(const B *, size_t, B *);
+    auto hash = reinterpret_cast<Hash>(dlsym(lib, "SHA256"));
+    B digest[32];
+    bool match = hash && hash(rom, bytes, digest);
+    dlclose(lib);
+    constexpr char hex[] = "0123456789abcdef";
+    for (U j = 0; match && j < 32; ++j)
+        match = RED_SHA256[2*j] == hex[digest[j] >> 4] && RED_SHA256[2*j+1] == hex[digest[j] & 15];
+    return match;
+}
+#endif
+
 struct Trainer {
+    decltype(&rl_emulate_grouped) emulate_live = rl_emulate_grouped;
     GbPpoConfig cfg;
     U n, t, batch, count;
     cudaStream_t s{};
@@ -140,6 +163,9 @@ struct Trainer {
         return m;
     }
     void environment(const GbState *state, const B *rom, size_t bytes, const B *ram, const B *cart) {
+#if GBXCULE_STATIC_RECOMPILER
+        if (!state->boot && verified_red(rom, bytes)) emulate_live = rl_emulate_red;
+#endif
         B *dev_rom = mem.get<B>(bytes);
         upload(dev_rom, rom, bytes);
         start = machine(1, dev_rom, bytes / 16384);
@@ -280,7 +306,7 @@ struct Trainer {
             if (cfg.isolated) continue;
             PPO(rl_work_keys(s, n, live.planes, live.ram, r.actions + j, history));
             sort(n, true);
-            PPO(rl_emulate_grouped(s, &live, r.actions + j, order, 24, 8, history));
+            PPO(emulate_live(s, &live, r.actions + j, order, 24, 8, history));
             post(j, j + n);
         }
         if (end != t) return;

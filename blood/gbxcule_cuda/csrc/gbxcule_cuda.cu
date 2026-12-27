@@ -1214,7 +1214,18 @@ D void observe(const Hot &s, const B *w, float *out, GbSchedule plan) {
     if (plan.reward) out[32] = norm((w[0] + w[1] * 3) ^ s.a);
 }
 
-template <bool live = false>
+#if GBXCULE_STATIC_RECOMPILER && defined(GBXCULE_RL)
+#include "sm83_red_compiled.cuh"
+#endif
+
+#if GBXCULE_SM83_PROFILE
+// Diagnostic builds only. Keep the two ROM windows distinct even when
+// ROMX maps bank zero. Rows are scalar samples, clocks, then compiled
+// samples and clocks. Read only after a complete, synchronized trace.
+__device__ unsigned long long red_samples[4][0x110000];
+#endif
+
+template <bool live = false, bool compiled = false>
 __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *order, U lanes = 32) {
     U id = blockIdx.x * blockDim.x + threadIdx.x;
     if constexpr (live) {
@@ -1242,6 +1253,9 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
             v.serial + size_t(id) * SERIAL, cold};
     Line *lines = id == 0 && plan.bg ? v.lines : nullptr;
     s.action = plan.release ? actions[live ? id : order[id]] : 0;
+#if GBXCULE_SM83_PROFILE
+    U phase = ((blockIdx.x * blockDim.x + threadIdx.x) >> 5) * 2753;
+#endif
     U done = 0, halts = 0;
     if (cold.at(offsetof(State, trap))) done = plan.frames;
     // A frame boundary may cut across unrelated instructions. Resume a
@@ -1252,10 +1266,25 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
     while (done < plan.frames) {
         if constexpr (live) __syncwarp(__activemask());
         for (;;) {
-            U on = s.lcdc & 128, was_halted = s.halted, op = 0, cycles;
+            U on = s.lcdc & 128, was_halted = s.halted, op = 0, cycles = 0;
+#if GBXCULE_SM83_PROFILE
+            U offset = s.pc < 0x4000 ? s.pc : s.pc < 0x8000 ? s.rom1 + s.pc : 0x100000 + s.pc;
+            U begin = clock();
+#endif
+#if GBXCULE_STATIC_RECOMPILER && defined(GBXCULE_RL)
+            if constexpr (compiled) {
+                cycles = red_step(s, bus);
+                // The tag alone is just a filter. Preserve it across calls
+                // so a scalar wait can still start a trial on its next JR.
+                if (cycles && s.trial_sp) s.trial_sp = s.tag = 0;
+            }
+#endif
+#if GBXCULE_SM83_PROFILE
+            U row = cycles ? 2 : 0;
+#endif
             if (was_halted)
                 cycles = sleep_ticks(s);
-            else {
+            else if (!cycles) {
                 U code = bus.instruction(s);
                 op = lo(code);
                 if constexpr (live) halts += op == 0x76;
@@ -1276,6 +1305,15 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
                 }
                 ++s.instr_count;
             }
+#if GBXCULE_SM83_PROFILE
+            if constexpr (compiled) {
+                U elapsed = U(clock()) - begin;
+                if (!(++phase & 255) && !was_halted) {
+                    atomicAdd(&red_samples[row][offset], 1ull);
+                    atomicAdd(&red_samples[row + 1][offset], (unsigned long long)elapsed);
+                }
+            }
+#endif
             // Inside the current LCD mode with the timer stopped, no event
             // can occur. FF40/FF41/FF45 writes invalidate next_dot.
             if (!(s.tac & 4) && !s.delay && on && (s.lcdc & 128) && s.dot + cycles < s.next_dot &&
@@ -1703,8 +1741,9 @@ struct RlMachine {
     }
 };
 
-extern "C" int rl_emulate_grouped(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
-                                  U frames, U release, U *history) {
+template <bool compiled>
+static int launch_live(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
+                       U frames, U release, U *history) {
     GbSchedule plan{frames, release, 0, 0, 0, 0};
     // Small batches otherwise leave most of the GB10 idle while divergent
     // machines wait for the slowest lane. Aim for ~1024 independent warps.
@@ -1712,9 +1751,29 @@ extern "C" int rl_emulate_grouped(cudaStream_t stream, const RlMachine *m, const
     U blocks = (m->count + 2 * lanes - 1) / (2 * lanes);
     Device v = m->view();
     v.history = history;
-    emulate<true><<<blocks, 64, 0, stream>>>(v, actions, plan, order, lanes);
+    emulate<true, compiled><<<blocks, 64, 0, stream>>>(v, actions, plan, order, lanes);
     return cudaGetLastError();
 }
+extern "C" int rl_emulate_grouped(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
+                                  U frames, U release, U *history) {
+    return launch_live<false>(stream, m, actions, order, frames, release, history);
+}
+#if GBXCULE_STATIC_RECOMPILER
+// Optional ABI extension. Only the host loader that checked this digest
+// and owns the immutable ROM allocation may select the Red entry point.
+extern "C" const char *rl_red_sha256() { return RED_SHA256; }
+#if GBXCULE_SM83_PROFILE
+extern "C" int rl_sm83_profile(void *out, size_t bytes) {
+    if (bytes != sizeof(red_samples)) return cudaErrorInvalidValue;
+    return cudaMemcpyFromSymbol(out, red_samples, bytes);
+}
+#endif
+extern "C" int rl_emulate_red(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
+                              U frames, U release, U *history) {
+    if (m->banks != 64) return cudaErrorInvalidValue;
+    return launch_live<true>(stream, m, actions, order, frames, release, history);
+}
+#endif
 extern "C" int rl_emulate(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
                           U frames, U release) {
     return rl_emulate_grouped(stream, m, actions, order, frames, release, nullptr);

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import hashlib
 from functools import cache
 from pathlib import Path
 
@@ -46,7 +47,22 @@ def _lib() -> ct.CDLL:
         func = getattr(lib, "rl_" + name)
         func.argtypes = [ct.c_void_p, *(types[t] for t in signature)]
         func.restype = ct.c_int
+    if hasattr(lib, "rl_red_sha256"):
+        lib.rl_red_sha256.argtypes = []
+        lib.rl_red_sha256.restype = ct.c_char_p
+        lib.rl_emulate_red.argtypes = lib.rl_emulate_grouped.argtypes
+        lib.rl_emulate_red.restype = ct.c_int
     return lib
+
+
+def compiled_rom(data: bytearray) -> bool:
+    """Verify exactly the bytes about to be uploaded. Old ABI v7 stays scalar."""
+    lib = _lib()
+    return (
+        hasattr(lib, "rl_red_sha256")
+        and len(data) == 1 << 20
+        and hashlib.sha256(data).hexdigest().encode() == lib.rl_red_sha256()
+    )
 
 
 def launch(name: str, *args) -> None:

@@ -1,5 +1,7 @@
 # Live CUDA emulation on GB10
 
+See [static SM83 compilation](SM83.md) for the optional ROM-verified live kernel and its differential benchmark.
+
 [The benchmark](../tools/bench_blood_live.py) uses the same live machines, action timing and GPU scheduler as [Blood PPO](PPO.md). Each decision holds one action for eight frames and releases it for sixteen. The live cases time the scheduling kernel, stable sort and emulator with CUDA events. The PPO case measures active wall time for a complete first iteration including policy, rendering, rewards, resets, bootstrap, GAE, four epochs of updates and the final metrics copy.
 
 The live interpreter reached **137,290 decisions/s** in full PPO (3.295 million emulated frames/s) and **90,838 decisions/s** on the diverged 32K replay. The [PTX experiments](#ptx-experiments) compare the current CUDA C++ implementation with the [previous interpreter](#stacked-interpreter-results) and two assembly versions.

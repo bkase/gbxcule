@@ -604,3 +604,68 @@ def test_empirical_backup_skips_timeouts_and_cuts_pickup():
     for key, expected in [(0, 4.5), (1 << 8, 5), ((1 << 24) + (2 << 8), 10)]:
         assert fit.values[0, keys == key, 0].item() == pytest.approx(expected)
     assert fit.keys[:, 1].sum().item() == 3
+
+
+def test_verified_rom_patch_falls_back(tmp_path):
+    """Exercise both ways to replace a byte of an otherwise matching ROM."""
+    from gbxcule.rl.blood_cuda import compiled_rom
+
+    data = bytearray(Path("red.gb").read_bytes())
+    optimized = compiled_rom(data)
+    # A patched VBlank vector must execute its illegal opcode. Pick a
+    # budget that would admit the full immutable vector and handler.
+    data[0x40] = 0xD3
+    path = tmp_path / "patched.gb"
+    path.write_bytes(data)
+    assert not compiled_rom(data)
+    for rom in ("red.gb", path):
+        env = BloodPokeredParcelEnv(rom, START, 1, frames=1, release=1)
+        assert env._compiled == (optimized and rom == "red.gb")
+        if rom == "red.gb":
+            env.rom[0x40] = 0xD3
+        assert not env._compiled
+        env.reset(*buffers(1)[:2])
+        fields = dict(
+            pc=0x40,
+            sp=0xDFE0,
+            ime=0,
+            halted=0,
+            frame_cycle=0,
+            lcdc=0x91,
+            ly=144,
+            dot=0,
+            next_dot=456,
+            irq=0,
+            tac=0,
+        )
+        for name, value in fields.items():
+            env.live.planes[getattr(_State, name).offset // 4, 0] = value
+        env._emulate(torch.zeros(1, dtype=torch.uint8, device="cuda"))
+        assert env.live.trapped.item() == 1
+        assert env.live.planes[_State.pc.offset // 4, 0] == 0x40
+        assert env.live.planes[_State.trap_opcode.offset // 4, 0] == 0xD3
+
+
+def test_captured_rom_stays_immutable_after_patch():
+    env = BloodPokeredParcelEnv("red.gb", START, 1, frames=1, release=1, group=False)
+    if not env._compiled:
+        pytest.skip("requires the verified recompiler build")
+    env.reset(*buffers(1)[:2])
+    action = torch.zeros(1, dtype=torch.uint8, device="cuda")
+    # Leave room for one PUSH AF, forcing the old graph to read its ROM
+    # allocation even though the handler is a compiled entry point.
+    for name, value in dict(
+        pc=0x2024, sp=0xDFE0, frame_cycle=70224 - 16, halted=0, ime=0, irq=0
+    ).items():
+        env.live.planes[getattr(_State, name).offset // 4, 0] = value
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        env._emulate(action)
+    env.rom[0x2024] = 0xD3
+    graph.replay()
+    assert env.live.trapped.item() == 0
+    assert env.live.planes[_State.pc.offset // 4, 0] == 0x2025
+    assert env.live.planes[_State.sp.offset // 4, 0] == 0xDFDE
+    env.live.planes[_State.pc.offset // 4, 0] = 0x2024
+    env._emulate(action)
+    assert env.live.trapped.item() == 1

@@ -11,7 +11,7 @@ from torch import Tensor
 
 from gbxcule.core.cartridge import CartType, parse_cartridge_header
 from gbxcule.core.state_io import load_pyboy_state
-from gbxcule.rl.blood_cuda import check, launch
+from gbxcule.rl.blood_cuda import check, compiled_rom, launch
 
 PIXELS = (1, 72, 20)
 FEATURES = (
@@ -163,18 +163,17 @@ class _Vector:
         self.serial = torch.zeros((n, 1024), device=rom.device, dtype=torch.uint8)
         self.planes = torch.zeros((60, n), device=rom.device, dtype=torch.int32)
         self.trapped = torch.zeros(1, device=rom.device, dtype=torch.int32)
-        self.handle = ct.byref(
-            _Machine(
-                n,
-                rom.numel() // 16384,
-                rom.data_ptr(),
-                self.ram.data_ptr(),
-                self.cart.data_ptr(),
-                self.serial.data_ptr(),
-                self.planes.data_ptr(),
-                self.trapped.data_ptr(),
-            )
+        self.machine = _Machine(
+            n,
+            rom.numel() // 16384,
+            rom.data_ptr(),
+            self.ram.data_ptr(),
+            self.cart.data_ptr(),
+            self.serial.data_ptr(),
+            self.planes.data_ptr(),
+            self.trapped.data_ptr(),
         )
+        self.handle = ct.byref(self.machine)
 
 
 def _initial(state_path: str | Path, rom: Tensor) -> _Vector:
@@ -284,10 +283,11 @@ class BloodPokeredParcelEnv:
             or len(data) != spec.rom_byte_length
         ):
             raise ValueError("Expected a Pokémon Red ROM with 32 KiB MBC3 RAM")
-        self.rom = torch.frombuffer(data, dtype=torch.uint8).cuda()
-        self.start = _initial(state_path, self.rom)
+        self._compiled = compiled_rom(data)
+        self._rom = torch.frombuffer(data, dtype=torch.uint8).cuda()
+        self.start = _initial(state_path, self._rom)
         n = self.num_envs = num_envs
-        self.live = _Vector(n, self.rom)
+        self.live = _Vector(n, self._rom)
         self.ram = self.live.ram
         self.wram = self.ram[:, 8192:16384]
         self.events = self.wram[:, 0x1747:0x1887]
@@ -358,10 +358,30 @@ class BloodPokeredParcelEnv:
         )
         self._ready = True
 
+    @property
+    def rom(self) -> Tensor:
+        """Expose a patchable cartridge, revoking compilation before any write.
+
+        Keep the original allocation immutable and alive for graphs already
+        captured with it. Subsequent launches bind the writable copy.
+        """
+        if self._compiled:
+            self._captured_rom = self._rom
+            self._rom = self._rom.clone()
+            self.live.machine.rom = self.start.machine.rom = self._rom.data_ptr()
+            self._compiled = False
+        return self._rom
+
     def _emulate(self, actions: Tensor) -> None:
         if not self.group:
             launch(
-                "emulate", self.live.handle, actions, None, self.frames, self.release
+                "emulate_red" if self._compiled else "emulate_grouped",
+                self.live.handle,
+                actions,
+                None,
+                self.frames,
+                self.release,
+                None,
             )
             return
         # Stream order lets the emulator overwrite the keys with per-lane
@@ -371,7 +391,7 @@ class BloodPokeredParcelEnv:
         )
         order = torch.argsort(self.keys, stable=True).int()
         launch(
-            "emulate_grouped",
+            "emulate_red" if self._compiled else "emulate_grouped",
             self.live.handle,
             actions,
             order,
