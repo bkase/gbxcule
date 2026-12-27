@@ -154,6 +154,7 @@ def replay(
     *,
     on_frame: Callable | None = None,
     on_battery: Callable | None = None,
+    render_frame: Callable[[int], bool] | None = None,
 ) -> dict:
     """Run an input movie using only buttons, ticks, and battery-backed resets."""
     events, marks = parse_script(script)
@@ -233,7 +234,10 @@ def replay(
                 frame += 1
                 total += 1
                 label = marks.get(total)
-                if not p.tick(1, bool(label and screenshots_dir), False):
+                render = bool(label and screenshots_dir) or bool(
+                    render_frame and render_frame(total)
+                )
+                if not p.tick(1, render, False):
                     raise RuntimeError(f"PyBoy stopped unexpectedly at frame {total}")
                 sample(label)
         final = stop()

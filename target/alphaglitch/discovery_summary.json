@@ -395,7 +395,7 @@
       "seconds": 213.737391,
       "movie_sha256": "84ff90ba9a51a71a3e0604aecad440cc2bae7ba3a5ef6df23ebf3481984fc56b",
       "full_bus_checks": 33,
-      "movie": "hof_route_best.json",
+      "movie": "routes/phase2_best.json",
       "family_size": 52,
       "menu_changes": [
         {

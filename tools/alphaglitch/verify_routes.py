@@ -477,7 +477,9 @@ def publish():
         if key not in families:
             rank = len(families)
             name = (
-                "hof_route_best.json" if rank == 0 else f"routes/route-{rank:02d}.json"
+                "routes/phase2_best.json"
+                if rank == 0
+                else f"routes/route-{rank:02d}.json"
             )
             row.update(
                 movie=name,
@@ -490,7 +492,7 @@ def publish():
     write_archive(rows)
     with np.load(PROOF / "route-0.npz") as ref:
         report = json.loads(str(ref["report"]))
-    save(OUT / "hof_pyboy.json", report)
+    save(OUT / "routes/phase2_pyboy.json", report)
     with np.load(PROOF / "opening.npz") as ref:
         opened = json.loads(str(ref["report"]))
     work = {}

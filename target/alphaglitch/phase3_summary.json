@@ -1,0 +1,1077 @@
+{
+  "fps": 59.7275,
+  "units": "One-based PyBoy ticks across both boots, seconds at 59.7275 fps. A power cycle costs no ticks. The LCD can shorten a tick.",
+  "goal": "Fastest observed guided completion. Finish 16 ticks after the Hall script resets, matching Phase 2. last_sram_change is the final checksum write. last_input is the last non-neutral mask in this movie.",
+  "phase1": {
+    "reloaded_bedroom": 5165,
+    "saved_to_bedroom": 1013
+  },
+  "phase2": {
+    "bedroom_warp": {
+      "frames": 3172,
+      "seconds": 53.107865
+    },
+    "reloaded_bedroom": {
+      "frames": 4174,
+      "seconds": 69.884057
+    },
+    "first_floor": {
+      "frames": 4289,
+      "seconds": 71.809468
+    },
+    "start_input": {
+      "frames": 4519,
+      "seconds": 75.66029
+    },
+    "start_menu": {
+      "frames": 4540,
+      "seconds": 76.011887
+    },
+    "bag_menu": {
+      "frames": 4785,
+      "seconds": 80.11385
+    },
+    "last_sram_change": {
+      "frames": 12762,
+      "seconds": 213.67042
+    },
+    "boot0": {
+      "frames": 3345,
+      "seconds": 56.004353
+    },
+    "last_input": {
+      "frames": 7295,
+      "seconds": 122.138044
+    },
+    "finish": {
+      "frames": 12766,
+      "seconds": 213.737391
+    },
+    "hall": {
+      "frames": 5299,
+      "seconds": 88.719602
+    },
+    "flag": {
+      "frames": 6164,
+      "seconds": 103.202043
+    },
+    "warp_set": {
+      "frames": 5246,
+      "seconds": 87.832238
+    },
+    "the_end": {
+      "frames": 12745,
+      "seconds": 213.385794
+    },
+    "credits_first": {
+      "frames": 7191,
+      "seconds": 120.396802
+    },
+    "credits_last": {
+      "frames": 12629,
+      "seconds": 211.44364
+    }
+  },
+  "phase3": {
+    "bedroom_warp": {
+      "frames": 3153,
+      "seconds": 52.789753
+    },
+    "reloaded_bedroom": {
+      "frames": 4152,
+      "seconds": 69.515717
+    },
+    "first_floor": {
+      "frames": 4267,
+      "seconds": 71.441128
+    },
+    "start_input": {
+      "frames": 4444,
+      "seconds": 74.404588
+    },
+    "start_menu": {
+      "frames": 4480,
+      "seconds": 75.007325
+    },
+    "bag_menu": {
+      "frames": 4714,
+      "seconds": 78.925118
+    },
+    "last_sram_change": {
+      "frames": 12739,
+      "seconds": 213.285338
+    },
+    "boot0": {
+      "frames": 3324,
+      "seconds": 55.652756
+    },
+    "last_input": {
+      "frames": 6654,
+      "seconds": 111.405969
+    },
+    "finish": {
+      "frames": 12743,
+      "seconds": 213.352308
+    },
+    "hall": {
+      "frames": 5279,
+      "seconds": 88.384747
+    },
+    "flag": {
+      "frames": 6141,
+      "seconds": 102.81696
+    },
+    "warp_set": {
+      "frames": 5190,
+      "seconds": 86.894647
+    },
+    "the_end": {
+      "frames": 12722,
+      "seconds": 213.000712
+    },
+    "credits_first": {
+      "frames": 7168,
+      "seconds": 120.01172
+    },
+    "credits_last": {
+      "frames": 12606,
+      "seconds": 211.058558
+    }
+  },
+  "saved_frames": {
+    "bedroom_warp": 19,
+    "reloaded_bedroom": 22,
+    "first_floor": 22,
+    "start_input": 75,
+    "start_menu": 60,
+    "bag_menu": 71,
+    "last_sram_change": 23,
+    "boot0": 21,
+    "last_input": 641,
+    "finish": 23,
+    "hall": 20,
+    "flag": 23,
+    "warp_set": 56,
+    "the_end": 23,
+    "credits_first": 23,
+    "credits_last": 23
+  },
+  "segments": {
+    "boot0": {
+      "phase2": 3345,
+      "phase3": 3324,
+      "saved": 21,
+      "seconds": 55.652756
+    },
+    "reboot_to_1f": {
+      "phase2": 944,
+      "phase3": 943,
+      "saved": 1,
+      "seconds": 15.788372
+    },
+    "1f_to_start_menu": {
+      "phase2": 251,
+      "phase3": 213,
+      "saved": 38,
+      "seconds": 3.566196
+    },
+    "start_menu_to_warp": {
+      "phase2": 706,
+      "phase3": 710,
+      "saved": -4,
+      "seconds": 11.887322
+    },
+    "warp_to_hall": {
+      "phase2": 53,
+      "phase3": 89,
+      "saved": -36,
+      "seconds": 1.490101
+    },
+    "hall_to_flag": {
+      "phase2": 865,
+      "phase3": 862,
+      "saved": 3,
+      "seconds": 14.432213
+    },
+    "flag_to_credits": {
+      "phase2": 1027,
+      "phase3": 1027,
+      "saved": 0,
+      "seconds": 17.19476
+    },
+    "credits_to_the_end": {
+      "phase2": 5554,
+      "phase3": 5554,
+      "saved": 0,
+      "seconds": 92.988992
+    },
+    "the_end_to_finish": {
+      "phase2": 21,
+      "phase3": 21,
+      "saved": 0,
+      "seconds": 0.351597
+    },
+    "1f_to_hall": {
+      "phase2": 1010,
+      "phase3": 1012,
+      "saved": -2,
+      "seconds": 16.943619
+    },
+    "start_menu_to_hall": {
+      "phase2": 759,
+      "phase3": 799,
+      "saved": -40,
+      "seconds": 13.377422
+    },
+    "start_input_to_hall": {
+      "phase2": 780,
+      "phase3": 835,
+      "saved": -55,
+      "seconds": 13.98016
+    },
+    "hall_to_last_input": {
+      "phase2": 1996,
+      "phase3": 1375,
+      "saved": 621,
+      "seconds": 23.021221
+    }
+  },
+  "shortest_save_cut": 3291,
+  "final_button_mask": 2,
+  "verification": {
+    "movie_sha256": "9dbb15e311d952b58fb07a5cfc4d5c700bf9465f325a6f765dae0546f7e59d59",
+    "milestones": 53,
+    "bus_bytes_each": 65536,
+    "sram_bytes_each": 32768,
+    "mismatched_bytes": 0,
+    "checks": [
+      {
+        "boot": 0,
+        "frame": 0,
+        "label": "cold-boot",
+        "bus_sha256": "ddb4826e878e2c2e4f7714a705b73d860625988d34bddbd0ce60257f594084f5",
+        "sram_sha256": "c35020473aed1b4642cd726cad727b63fff2824ad68cedd7ffb73c7cbd890479"
+      },
+      {
+        "boot": 0,
+        "frame": 600,
+        "label": "title",
+        "bus_sha256": "38be7283f8b5e6abd3631c99fa07369c3930b908c92103edfbfd63df41431c4e",
+        "sram_sha256": "a08d090b38c2075b27a3751a1fef1334efce6f39bccdc11a896ee84e2bb40bab"
+      },
+      {
+        "boot": 0,
+        "frame": 700,
+        "label": "erase",
+        "bus_sha256": "da6bdfd70e9be68b9ccd589c2a4486f2288891288251de52dc72ee06b2a27894",
+        "sram_sha256": "a08d090b38c2075b27a3751a1fef1334efce6f39bccdc11a896ee84e2bb40bab"
+      },
+      {
+        "boot": 0,
+        "frame": 1260,
+        "label": "new-game-title",
+        "bus_sha256": "c44c141b163a718b0203fb453e3eca68935be848aa1e36fe5c62527cf14b6882",
+        "sram_sha256": "c1005fd8ad32468e748a1e7a2fda8c1fc36dad708d39e70fb9baaf7852c62ce3"
+      },
+      {
+        "boot": 0,
+        "frame": 1520,
+        "label": "oak-intro",
+        "bus_sha256": "fd21dabf09dcd7debc68e7df2143aa1b3cdb8ccf4f8b0155fbb6e1f2498d86d7",
+        "sram_sha256": "c637fe4c375ed1068335a4cf2506e24ca86b739a7d8a45094d0be32201143050"
+      },
+      {
+        "boot": 0,
+        "frame": 2238,
+        "label": "player",
+        "bus_sha256": "bb6b593e8bfdd117e61933b0b0e357c3537a72e960d2b17e466a5a8619696a53",
+        "sram_sha256": "f7910b0f1f2a1fa71446a1497c7d64c578a1cb84f38c078478daa936dc96c39b"
+      },
+      {
+        "boot": 0,
+        "frame": 2636,
+        "label": "rival",
+        "bus_sha256": "2651e68f639d1ace9f2ea75ccba04040b16d96a609142105f43b677935fdd714",
+        "sram_sha256": "0fa34be69bc29c663b7b41e1b847ee98a64ad01e1e33d9f09fe17bd980592d61"
+      },
+      {
+        "boot": 0,
+        "frame": 3169,
+        "label": "bedroom",
+        "bus_sha256": "55d72f74ddd28ca9749a3e5e03c93a6ea1d7c81ba1a0f9592e955ff54b54f0a6",
+        "sram_sha256": "d2d3a72f20fcf6c54e40d5780ba455599b0eee1dd8b0b8fc1822cdae11e82cfd"
+      },
+      {
+        "boot": 0,
+        "frame": 3310,
+        "label": "save-menu",
+        "bus_sha256": "99b523326604e309dbce4599fec21f51a9b51a7ec40b65e838361fb88bc431e2",
+        "sram_sha256": "d2d3a72f20fcf6c54e40d5780ba455599b0eee1dd8b0b8fc1822cdae11e82cfd"
+      },
+      {
+        "boot": 0,
+        "frame": 3324,
+        "label": "save-cut",
+        "bus_sha256": "431aeb67b10b688050f05296b2baf42d01f975be8168fa184ce083224f6c6d14",
+        "sram_sha256": "d6107616c3ec3c75cb578ed55b6b27dbafd4bbfc56d23158901a9f31612e6fd8"
+      },
+      {
+        "boot": 1,
+        "frame": 0,
+        "label": "reboot",
+        "bus_sha256": "ddb4826e878e2c2e4f7714a705b73d860625988d34bddbd0ce60257f594084f5",
+        "sram_sha256": "d6107616c3ec3c75cb578ed55b6b27dbafd4bbfc56d23158901a9f31612e6fd8"
+      },
+      {
+        "boot": 1,
+        "frame": 600,
+        "label": "reboot-title",
+        "bus_sha256": "68cd91cde0896c831b0c75b7036606ea9a721b35a6ae7534c6bbb8adb8f28972",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 760,
+        "label": "continue",
+        "bus_sha256": "5f7cd84325e627340b89b0024708b8f66e5a0f4ac63e7e49a7f34bb73e4ba23c",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 831,
+        "label": "expanded-party",
+        "bus_sha256": "13de6f929c9f05d27cf0baa2c6daf8eac33c7fe976b2912e708c3680a21d659d",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 943,
+        "label": "first-floor",
+        "bus_sha256": "e799c214ce4bdec16dcf9ca79da608fceb0996e42b04cf5f2576b54d4a1d58d7",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1048,
+        "label": "downstairs",
+        "bus_sha256": "d56054e04271958d93219bb2710726ae04aa733b735c5ac3c160d16dd1ee242b",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1158,
+        "label": "start-menu",
+        "bus_sha256": "abed09c33ce8a0a40c8276b11e9b180b882d69066cef7a6d1ef926cdae4e2692",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1184,
+        "label": "party",
+        "bus_sha256": "4bf5e0977bc9de4eeba04f347f187ed04a75b100b255f6636ff6e6b02b38a79d",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1216,
+        "label": "party-switch",
+        "bus_sha256": "2e25842546eed116931dd6e3f5f29bff732c616c3bbc66fc7d3543a25cdf4c9b",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1245,
+        "label": "switch-1",
+        "bus_sha256": "27259c2e283c0fe88d5c406a23820706b53573dacbea27ca009a6859eb9cc4d5",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1310,
+        "label": "switch-2",
+        "bus_sha256": "a65267afca75db63bc1609cc5204132b5faa1237f1cdbfd235387953435bd702",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1410,
+        "label": "expanded-bag",
+        "bus_sha256": "dbffaf2238588c1048f241a5618b36a554ae4f2ac9e1bc620f188ded8b2bb587",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1725,
+        "label": "item-select",
+        "bus_sha256": "c800500c1dab4367f8441aedcb44cd01b745071ff9a0d7a0d8224ccd6337aa6f",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1866,
+        "label": "warp-set",
+        "bus_sha256": "a0b95388a52dd63b3eda7c2d0cfe5f5eca487bb686f5f8d74141012da906a171",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1943,
+        "label": "door",
+        "bus_sha256": "20c9e9ece283f47ed1fefbff045325cba649d2c4863af3638fa2f99065372217",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 1955,
+        "label": "hall-map",
+        "bus_sha256": "75c294afd8961693d3b5a362ea64fdd9a809cc7d78b6e47575f2b49241575f80",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 2037,
+        "label": "oak-walk",
+        "bus_sha256": "b5f1770c91fa3e72293352edc1691f2ba8d5e61beaa050dbb7ab19fa7d87748f",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 2162,
+        "label": "oak-ceremony",
+        "bus_sha256": "7531c6dd8dd5a12318de43fa6d27ab1a4af05583972eeac819c06c1f159f9967",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 2234,
+        "label": "hall-text",
+        "bus_sha256": "07f4fac2be6d0dc1115c9769e5478c138585b95c55c908258af158a1aab9fb5c",
+        "sram_sha256": "2146fd6d542373f5e606c9638a5836db810f0b79b8b3667d702c5c806d96cde2"
+      },
+      {
+        "boot": 1,
+        "frame": 2817,
+        "label": "hall-flag",
+        "bus_sha256": "980a7708f8478d393cf6bb03c0b9ada6adc944caae5e9a0c5fa79b9da3f515f1",
+        "sram_sha256": "e7c8b4941d3f58cee844964147e6d5455ccd95f1504b5d9f3edd6ebe99e91c15"
+      },
+      {
+        "boot": 1,
+        "frame": 3137,
+        "label": "trainer-card",
+        "bus_sha256": "2d7031eecddab5b0bbc3c39856d9dde4631baaf48e70cdc258da309c764ac021",
+        "sram_sha256": "e5b5912e6609271ac966e7e6ffd390fc2931488e367a659bd5886870057dc849"
+      },
+      {
+        "boot": 1,
+        "frame": 3330,
+        "label": "last-input",
+        "bus_sha256": "c3b6177579a10ea0002a5b5f12568184c90a74adca2e144255b2c259ce4e29a7",
+        "sram_sha256": "e5b5912e6609271ac966e7e6ffd390fc2931488e367a659bd5886870057dc849"
+      },
+      {
+        "boot": 1,
+        "frame": 3804,
+        "label": "credits-title",
+        "bus_sha256": "ce15956fa03c3d9d741a3424391bf981772fb267edfa92d61c14d8df396111ab",
+        "sram_sha256": "e5b5912e6609271ac966e7e6ffd390fc2931488e367a659bd5886870057dc849"
+      },
+      {
+        "boot": 1,
+        "frame": 3844,
+        "label": "credits-first",
+        "bus_sha256": "a2c289ca61ba5466da3784ad1f244e533250b20a956c7cdb84fd8cbecb2be337",
+        "sram_sha256": "ee4a06add7f2ee02065c8b960fbc591da583b61671a2e9ef055d736bba7c565d"
+      },
+      {
+        "boot": 1,
+        "frame": 3912,
+        "label": "credits-mon",
+        "bus_sha256": "3d43f720305c63a8ed2cf658dc22bf9ec8d3bcbe5e08b928e4dd4b983dbbf6fd",
+        "sram_sha256": "c6d2f621e9de364e4ecd9a57e43567762a87150a4759a1813a167ddac219bf96"
+      },
+      {
+        "boot": 1,
+        "frame": 3989,
+        "label": "director",
+        "bus_sha256": "50bd603c5b07777e9e154b357e47a3d044f2ce56a89af344fc844b1dd49942e7",
+        "sram_sha256": "c6d2f621e9de364e4ecd9a57e43567762a87150a4759a1813a167ddac219bf96"
+      },
+      {
+        "boot": 1,
+        "frame": 4040,
+        "label": "credit-02",
+        "bus_sha256": "baebb02386af52a4e10feff55b63c444198aad379ca265c7b35f7ab1ac9500d9",
+        "sram_sha256": "1db2a3d16a490e7c992d3952800dd7360a29d25c9fd1ea8125f6ea88f6d77099"
+      },
+      {
+        "boot": 1,
+        "frame": 4377,
+        "label": "credit-03",
+        "bus_sha256": "495aff01a388081ecab0aa1e659f6713028c5a1f7351ca8527c9150efbca91a8",
+        "sram_sha256": "f472795448c92e3adb93d8273e6d8f6feaf22dd8aca8003c03538f49d184fada"
+      },
+      {
+        "boot": 1,
+        "frame": 4572,
+        "label": "credit-04",
+        "bus_sha256": "e4acc600608ea48e8bfa00889c6a5ff3eaea260782ce6f012d3a5af260930f88",
+        "sram_sha256": "dd5a2ef563c2857458460d053888798ec4cb16f3716153d66727115219a9b0c9"
+      },
+      {
+        "boot": 1,
+        "frame": 4900,
+        "label": "credit-05",
+        "bus_sha256": "5c0114f6d031e35998b1d74b31c3a25adcefcc51d955fe7bff8ad11ea969ceb6",
+        "sram_sha256": "181fcb7d2eed421674fb591517e0ffd73e9a63e96cb40c7e942d1b978da025c9"
+      },
+      {
+        "boot": 1,
+        "frame": 5075,
+        "label": "credit-06",
+        "bus_sha256": "0b0db30cc9049514c594d78f78191d4cba55a1357cd21a00d15fc52bd34584ff",
+        "sram_sha256": "6ceaddef9c3bcbc48d065d265e64be5d3152d34445e21d12d92cf9e376d08095"
+      },
+      {
+        "boot": 1,
+        "frame": 5401,
+        "label": "credit-07",
+        "bus_sha256": "6d508cdda0536dd3e9e5cd8e4bcb5e397409191d754d5324e3502937db73edc6",
+        "sram_sha256": "f935fc7d480f0923c5be100e390969f7b57fca858035756ad846f142839cec82"
+      },
+      {
+        "boot": 1,
+        "frame": 5735,
+        "label": "credit-08",
+        "bus_sha256": "5de379e4d83ab53cd49d031fc1e0dabd8b84c80bba7a62e2761347d700463bff",
+        "sram_sha256": "f26e2c3efdac770a32877a9a9e979af79e0a229dc8c8c32284833f29f9af296c"
+      },
+      {
+        "boot": 1,
+        "frame": 5916,
+        "label": "credit-09",
+        "bus_sha256": "da6e7c4aa3f6c68622f56c198b01daabae1b12442acb2015cf980c0a96b8f89c",
+        "sram_sha256": "c08bfc09c81e784dcac90266adb246e4f846f262aa0f5edb6afdbf1b001695dd"
+      },
+      {
+        "boot": 1,
+        "frame": 6241,
+        "label": "credit-10",
+        "bus_sha256": "9d5848f6697d1dec70b451b03643db658b7f954954aa3c418358a8b0df36d1e8",
+        "sram_sha256": "1e25f6c0ca1071ca04e96568696d499c6d2f8978c959b4f557fb09995fe0158a"
+      },
+      {
+        "boot": 1,
+        "frame": 6572,
+        "label": "credit-11",
+        "bus_sha256": "bbfa6f0a07fb3acfccfdff691b62e7bd1812ae8561d07b0baafa24b2d5b21184",
+        "sram_sha256": "4e2b28737585e9740dc87d4d3f77cd8b107ee6df901d382007e483be661536b7"
+      },
+      {
+        "boot": 1,
+        "frame": 7025,
+        "label": "credit-12",
+        "bus_sha256": "1aab22551eba0796408bf15238578a781106fbc32feb1ac1343ca34d50d01463",
+        "sram_sha256": "8488f72e0b3f2abf1c579cbf23495757be11861db5a782f23b2dcb9452f501ef"
+      },
+      {
+        "boot": 1,
+        "frame": 7490,
+        "label": "credit-13",
+        "bus_sha256": "3d53b698cba7db6b0a57d43d8473ea70fecb6cbd608ef4c9eb065152f4564693",
+        "sram_sha256": "30e9e7216608fb5d5249a89210996d4b91d17beb363dae1e9f193856c30dda63"
+      },
+      {
+        "boot": 1,
+        "frame": 9082,
+        "label": "credit-14",
+        "bus_sha256": "e25109b2e8b8c8ec711686efb3755c400d08fbb64e136465b457ec13f027259f",
+        "sram_sha256": "39c2ce27e8bc32cefc274b6fe790d07eb2dae456cb7881cf2ca3f9ad43729b11"
+      },
+      {
+        "boot": 1,
+        "frame": 9282,
+        "label": "credits-last",
+        "bus_sha256": "3798212380c104a4d1c0784aabc6c04d5a1c0d6d20f59d1523537e1686d87731",
+        "sram_sha256": "1c14f492680ba06b458d6d7fcbfe7d9641b401322901dfdd95a4928484129fb1"
+      },
+      {
+        "boot": 1,
+        "frame": 9398,
+        "label": "the-end",
+        "bus_sha256": "66707e7f79d270604872f097668287db7166431a262e814edc9555a4f3ef5906",
+        "sram_sha256": "8440baf022bdc583cb545127cae81e29801b910ee745b3023fa6554d0ae9ed98"
+      },
+      {
+        "boot": 1,
+        "frame": 9415,
+        "label": "closing-checksum",
+        "bus_sha256": "54914e669af7e3c47e6c43ae3651258acc71f52b7c2fdc06a51f90131d5cfe83",
+        "sram_sha256": "89038a82c41bd2a025300026f4fdd86128e02469a8596a4fea1f9ba93c46dbc2"
+      },
+      {
+        "boot": 1,
+        "frame": 9419,
+        "label": "final",
+        "bus_sha256": "0600a7b13d5094666dab655d53d6a8b401259ba8e76669668987a56119b28cda",
+        "sram_sha256": "89038a82c41bd2a025300026f4fdd86128e02469a8596a4fea1f9ba93c46dbc2"
+      }
+    ],
+    "boot_tcycles": [
+      232972672,
+      660813088
+    ],
+    "boot_frames": [
+      3324,
+      9419
+    ],
+    "sram_sha256": [
+      "d6107616c3ec3c75cb578ed55b6b27dbafd4bbfc56d23158901a9f31612e6fd8",
+      "89038a82c41bd2a025300026f4fdd86128e02469a8596a4fea1f9ba93c46dbc2"
+    ],
+    "pyboy": "2.6.1",
+    "rom_sha256": "5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b"
+  },
+  "route": {
+    "maps_by_boot": [
+      [
+        {
+          "frame": 1390,
+          "id": 38
+        }
+      ],
+      [
+        {
+          "frame": 3996,
+          "id": 38
+        },
+        {
+          "frame": 4267,
+          "id": 37
+        },
+        {
+          "frame": 5279,
+          "id": 118
+        }
+      ]
+    ],
+    "party_swaps": [
+      [
+        6,
+        10,
+        4569
+      ],
+      [
+        10,
+        11,
+        4634
+      ]
+    ],
+    "bag_swaps": [
+      [
+        30,
+        36,
+        5190
+      ]
+    ],
+    "battle_frames_boot1": 0,
+    "frames": 12743,
+    "milestones": {
+      "bedroom": 3169,
+      "party": 4508,
+      "bag": 4734,
+      "select": 5049,
+      "warp-set": 5190,
+      "hall-map": 5279,
+      "oak-walk": 5361,
+      "hall-flag": 6141,
+      "the-end": 12722,
+      "end-save": 12727
+    },
+    "credit_frames": [
+      7168,
+      7364,
+      7701,
+      7896,
+      8224,
+      8399,
+      8725,
+      9059,
+      9240,
+      9565,
+      9896,
+      10349,
+      10814,
+      12406,
+      12606
+    ],
+    "one_tick_earlier": {
+      "total_frame": 12743,
+      "cur_map": 118,
+      "hof_flag": 1,
+      "credits_mons": 0,
+      "final_sram_sha256": "e5b5912e6609271ac966e7e6ffd390fc2931488e367a659bd5886870057dc849"
+    },
+    "menu_changes": [
+      {
+        "frame": 4508,
+        "label": "party",
+        "player_id_hex": "769d",
+        "last_map": 0,
+        "warp_destinations": [
+          255,
+          255
+        ],
+        "owned_bits": 0,
+        "bag_count": 0
+      },
+      {
+        "frame": 4569,
+        "label": "switch-1",
+        "player_id_hex": "769d",
+        "last_map": 0,
+        "warp_destinations": [
+          255,
+          255
+        ],
+        "owned_bits": 152,
+        "bag_count": 255
+      },
+      {
+        "frame": 4634,
+        "label": "switch-2",
+        "player_id_hex": "769d",
+        "last_map": 0,
+        "warp_destinations": [
+          255,
+          255
+        ],
+        "owned_bits": 0,
+        "bag_count": 255
+      },
+      {
+        "frame": 5049,
+        "label": "item-select",
+        "player_id_hex": "769d",
+        "last_map": 0,
+        "warp_destinations": [
+          255,
+          255
+        ],
+        "owned_bits": 0,
+        "bag_count": 255
+      },
+      {
+        "frame": 5190,
+        "label": "warp-set",
+        "player_id_hex": "009d",
+        "last_map": 118,
+        "warp_destinations": [
+          255,
+          255
+        ],
+        "owned_bits": 0,
+        "bag_count": 255
+      },
+      {
+        "frame": 5267,
+        "label": "door",
+        "player_id_hex": "009d",
+        "last_map": 118,
+        "warp_destinations": [
+          255,
+          255
+        ],
+        "owned_bits": 0,
+        "bag_count": 255
+      }
+    ]
+  },
+  "unguided": {
+    "clean": {
+      "maps": [
+        0,
+        37,
+        38,
+        39,
+        40
+      ],
+      "xy": 237,
+      "map_xy": 426,
+      "unique_states": 415440,
+      "unique_hashes": 415440,
+      "party_count": [
+        0
+      ],
+      "bag_count": [
+        0,
+        1
+      ],
+      "badges": [
+        0
+      ],
+      "hof_flag": [
+        0
+      ],
+      "work": {
+        "trajectories": 622592,
+        "frames": 49807360,
+        "setup_frames": 3193,
+        "setup_lanes": 1,
+        "partial_tick_tcycles": 0
+      },
+      "rounds": 19,
+      "root_lengths": [
+        3193
+      ],
+      "max_ticks": 1520,
+      "coarse_cells": 833,
+      "pyboy_replays": 10
+    },
+    "rebooted": {
+      "maps": [
+        0,
+        37,
+        38,
+        39,
+        40
+      ],
+      "xy": 237,
+      "map_xy": 426,
+      "unique_states": 402914,
+      "unique_hashes": 402914,
+      "party_count": [
+        255
+      ],
+      "bag_count": [
+        0,
+        1
+      ],
+      "badges": [
+        0
+      ],
+      "hof_flag": [
+        0
+      ],
+      "work": {
+        "trajectories": 589824,
+        "frames": 47185920,
+        "setup_frames": 4146,
+        "setup_lanes": 2,
+        "partial_tick_tcycles": 0
+      },
+      "rounds": 18,
+      "root_lengths": [
+        3291,
+        855
+      ],
+      "max_ticks": 1440,
+      "coarse_cells": 685,
+      "pyboy_replays": 9
+    }
+  },
+  "matched_budget": {
+    "rounds": 18,
+    "trajectories": 589824,
+    "unique_states": {
+      "clean": 390279,
+      "rebooted": 402914
+    }
+  },
+  "search": {
+    "lanes": 32768,
+    "guided": {
+      "trajectories": 330208,
+      "frames": 353267218,
+      "setup_frames": 884638,
+      "setup_lanes": 330,
+      "partial_tick_tcycles": 0
+    },
+    "work_by_stage": {
+      "title": {
+        "trajectories": 32768,
+        "frames": 50462720,
+        "setup_frames": 0,
+        "setup_lanes": 0,
+        "partial_tick_tcycles": 0
+      },
+      "names": {
+        "trajectories": 32768,
+        "frames": 63569920,
+        "setup_frames": 5734,
+        "setup_lanes": 4,
+        "partial_tick_tcycles": 0
+      },
+      "save_cut": {
+        "trajectories": 33920,
+        "frames": 7810496,
+        "setup_frames": 325928,
+        "setup_lanes": 96,
+        "partial_tick_tcycles": 0
+      },
+      "reboot": {
+        "trajectories": 32768,
+        "frames": 33095680,
+        "setup_frames": 19859,
+        "setup_lanes": 6,
+        "partial_tick_tcycles": 0
+      },
+      "menu_party": {
+        "trajectories": 32768,
+        "frames": 15545826,
+        "setup_frames": 25626,
+        "setup_lanes": 12,
+        "partial_tick_tcycles": 0
+      },
+      "menu_bag": {
+        "trajectories": 32768,
+        "frames": 17690856,
+        "setup_frames": 354696,
+        "setup_lanes": 150,
+        "partial_tick_tcycles": 0
+      },
+      "door_and_oak": {
+        "trajectories": 65536,
+        "frames": 64838241,
+        "setup_frames": 83722,
+        "setup_lanes": 32,
+        "partial_tick_tcycles": 0
+      },
+      "evolve": {
+        "trajectories": 32768,
+        "frames": 34078720,
+        "setup_frames": 42678,
+        "setup_lanes": 20,
+        "partial_tick_tcycles": 0
+      },
+      "evolve_tail": {
+        "trajectories": 32768,
+        "frames": 63569920,
+        "setup_frames": 21116,
+        "setup_lanes": 8,
+        "partial_tick_tcycles": 0
+      },
+      "cuts": {
+        "trajectories": 1376,
+        "frames": 2604839,
+        "setup_frames": 5279,
+        "setup_lanes": 2,
+        "partial_tick_tcycles": 0
+      }
+    },
+    "stats_by_stage": {
+      "title": {
+        "initialized": 30332,
+        "high": 134,
+        "low": 25
+      },
+      "names": {
+        "successes": 3556,
+        "cadences": [
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            2,
+            3,
+            2
+          ],
+          [
+            2,
+            3,
+            2,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            2,
+            2,
+            1,
+            1
+          ]
+        ]
+      },
+      "save_cut": {
+        "prompts": 8814,
+        "prefixes": 72,
+        "cuts": 1152,
+        "successful_cuts": 288
+      },
+      "reboot": {
+        "arrivals": 24706
+      },
+      "menu_party": {
+        "successes": 3586,
+        "periods": {
+          "5": 2846,
+          "6": 740
+        },
+        "families": 6
+      },
+      "menu_bag": {
+        "successes": 1019,
+        "trials": {
+          "wrap": 2048,
+          "reverse": 2048,
+          "down": 28672
+        },
+        "valid_by_mode": {
+          "down": 973,
+          "reverse": 46
+        }
+      },
+      "door_and_oak": {
+        "arrivals": 11671,
+        "oak_successes": 25089,
+        "complete": 16,
+        "credit_entries": 15
+      },
+      "evolve": {
+        "successes": 1138,
+        "traps": 0,
+        "parent_hall": 5279,
+        "decrements": [
+          1,
+          2,
+          3
+        ]
+      },
+      "evolve_tail": {
+        "winner_lane": 7650
+      },
+      "cuts": {
+        "complete": 1,
+        "credit_entries": 15,
+        "cuts": 1376,
+        "first_success": 1375,
+        "cut_deadline": 7168
+      }
+    },
+    "including_unguided": {
+      "trajectories": 1542624,
+      "frames": 450260498,
+      "setup_frames": 891977,
+      "setup_lanes": 333,
+      "partial_tick_tcycles": 0
+    },
+    "total_ticks_with_setup": 451152475,
+    "accounting": "One completed evaluation per checkpoint. Counts all its proposals, including unsuccessful branches. Setup lane replays counted separately per boot. Excludes retries, interrupted commands, tests and verification."
+  }
+}

@@ -6,6 +6,94 @@ ROM shipped with the local PyBoy 2.6.1 package. Supply the audited `red.gb`
 at the repository root. The repository contains button movies, reports and
 PyBoy screenshots. All replays start at boot frame zero with empty SRAM.
 
+## Phase 3 result
+
+The fastest verified movie enters the Hall at **5,279 ticks**, needs its
+last button at **6,654** and finishes at **12,743**. Timings use the same
+59.7275 ticks/s convention as Phase 2. LCD transitions can shorten a tick.
+
+| Event | Phase 2 | Phase 3 | Ticks saved |
+| --- | ---: | ---: | ---: |
+| Interrupt the save | 3,345 | 3,324 | 21 |
+| Reloaded bedroom at full contrast | 4,174 | 4,152 | 22 |
+| First floor | 4,289 | 4,267 | 22 |
+| START menu active | 4,540 | 4,480 | 60 |
+| Bag swap sets last map | 5,246 | 5,190 | 56 |
+| Hall map | 5,299 | 5,279 | 20 |
+| Hall flag at D5A2 | 6,164 | 6,141 | 23 |
+| Last non-neutral input in the movie | 7,295 | 6,654 | 641 |
+| First of 15 credits entries | 7,191 | 7,168 | 23 |
+| THE END at full contrast | 12,745 | 12,722 | 23 |
+| Final SRAM checksum changes | 12,762 | 12,739 | 23 |
+| Finish, 16 ticks after the Hall script resets | 12,766 | 12,743 | 23 |
+
+The shortest save prefix (3,291 ticks) starts farther from the stairs.
+Saving at (5, 6) takes 33 more ticks and reaches 1F two ticks sooner.
+The winner swaps party slots 6 ↔ 10 and 10 ↔ 11, then bag slots 30 ↔ 36.
+The player opens START at x=6. This moves part of the walk to after
+the menu and costs two ticks overall from 1F to the Hall versus Phase 2.
+Oak's flag comes three ticks sooner relative to Hall entry.
+
+`optimize_speedrun.py` uses 32,768 lanes and seed 3703. This guided
+search tests the six Phase 2 families, both bag selection orders, UP at
+the top of the list, button timing and door approaches. Two generations
+mutate menu durations and Oak inputs. On the winning path the GPU tested
+every cutoff from Hall entry through the last B press. Only the full
+prefix reached credits by tick 7,168. A separate PyBoy run omitting just
+that press stayed at zero credits through 12,743. This establishes a
+cutoff for this movie. Global optimality remains open.
+
+### Unguided exploration
+
+Both experiments begin in a bedroom. The clean prefix uses 3,153 ticks
+through bedroom initialization and 40 neutral ticks. The second prefix
+interrupts SAVE at tick 3,291 and uses 855 ticks of A/neutral to Continue.
+After initialization both use the same random joypad generator with
+80-tick branches, no resets, no destination and no menu sequences.
+MAP-Elites retains the shortest observed path per map, x, y, party count,
+bag count, badges, Hall flag and WRAM hash. Parent sampling balances
+maps and cells before drawing additional hashes from the same cell.
+
+Both runs reached five map IDs (00, 25, 26, 27, 28 hex), 426 distinct
+(map, x, y) endpoints, zero badges and no Hall flag. The GPU time limit
+allowed 19 clean and 18 rebooted generations. At 18 generations each
+(589,824 trajectories), the archives held 390,279 and 402,914 cells.
+The hash distinguishes menu and timing changes. A cell count measures
+the diversity of sampled states, including those changes.
+PyBoy verified a rare endpoint for every observed combination of map,
+party, bag, badges and Hall flag, 19 cold boots in all.
+
+### Replay and verification
+
+Files below are relative to `target/alphaglitch/`. The winning script is
+`hof_route_best.json`. The CPU report is `hof_pyboy.json`, with PNGs in
+`best_screens/` and a silent, accelerated replay in `best_speedrun.gif`.
+`phase3_summary.json` provides segment timings, GPU work by stage,
+checksums and the hashes of every full 64 KiB bus and 32 KiB SRAM
+comparison. `unguided_qd_summary.json` contains the coverage, compressed
+boot inputs, suffixes and independent verification results.
+
+```sh
+# CPU only, from the repository root
+CUDA_VISIBLE_DEVICES='' uv run --no-sync python tools/alphaglitch/verify_pyboy.py \
+  target/alphaglitch/hof_route_best.json --output /tmp/alpha3-report.json
+tools/alphaglitch/run_phase3.sh gif
+
+# Shared GPU. Build once if the library is absent.
+tools/alphaglitch/run_phase3.sh build
+tools/alphaglitch/run_phase3.sh verify
+tools/alphaglitch/run_phase3.sh tests
+tools/alphaglitch/run_phase3.sh search
+```
+
+`verify` uses the published movies without a search cache. `search`
+resumes from completed files in `search/phase3/` and republishes after
+parity. Every CUDA command in the launcher takes the shared lock,
+times out after 44 seconds with a one-second kill grace period and
+releases the device for at least two seconds. Run PyBoy outside the
+lock with CUDA hidden. The work totals count each completed checkpoint
+once, including discarded proposals, with prefix reconstruction separate.
+
 ## Phase 2 result
 
 The fastest verified movie lasts **12,766 ticks** (213.737391 seconds at
@@ -46,7 +134,7 @@ ROM and PyBoy 2.6.1. It works without the CUDA library or a search cache.
 
 ```sh
 CUDA_VISIBLE_DEVICES='' uv run --no-sync python tools/alphaglitch/verify_pyboy.py \
-  target/alphaglitch/hof_route_best.json --output /tmp/alpha-report.json \
+  target/alphaglitch/routes/phase2_best.json --output /tmp/alpha-report.json \
   --screenshots-dir /tmp/alpha-screens
 CUDA_VISIBLE_DEVICES='' uv run --no-sync python -m pytest -q tools/alphaglitch/test_search.py
 ```
@@ -74,13 +162,13 @@ Each GPU stage reconstructs its starting states by playing ancestor inputs.
 To resume, run the remaining stage commands in the launcher with the same
 lock, timeout and sleep. A single stage can be repeated after a timeout.
 
-* `hof_route_best.json` and `routes/route-01.json` through `route-05.json`
+* `routes/phase2_best.json` and `routes/route-01.json` through `route-05.json`
   are the fastest observed representatives of six ordered swap sequences.
 * `route_archive.json` stores all 155 winning traces as parent indices and
   shared action lists. Hold neutral after the last action through the
   recorded endpoint. `verify_routes.py recheck` reconstructs all scripts and
   milestone labels under `search/proof/` and checks their SHA-256 digests.
-* `hof_pyboy.json` and `hof_screens/` contain the best run's measurements
+* `routes/phase2_pyboy.json` and `hof_screens/` contain the best run's measurements
   and screenshots. `discovery_summary.json` records branch counts, GPU work,
   observation counts, both SRAM hashes and exact route timings.
 * `opening_best.json` is the standalone fastest opening. `save_atlas.json`
