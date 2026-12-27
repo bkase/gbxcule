@@ -134,6 +134,19 @@ uv run --no-sync python tools/bench_blood_live.py ppo
 uv run --no-sync python tools/eval_blood_parcel.py --episodes 256
 ```
 
+### Replay a tool-assisted route from cold boot
+
+[AlphaGlitch](tools/alphaglitch/README.md) runs Pokémon Red from frame zero,
+preserves battery RAM through power cycles and forks CUDA states for parallel
+input search. Supply a local US `red.gb` and use PyBoy 2.6.1 for verification.
+
+```bash
+blood/build_tas.sh
+CUDA_VISIBLE_DEVICES='' uv run --no-sync python tools/alphaglitch/verify_pyboy.py
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/alphaglitch/test_parity.py --suite parity
+flock /tmp/t3-gb10-gpu.lock uv run --no-sync python tools/alphaglitch/test_parity.py --suite benchmark
+```
+
 ### Open or Rebuild the Offline Interactive Report
 
 Open [docs/haunted-report/index.html](docs/haunted-report/index.html) directly in a browser, or rebuild it offline from the tracked ledgers:
@@ -148,6 +161,8 @@ CUDA_VISIBLE_DEVICES="" uv run --frozen python -m tools.haunted_viz.build_report
 make setup           # Install Python dependencies
 make roms            # Generate 23 micro-ROMs
 make verify-smoke    # Lockstep PyBoy vs Warp CPU check
+make verify          # Full CPU verification against PyBoy
+make bench           # Benchmark CPU backends on micro-ROMs
 make check           # Format, lint, typecheck, build ROMs, test
 ```
 
