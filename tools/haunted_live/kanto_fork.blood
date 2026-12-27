@@ -1,0 +1,60 @@
+namespace live
+
+// Training only. Try a proposed readout at the sampler boundary on a
+// private copy of Red. The separate proof executable has no return channel.
+const S: u64 = 0x2160
+
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let rom = std.sys.Fs.read(args[0])?
+    let cart = gbxcule_core.Cartridge.new(move rom)?
+    let state = std.sys.Fs.read(args[1])?
+    let masks = std.sys.Fs.read(args[2])?
+    let e = gbxcule_core.load_state(state, cart, .Sm83)?
+    let io = gbxcule_core.IO
+    let screen = std.bytes.Bytes.new()
+    let answer = std.bytes.Bytes.new()
+    for mask in masks {
+        if mask == 0 && e.memory.ram[io+128] == 0xf5 && e.memory.cart_ram[S+11] == 0 {
+            let phase = e.memory.cart_ram[S+9]
+            if phase == 0 {
+                screen.clear()
+                let r: [u8] = e.memory.ram
+                for reg in [64u64,67,66,75,74] { screen.push_byte(r[io+reg]) }
+                screen.push_bytes(r[6144..8192])
+                screen.push_bytes(r[16384..16544])
+            } else if phase == 20 && screen.len() == 2213 {
+                // Repeated frames without an eligible poll use the same
+                // candidate. Do not advance the teacher twice.
+                screen.push_bytes(e.memory.cart_ram[S..S+48])
+                std.sys.Stdio.write_out(screen.view_of())?
+                answer.clear()
+                while answer.len() < 10 {
+                    if std.sys.Stdio.read_in(mut answer)? == 0 { fail std.Malformed { at: 0 } }
+                }
+                let v = answer.view_of()
+                for j in 0..10 { e.memory.cart_ram[S+38+j] = v[j] }
+            }
+        }
+        gbxcule_core.emulate(mut e, cart, 256 | mask.to_u64(), 1, 1, .Sm83)
+        if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("Training fork error at $at")
+                1
+            },
+            _ => {
+                std.sys.Stdio.eprintln("Training fork I/O failed")
+                1
+            },
+        }
+    }
+}

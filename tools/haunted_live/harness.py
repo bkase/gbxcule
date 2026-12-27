@@ -92,7 +92,7 @@ def with_retail_save(state: bytes) -> bytes:
     return bytes(data)
 
 
-def build_blood(directory: Path) -> Path:
+def build_blood(directory: Path, source: str = "runner.blood") -> Path:
     """Build the project CPU in isolation. Expose all eight physical input bits."""
     directory.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / "workspace.blood", directory)
@@ -104,7 +104,7 @@ def build_blood(directory: Path) -> Path:
         'Package { name: "live", entry: "live.main", '
         'deps: [Dep { name: "gbxcule_core" }] }\n'
     )
-    shutil.copy(Path(__file__).with_name("runner.blood"), live / "src")
+    shutil.copy(Path(__file__).with_name(source), live / "src/runner.blood")
     # The runner tags raw masks with bit 8. Keep the ordinary eight-action
     # codec available for the core's own callers and hardware tests.
     _edit(
@@ -142,6 +142,26 @@ def build_blood(directory: Path) -> Path:
         }
         let was_on = m.ppu.lcdc & 128""",
     )
+    if source != "runner.blood":
+        # Observe every attempted runtime SRAM store, including transient
+        # writes that would disappear in a before/after comparison.
+        _edit(
+            core / "src/bus.blood",
+            "} else { mem.cart_ram[m.banks.ram_off + (a & 8191)] = v.to_u8() }",
+            """} else {
+            let pc = m.cpu.pc
+            if (pc >= 0xa000 && pc <= 0xbfff) || (pc >= 0xd322 && pc <= 0xd345) {
+                let valid = match m.banks.ram {
+                    0 => a >= 0xb880,
+                    1 => a < 0xa3a0 || (a >= 0xb524 && a < 0xbe45) ||
+                        (a >= 0xbe80 && a < 0xbea7) || a >= 0xbf00,
+                    _ => a >= 0xbaf0,
+                }
+                if !valid { m.cpu.trap = true }
+            }
+            mem.cart_ram[m.banks.ram_off + (a & 8191)] = v.to_u8()
+        }""",
+        )
     subprocess.run(["blood", "load", "."], cwd=directory, check=True)
     subprocess.run(
         ["blood", "build", "live.main", "--opt", "3", "--lto", "thin", "-o", "runner"],

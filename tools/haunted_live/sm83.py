@@ -227,14 +227,14 @@ def _scheduler(kernel: _Asm) -> _Asm:
     return a
 
 
-def _switcher() -> bytes:
+def _switcher(frame: int = FRAME, stack: int = SWITCH, game_sp: int = GAME_SP) -> bytes:
     """Identical instruction stream on both sides of every bank change."""
     a = _Asm(SWITCH)
     # B = pre-enable ID ($ff if gated), C = true ID after enabling.
     a.emit(0xE5, _ld(BANK_ID), 0x4F, _set(0x4000, 1))
-    a.emit(0x08, _word(GAME_SP), 0x31, _word(SWITCH))  # LD [nn],SP / LD SP,nn
-    a.emit(0xC5, 0xD5, 0xCD, _word(FRAME), 0xD1, 0xC1)
-    a.emit(_ld(GAME_SP), 0x6F, _ld(GAME_SP + 1), 0x67, 0xF9, 0xE1)
+    a.emit(0x08, _word(game_sp), 0x31, _word(stack))  # LD [nn],SP / LD SP,nn
+    a.emit(0xC5, 0xD5, 0xCD, _word(frame), 0xD1, 0xC1)
+    a.emit(_ld(game_sp), 0x6F, _ld(game_sp + 1), 0x67, 0xF9, 0xE1)
     # INC $ff wraps to zero. Return A=0 or $0a so the WRAM relay can
     # restore the gate after the last instruction fetch from SRAM.
     a.emit(0x79, _st(0x4000), 0x78, 0x3C, 0xC8, 0x3E, 10, 0xC9)
@@ -247,6 +247,22 @@ def build(model: Model) -> Image:
     switch = _switcher()
     if kernel.here != FRAME or scheduler.here > STACK or SWITCH + len(switch) > BANK_ID:
         raise ValueError("SM83 code exceeds its SRAM allocation")
+    relay, dma = activation()
+    state = bytearray(STATE_END - QUERY)
+    state[DELAY - QUERY] = WARMUP
+    segments = (
+        Segment(1, KEYS, model.keys.tobytes()),
+        Segment(1, COLUMNS, model.columns),
+        Segment(1, QUERY, bytes(state)),
+        Segment(1, SCORES, model.scores.tobytes()),
+        Segment(1, KERNEL, kernel.finish()),
+        Segment(1, FRAME, scheduler.finish()),
+        *(Segment(i, SWITCH, switch.ljust(63, b"\0") + bytes([i])) for i in range(4)),
+    )
+    return Image(segments, relay, dma, kernel.labels | scheduler.labels)
+
+
+def activation() -> tuple[bytes, bytes]:
     # PUSH AF, JP relay. The relay supplies C3 and CALLs the six-byte DMA
     # tail. INC A / JR NZ wraps after 61 iterations (243 M before RET).
     dma = b"\xf5" + _jp(RELAY) + bytes.fromhex("E0 46 3C 20 FD C9")
@@ -261,15 +277,4 @@ def build(model: Model) -> Image:
     relay.emit(0xCD, _word(SWITCH), _st(0), 0xC1, 0xF1, 0xC9)
     if relay.here > 0xDF00 or len(dma) != len(STOCK_DMA):
         raise ValueError("relay or DMA overflow")
-    state = bytearray(STATE_END - QUERY)
-    state[DELAY - QUERY] = WARMUP
-    segments = (
-        Segment(1, KEYS, model.keys.tobytes()),
-        Segment(1, COLUMNS, model.columns),
-        Segment(1, QUERY, bytes(state)),
-        Segment(1, SCORES, model.scores.tobytes()),
-        Segment(1, KERNEL, kernel.finish()),
-        Segment(1, FRAME, scheduler.finish()),
-        *(Segment(i, SWITCH, switch.ljust(63, b"\0") + bytes([i])) for i in range(4)),
-    )
-    return Image(segments, relay.finish(), dma, kernel.labels | scheduler.labels)
+    return relay.finish(), dma

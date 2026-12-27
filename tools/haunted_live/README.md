@@ -1,4 +1,9 @@
-# Retail Red parcel runtime
+# Retail Red runtime
+
+[Phase 3B-1](KANTO.md) covers the genuine starter handoff, resident 4 KiB
+section receiver, trainer and continuous Blood replay through Erika.
+
+## Phase 2 parcel runtime
 
 Phase 2B starts in Viridian Mart with a prepared party and Bag. From the
 first tick, a prerecorded **one-byte-per-frame controller tape** opens ITEM,

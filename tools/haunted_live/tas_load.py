@@ -32,7 +32,7 @@ LAYOUT = (
 )
 
 
-def _reader() -> bytes:
+def _reader(layout: tuple[tuple[int, int, int], ...] = LAYOUT) -> bytes:
     a = _Asm(READER)
     a.emit(0x11, _word(0xFFFF))  # DE = CRC-16/CCITT-FALSE
     a.jump("layout", 0x21)
@@ -83,7 +83,7 @@ def _reader() -> bytes:
     a.emit(0xF1, 0xC1, 0xC9)
 
     a.label("layout")
-    for bank, addr, size in LAYOUT:
+    for bank, addr, size in layout:
         a.emit(bank, _word(addr), _word(size))
     a.emit(0xFF)
     return a.finish()

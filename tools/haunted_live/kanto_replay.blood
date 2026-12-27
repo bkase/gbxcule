@@ -1,0 +1,86 @@
+namespace live
+
+// Immutable tape in, raw observations out. No commands or forks here.
+const S: u64 = 0x2160
+
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let rom = std.sys.Fs.read(args[0])?
+    let cart = gbxcule_core.Cartridge.new(move rom)?
+    let state = std.sys.Fs.read(args[1])?
+    let masks = std.sys.Fs.read(args[2])?
+    let e = gbxcule_core.load_state(state, cart, .Sm83)?
+    let initial = e.state.cpu.cycle_count
+    let io = gbxcule_core.IO
+    let buf = std.bytes.Bytes.new()
+    let reload_peak: u64 = 0
+    for mask in masks {
+        let calls = e.monitor.calls
+        let waiting = e.memory.cart_ram[S+11] != 0 && e.memory.cart_ram[S+9] == 0
+        let prior = e.memory.cart_ram[S+4]
+        let candidate = e.memory.ram[io+128] == 0xf5 && e.memory.cart_ram[S+9] == 0 &&
+            e.memory.cart_ram[S+11] == 0 && e.memory.cart_ram[S+52] == 0 && mask == 0
+        if candidate {
+            buf.push_byte(1)
+            let r: [u8] = e.memory.ram
+            for reg in [64u64,67,66,75,74] { buf.push_byte(r[io+reg]) }
+            buf.push_bytes(r[6144..8192])
+            buf.push_bytes(r[16384..16544])
+        } else { buf.push_byte(0) }
+        gbxcule_core.emulate(mut e, cart, 256 | mask.to_u64(), 1, 1, .Sm83)
+        if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
+        if waiting && e.monitor.calls != calls {
+            reload_peak = std.num.max(reload_peak, e.monitor.last_callback)
+        }
+        let w: [u8] = e.memory.ram[8192..16384]
+        let flags: u8 = 0
+        for j in 0..std.num.min(w[0x131d].to_u64(),20) {
+            match w[0x131e+2*j] {
+                70 => { flags |= 1 },
+                63 => { flags |= 2 },
+                196 => { flags |= 4 },
+                _ => {},
+            }
+        }
+        for i in 0..4 { if w[0x1173+i] == 15 { flags |= 8 } }
+        let status = [w[0x135e],w[0x1362],w[0x1361],w[0x1057],w[0x174b],w[0x174e],
+            w[0x1356],w[0x118c],flags,e.memory.ram[io+248],e.memory.ram[io+249]]
+        buf.push_bytes(status)
+        buf.push_bytes(e.memory.ram[io+128..io+138])
+        buf.push_bytes(e.memory.cart_ram[S..S+53])
+        if prior != e.memory.cart_ram[S+4] && e.memory.ram[io+128] == 0xf5 {
+            buf.push_byte(1)
+            buf.push_bytes(e.memory.cart_ram[S+64..S+320])
+        } else { buf.push_byte(0) }
+        if buf.len() > 65536 {
+            std.sys.Stdio.write_out(buf.view_of())?
+            buf.clear()
+        }
+    }
+    std.sys.Stdio.write_out(buf.view_of())?
+    let bank = e.state.banks.ram
+    let enabled: u8 = if e.state.banks.enabled { 1 } else { 0 }
+    let m: view gbxcule_core.Monitor = e.monitor
+    let elapsed = (e.state.cpu.cycle_count - initial)/4
+    std.sys.Stdio.write_out("! ${m.calls} ${m.states} ${m.peak} ${m.irq_peak} ${m.uploads} ${m.copied} ${m.receiver_peak} $bank $enabled $reload_peak $elapsed\n")?
+    std.sys.Fs.write(args[3], e.memory.cart_ram)?
+    std.sys.Fs.write(args[4], e.memory.ram.slice(8192,16384))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("Invalid state or CPU trap at $at")
+                1
+            },
+            _ => {
+                std.sys.Stdio.eprintln("Live runner I/O failed")
+                1
+            },
+        }
+    }
+}
