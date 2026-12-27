@@ -12,7 +12,7 @@ from .isa import ALL, Graph, H, Insn, N, Z, fetch
 def ram(addr: int) -> str:
     if 0xC000 <= addr < 0xE000:
         return f"w[0x{addr - 0xC000:x}]"
-    if 0xFF80 <= addr < 0xFFFF or addr in (0xFF42, 0xFF43):
+    if 0xFF80 <= addr < 0xFFFF or addr in (0xFF24, 0xFF42, 0xFF43):
         return f"io[0x{addr & 255:x}]"
     raise ValueError(f"unsafe constant alias {addr:x}")
 
@@ -30,6 +30,10 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
             return stores[pc].replace("$", val)
         return f"s.a = {val};" if r == 7 else f"put(s,{r},{val});"
 
+    if op == 0:
+        return ""
+    if op < 64 and z == 7:
+        return f"misc(s,{y});"
     if i.flow == "call":
         if i.conditional:
             raise ValueError("conditional CALL requires a guarded stack write")
@@ -62,8 +66,11 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
         return f"s.a = {loads[pc]};"
     if op in (0x2A, 0x3A):
         return f"s.a = {loads[pc]}; s.hl = word(s.hl {1 if op == 0x2A else -1:+});"
-    if op == 0x37:
-        return "s.f = (s.f & Z) | C;"
+    if op in (0x22, 0x32):
+        return (
+            stores[pc].replace("$", "s.a")
+            + f" s.hl = word(s.hl {1 if op == 0x22 else -1:+});"
+        )
     if op == 0x12:
         return stores[pc].replace("$", "s.a")
     if op == 0xF8 and not v:
@@ -120,6 +127,25 @@ class Emitter:
         self.loads: dict[int, str] = {}
         self.stores: dict[int, str] = {}
         self.emitted = set()
+
+    def charge(self, start: int, end: int, *taken: int) -> str:
+        """Retire a folded path with the same costs as its decoded body."""
+        ticks, count = self.g.measure(start, end, *taken)
+        return f"dt+={ticks}; ic+={count};"
+
+    def bind_wram(self, *, de_reads: bool = False) -> None:
+        """Lower indirect accesses after the caller has proved their range.
+
+        HL must stay in WRAM throughout this graph. DE reads require a
+        separate proof. Other aliases still require per-instruction bindings.
+        """
+        for i in self.g.nodes.values():
+            if i.memory in ("r:hl", "rw:hl"):
+                self.loads[i.pc] = "w[s.hl-0xc000]"
+            if i.memory in ("w:hl", "rw:hl"):
+                self.stores[i.pc] = "w[s.hl-0xc000] = $;"
+            if de_reads and i.memory == "r:de":
+                self.loads[i.pc] = "w[(s.bcde>>16)-0xc000]"
 
     def block(self, pc: int, end: int, *, custom=None) -> str:
         """One basic block with a selected final arm. The caller links it."""
@@ -183,21 +209,31 @@ class Emitter:
         s.hl = {hl} + {stride}*((0x{alt:x}u >> idx)&1);
         """
 
-    def dag(self, entry: int):
+    def dag(self, entry: int, *, calls=None, exits=None, on_ret="goto finish;"):
         """Link straight-line blocks of an acyclic region. Every unknown
         edge exits to the interpreter. Compute the entry bound on all arms.
+
+        A call summary is a fallthrough body and an upper cycle bound.
+        CALL still pushes its real return PC. The summary must consume
+        that slot. A linked exit sets PC first and checks the next budget
+        at the destination. The builder proves any target entry guards.
         """
         g = self.g
+        calls = calls or {}
+        exits = exits or {}
         blocks = {}
         times = {}
+
+        def label(pc):
+            return f"L{g.key(entry)[1]}_{entry:x}_{pc:x}"
 
         def link(pc):
             if pc is None:
                 raise ValueError("missing indirect transfer lowering")
             if g.key(pc) not in g.nodes:
-                return f"s.pc={pc}; goto finish;", 0
+                return f"s.pc={pc}; goto {exits.get(pc, 'finish')};", 0
             if pc in times:
-                return f"goto L{pc:x};", times[pc]
+                return f"goto {label(pc)};", times[pc]
             if pc in blocks:
                 raise ValueError(f"unbudgeted backedge {pc:x}")
             blocks[pc] = ""
@@ -207,16 +243,24 @@ class Emitter:
                 dt += i.cycles
                 i = g[i.end]
             block = self.block(pc, i.end)
+            if i.op == 0xD9:
+                raise ValueError("RETI requires explicit interrupt retirement")
             if i.flow in ("ret", "jp_hl"):
                 take = (
-                    "s.pc=red_pop(s,w); goto finish;"
+                    "s.pc=red_pop(s,w); " + on_ret
                     if i.flow == "ret"
                     else "s.pc=s.hl; goto finish;"
                 )
                 t = 0
             elif i.flow == "call":
-                take = f"s.pc={i.target}; goto finish;"
-                t = 0
+                if i.target in calls:
+                    summary, bound = calls[i.target]
+                    take, t = link(i.end)
+                    block += summary
+                    t += bound
+                else:
+                    take = f"s.pc={i.target}; goto {exits.get(i.target, 'finish')};"
+                    t = 0
             else:
                 take, t = link(i.target if i.flow != "next" else i.end)
             bound = i.taken + t
@@ -224,11 +268,11 @@ class Emitter:
                 side, u = link(i.end)
                 bound = max(bound, i.cycles + u)
                 take = f"if ({self.test(i.pc)}) {{ {take} }} {side}"
-            blocks[pc] = f"L{pc:x}: {{\n    {block}\n    {take}\n}}"
+            blocks[pc] = f"{label(pc)}: {{\n    {block}\n    {take}\n}}"
             times[pc] = dt + bound
-            return f"goto L{pc:x};", dt + bound
+            return f"goto {label(pc)};", dt + bound
 
         jump, bound = link(entry)
-        return f"if (left <= {bound}) goto finish; {jump}\n" + "\n".join(
+        return f"if (left-dt <= {bound}) goto finish; {jump}\n" + "\n".join(
             blocks.values()
         )

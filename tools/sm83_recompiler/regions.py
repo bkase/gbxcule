@@ -1,12 +1,14 @@
 """Select superblocks, link proved successors and collapse verified idioms."""
 
 from .emit import Emitter
-from .isa import Graph, decode, fetch
-from .wait import certify
-
-
-def cost(path, taken=()):
-    return sum(i.taken if i.pc in taken else i.cycles for i in path)
+from .extra import audio, input_rng, overworld, predef
+from .handler import continuation
+from .isa import Graph, cost, decode, fetch
+from .maps import maps, movement
+from .notes import notes, pitch
+from .stream import streams
+from .unpack import unpack
+from .wait import glyph, menu, text
 
 
 class Regions:
@@ -69,6 +71,7 @@ class Regions:
         {b(0x4B15, 0x4B18)}
         if ({test(0x4B17)}) {{
             s.pc = red_pop(s,w);
+            if (s.pc==0x205e && s.sp>=0xd810 && s.sp<=0xdff6) goto post_sprites;
         }} else {{
             {b(0x4B18, 0x4B1E)}
             s.pc = {g[0x4B1B].target};
@@ -178,6 +181,7 @@ class Regions:
         s.pc = red_pop(s,w);
         dt += 24; ic += 2;
     }}
+    if (s.pc==0x205e && s.sp>=0xd810 && s.sp<=0xdff6) goto post_sprites;
     goto finish;""",
             guard,
         )
@@ -218,6 +222,12 @@ class Regions:
                     "else if (s.sp<0x8000 && !(s.rom1&16383) && s.rom1<=0xfc000 "
                     f"&& (s.sp&16383)<=16384-{nbytes}) src = bus.rom(s,s.sp);"
                 )
+            restore = ""
+            if bg:
+                restore = (
+                    "if (io[0xbf]>=0xd8 && io[0xbf]<0xe0 && "
+                    "(io[0xbf]!=0xdf || io[0xc0]!=255)) goto bg_restore;"
+                )
             write = "dst[j] = value;"
             if dup:
                 write = (
@@ -249,7 +259,11 @@ class Regions:
         s.hl += {32 if bg else dest};
         s.f = (s.f&C) | N | zflag(count) | ((count&15)==15 ? H : 0);
         dt += {step} - (count ? 0 : 4);
-        if (!count) {{ s.pc = {end}; break; }}
+        if (!count) {{
+            s.pc = {end};
+            {restore}
+            break;
+        }}
     }}
     goto finish;""",
             )
@@ -271,10 +285,11 @@ class Regions:
     if (s.hl<0x8000 && s.rom1<=0xfc000 && !(s.rom1&16383)) {
         n = min(n,16384-(s.hl&16383));
         src = bus.rom(s,s.hl);
-    } else if (s.hl-0xc000<8192) {
-        n = min(n,0xe000-s.hl);
-        src = w+(s.hl-0xc000);
-    } else goto finish;"""
+    } else {
+        n = min(n,8192-(s.hl&8191));
+        src = red_window(bus,s.hl);
+        if (!src) goto finish;
+    }"""
                 if copy
                 else ""
             )
@@ -283,11 +298,11 @@ class Regions:
                 label,
                 f"""
     U dest = {"s.bcde>>16" if copy else "s.hl"};
-    if (dest-0x8000 >= 8192 && dest-0xc000 >= 8192) goto finish;
+    B *dst = red_window(bus,dest);
+    if (!dst) goto finish;
     U count = word(s.bcde);
     U n = min(min((left-dt-1)/{step},count ? count : 65536u),8192-(dest&8191));
     {source}
-    B *dst = bus.ram+(dest&8191)+(dest>=0xc000 ? WRAM : 0);
     if (!n) goto finish;
     // Ascending byte order is significant on a forward overlap.
     #pragma unroll 1
@@ -299,9 +314,17 @@ class Regions:
     s.a = lo(count) | (count>>8); s.f = zflag(count);
     dt += n*{step} - (count ? 0 : 4);
     ic += n*{len(path)};
-    if (!count) s.pc = {end};
+    if (!count) s.pc = {"s.pc==0xa06 ? 0xa0d : " if not copy else ""}{end};
     goto finish;""",
             )
+        other = self.graph(
+            "background_fill", (0xA06,), ((0xA06, 0xA0D),), cuts=(0xA06,)
+        )
+        path = other.path(0xA06, 0xA06, (0xA0B,))
+        assert [i.op for i in path] == [0x7A, 0x22, 0xB, 0x79, 0xB0, 0x20]
+        fill = self.graphs["fill_bytes"].path(0x36E2, 0x36E2, (0x36E7,))
+        assert cost(path, (0xA0B,)) == cost(fill, (0x36E7,))
+        self.entries[0xA06] = ("", "fill_bytes")
         g = self.graph("fill_setup", (0x36E0,), ((0x36E0, 0x36E2),))
         self.add(
             0x36E0,
@@ -345,6 +368,23 @@ class Regions:
         e = Emitter(g)
         b = e.block
         guard = "s.sp >= 0xd810 && s.sp <= 0xe000"
+        bg = self.graph("bg_setup", (0x1D57,), ((0x1D57, 0x1D9E),))
+        restore = self.graph("bg_restore", (0x1DD9,), ((0x1DD9, 0x1DE1),))
+        bg_done = """
+    if (s.pc == 0x2042 && s.sp>=0xd810 && s.sp<=0xe000) goto call_2042;
+    goto finish;"""
+        self.add(
+            0x1D57,
+            "bg_setup",
+            Emitter(bg).dag(0x1D57, exits={0x1D9E: "row_1d9e"}, on_ret=bg_done),
+            "s.sp>=0xd800 && s.sp<=0xdffe",
+        )
+        self.add(
+            0x1DD9,
+            "bg_restore",
+            Emitter(restore).dag(0x1DD9, on_ret=bg_done),
+            "io[0xbf]>=0xd8 && (io[0xbf]!=0xdf || io[0xc0]!=255) && io[0xbf]<0xe0",
+        )
         self.add(
             0x40,
             "vector",
@@ -367,7 +407,7 @@ class Regions:
     }}
     {b(0x203F, 0x2042)}
     s.pc = {g[0x203F].target};
-    goto finish;""",
+    goto bg_setup;""",
             guard,
         )
         # Each optional transfer begins LDH / AND A / RET Z. Link
@@ -378,6 +418,14 @@ class Regions:
             assert target is not None
             test = self.graph(f"test_{target:x}", (target,), ((target, target + 4),))
             assert [i.op for i in test.nodes.values()] == [0xF0, 0xA7, 0xC8]
+            active = "goto finish;"
+            if pc == 0x204E:
+                move = self.graph("moving_tiles", (0x1EC2,), ((0x1EC2, 0x1ECA),))
+                active = f"""
+        if (left-dt<=80) goto finish;
+        {Emitter(move).block(0x1EC2, 0x1ECA)}
+        if (!(s.f&C)) {{s.pc=0x1eca; goto finish;}}
+        """
             self.add(
                 pc,
                 f"call_{pc:x}",
@@ -387,7 +435,7 @@ class Regions:
     {Emitter(test).block(target, target + 4)}
     if (s.a) {{
         s.pc = {target + 4};
-        goto finish;
+        {active}
     }}
     s.sp += 2;
     s.pc = {pc + 3};
@@ -451,21 +499,24 @@ class Regions:
             guard,
         )
 
-    def wait(self):
-        path, dt, body = certify(self.rom)
-        self.extra.extend(path)
-        self.add(path[0].pc, "wait_button", body, f"left > {dt}")
-
     def generate(self):
         self.sprites()
         self.transfers()
         self.ordinary()
         self.polls()
+        streams(self)
         self.vblank()
-        self.wait()
-        from .extra import audio, input_rng, overworld, predef
+        text(self)
+        glyph(self)
 
         predef(self)
         audio(self)
+        notes(self)
+        pitch(self)
         overworld(self)
         input_rng(self)
+        continuation(self)
+        menu(self)
+        maps(self)
+        movement(self)
+        unpack(self)

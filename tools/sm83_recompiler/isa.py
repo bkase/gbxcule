@@ -92,6 +92,10 @@ class Insn:
         return (self.target,)
 
 
+def cost(path, taken=()):
+    return sum(i.taken if i.pc in taken else i.cycles for i in path)
+
+
 def decode(raw: bytes, key: Key) -> Insn:
     pc, _ = key
     if not raw or (raw[0] == 0xCB and len(raw) < 2):
@@ -263,6 +267,11 @@ class Graph:
 
     def __getitem__(self, pc: int) -> Insn:
         return self.nodes[self.key(pc)]
+
+    def measure(self, start: int, end: int, *taken: int) -> tuple[int, int]:
+        """Return the T-cycles and retirement count of a selected path."""
+        path = self.path(start, end, taken)
+        return cost(path, taken), len(path)
 
     def path(self, start: int, end: int, taken=()) -> list[Insn]:
         """Follow a proved arm. Reject accidental loops or wrong endpoints."""

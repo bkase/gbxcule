@@ -1,7 +1,7 @@
 """Additional hot paths. All tables and relocated calls come from ROM."""
 
-from .isa import fetch
-from .regions import cost
+from .emit import Emitter
+from .isa import cost, fetch
 
 
 def predef(r):
@@ -23,7 +23,7 @@ def predef(r):
         0x3E6D,
         "predef",
         f"""
-    if (s.a>=128 || left<={ticks}) goto finish;
+    if (s.a>=128 || left-dt<={ticks}) goto finish;
     U index = s.a, offset = 3*index, mirror = io[0xb8];
     w[0xc4e] = index; w[0xf12] = mirror;
     red_push(s,w,(mirror<<8)|s.f);
@@ -39,7 +39,7 @@ def predef(r):
     set_pair(s,1,{pre[0x3E88].imm});
     red_push(s,w,{pre[0x3E88].imm});
     s.pc = s.hl; s.a = target;
-    ic = {len(path)} + (offset>255); dt = {ticks};
+    ic += {len(path)} + (offset>255); dt += {ticks};
     if (index==18) goto hidden;
     goto finish;""",
         guard,
@@ -84,6 +84,7 @@ def predef(r):
             ++s.hl; io[0xe5] = s.a = 0; s.f = Z;
             dt += {cost(sentinel, (0x71B1,))}; ic += {len(sentinel)};
             s.pc = red_pop(s,w);
+            if (s.pc==0x3e8d && s.sp<=0xdffc) goto predef_return;
             goto finish;
         }}
         U flag = w[s.hl-0xc000+1];
@@ -99,6 +100,7 @@ def predef(r):
             io[0xe5] = s.a; s.f = s.a ? H : Z;
             dt += cycles; ic += {len(hit)} + {len(shift)}*bit - (s.a!=0);
             s.pc = red_pop(s,w);
+            if (s.pc==0x3e8d && s.sp<=0xdffc) goto predef_return;
             goto finish;
         }}
         s.hl += 2; s.a = flag;
@@ -124,7 +126,7 @@ def audio(r):
                 (0x5177, 0x518E),
                 (0x51A2, 0x51D0),
                 (0x51D3, 0x51ED),
-                (0x51F0, 0x5203),
+                (0x51F0, 0x5256),
             )
         )
         g = r.graph(
@@ -134,6 +136,25 @@ def audio(r):
             bank,
             cuts=(base + 2, base + 0x35),
         )
+        helper = g[0x523F + d].target
+        reg = r.graph(f"register_{bank}", (helper,), ((helper, helper + 15),), bank)
+        table = reg[helper + 1].imm
+        assert (table & 255) <= 248
+        assert fetch(r.rom, (table, bank), 8) == bytes(
+            16 + 5 * (j & 3) for j in range(8)
+        )
+        assert [i.op for i in reg.path(helper, helper + 15, (helper + 5,))] == [
+            0x79,
+            0x21,
+            0x85,
+            0x30,
+            0x6F,
+            0x7E,
+            0x80,
+            0x6F,
+            0x26,
+            0xC9,
+        ]
         graphs.append(g)
         assert g[base + 0x2B].target == base + 0x35
         guard = f"s.rom1=={bank << 14} && s.sp>=0xd808 && s.sp<=0xdffe"
@@ -143,21 +164,23 @@ def audio(r):
     for (_, base), graph in zip(bases, graphs, strict=True):
         for i in g.nodes.values():
             other = graph[base + i.pc - sample]
-            if i.op in (0xCA, 0xCD):
+            if i.pc == 0x523F:
+                assert other.op == 0xCD
+            elif i.op in (0xCA, 0xCD):
                 assert i.op == other.op and i.imm - sample == other.imm - base
             else:
                 assert i.raw == other.raw
 
-    def charge(start, end, *taken):
-        path = g.path(start, end, taken)
-        return f"dt += {cost(path, taken)}; ic += {len(path)};"
-
+    charge = Emitter(g).charge
+    reg = r.graphs["register_31"]
+    helper = g[0x523F].target
+    lookup = reg.path(helper, helper + 15, (helper + 5,))
     # On uncommon channel commands exit at the actual callee, with the
     # pushed return address and CP/AND flags. On inlined returns INC C
     # and CP 7 kill all flags. B=0 throughout every admitted effect arm.
     r.parts.append(f"""
 audio:
-    if (left<=8) goto finish;
+    if (left-dt<=8) goto finish;
     put(s,1,0);
     {charge(0x5177, 0x5179)}
     s.pc += 2;
@@ -167,7 +190,7 @@ audio_return:
     s.pc -= 0x2c;
     goto channel_tail;
 channel: {{
-    if (left-dt<=640) goto finish;
+    if (left-dt<=1100) goto finish;
     U c = lo(s.bcde), id = w[0x26+c];
     if (id && c<4 && w[2]) goto finish;
     set_pair(s,0,c);
@@ -187,8 +210,18 @@ channel: {{
     U length = w[0xb6+c];
     bool muted = c<4 && w[0x2a+c];
     U flags = w[0x2e + c], delay = w[0x4e + c];
-    if (length==1 || (!muted && ((flags&0x54) ||
-        (w[0x36+c]&1) || (!delay && w[0x56+c])))) {{
+    if (length==1) {{
+        {charge(0x51AC, 0x5256, 0x51B5)}
+        w[0x4e + c] = w[0x6e + c];
+        w[0x2e + c] = flags & ~0x30;
+        s.hl = 0xc02e + c;
+        s.a = w[0x6e + c]; s.f = Z;
+        s.pc += 0xdd;
+        goto finish;
+    }}
+    bool execute = w[0x36+c]&1;
+    bool skip = !execute && (flags&4);
+    if (!muted && ((flags&0x40) || (!skip && (flags&16)))) {{
         s.pc += 0x33;
         goto finish;
     }}
@@ -203,13 +236,56 @@ channel: {{
         }} else {{
             {charge(0x51AC, 0x51C8, 0x51BD)}
         }}
+        if (execute) {{
+            {charge(0x51C8, 0x51E5, 0x51CE, 0x51DB)}
+        }} else if (skip) {{
+            {charge(0x51C8, 0x51FA, 0x51CE, 0x51E3)}
+            s.hl = 0xc02e + c;
+            goto channel_tail;
+        }} else {{
+            {charge(0x51C8, 0x51E5, 0x51CE)}
+        }}
         if (delay) {{
-            {charge(0x51C8, 0x51FA, 0x51CE, 0x51EB)}
+            {charge(0x51E5, 0x51FA, 0x51EB)}
             --w[0x4e + c];
             s.hl = 0xc04e + c;
-        }} else {{
-            {charge(0x51C8, 0x5203, 0x51CE, 0x51EB, 0x51F6)}
+        }} else if (!w[0x56+c]) {{
+            {charge(0x51E5, 0x5203, 0x51EB, 0x51F6)}
             s.hl = 0xc056+c;
+        }} else {{
+            {charge(0x51E5, 0x520E, 0x51EB, 0x51F6, 0x5200)}
+            U extent = w[0x56+c], rate = w[0x5e + c];
+            if (rate&15) {{
+                {charge(0x520E, 0x5210)}
+                --w[0x5e + c];
+                put(s,2,extent);
+                s.hl = 0xc05e + c;
+            }} else {{
+                // SWAP then OR copies the high nibble into the low one.
+                dt += {g[0x520C].taken - g[0x520C].cycles};
+                w[0x5e + c] = rate | (rate>>4);
+                U freq = w[0x66+c], value;
+                w[0x2e + c] = flags^8;
+                if (flags&8) {{
+                    {charge(0x5210, 0x523C)}
+                    value = freq-(extent&15);
+                    if (value<256) {{ dt -= 4; --ic; }}
+                    else value=0;
+                }} else {{
+                    {charge(0x5210, 0x523C, 0x5220)}
+                    value = freq+(extent>>4);
+                    if (value<256) {{ dt -= 4; --ic; }}
+                    else value=255;
+                }}
+                {charge(0x523C, 0x5244)}
+                dt += {cost(lookup, (helper + 5,))}; ic += {len(lookup)};
+                s.sp -= 2; red_push(s,w,s.pc+0xc9);
+                s.sp += 4;
+                s.hl = 0xff13+5*(c&3);
+                set_pair(s,1,(value<<8)|freq);
+                set_pair(s,0,0x300|c);
+                io[lo(s.hl)] = value;
+            }}
         }}
     }}
 }}
@@ -222,36 +298,114 @@ channel_tail:
     }}
     {charge(0x51A5, 0x51AC)}
     s.pc = red_pop(s,w);
+    if (s.sp>=0xd810 && s.sp<=0xdff6) {{
+        if (s.pc==0x2094) goto after_audio;
+        if (s.pc==0x2083) goto after_audio1;
+        if (s.pc==0x208f) goto after_audio2;
+    }}
     goto finish;
 """)
 
 
 def overworld(r):
-    from .emit import Emitter
-
     guard = "s.rom1==0x4000 && s.sp>=0xd810 && s.sp<=0xdffe"
-    # These paths initialize H before any indirect access. L-only
-    # arithmetic stays on c1/c2/d4, GetTileSpriteStandsOn produces
-    # c3b4..c62b. No possible alias with d810 or higher.
-    for a, b in (
+    # The return thunk pops AF and maps the *saved* bank. Always
+    # recheck ROMX before resuming an NPC, even after a known Predef.
+    leave = r.graph("predef_return", (0x3E8D,), ((0x3E8D, 0x3E94),))
+    r.add(
+        0x3E8D,
+        "predef_return",
+        Emitter(leave).dag(
+            0x3E8D,
+            on_ret="""
+        if (s.pc==0x50e1 && s.rom1==0x4000 && s.sp<=0xdffe) goto npc_50e1;
+        goto finish;""",
+        ),
+        "s.sp>=0xd808 && s.sp<=0xdffc",
+    )
+    r.parts.append("""
+npc_predef:
+    if (s.sp>=0xd810) goto predef;
+    goto finish;
+npc_return:
+    if (s.pc==0x4eee && s.sp<=0xdffe) goto npc_4eee;
+    if (s.pc==0x4c49) goto update_resume;
+    goto finish;""")
+    # Fold the straight-line leaf calls into the visibility diamond.
+    # H is initialized before any dereference. 5207 returns a tile
+    # address in C3B4..C62B, with room for both adjacent rows.
+    leaves = {}
+    for a, end in ((0x5207, 0x522F), (0x5157, 0x516E)):
+        name = f"npc_{a:x}"
+        g = r.graph(name, (a,), ((a, end),), 1)
+        e = Emitter(g)
+        e.bind_wram()
+        leaves[a] = (e.block(a, end) + " s.sp+=2;", cost(g.path(a, end)))
+        r.add(a, name, e.dag(a, on_ret="goto npc_return;"), guard)
+
+    exits = {a: f"npc_{a:x}" for a in (0x4ED1, 0x50DC, 0x5057, 0x5073, 0x5157)}
+    exits[0x3E6D] = "npc_predef"
+    exits[0x4E31] = "player_4e31"
+    for a, end in (
         (0x4C54, 0x4C70),
         (0x4ED1, 0x4EEE),
         (0x4EEE, 0x4F17),
-        (0x50E1, 0x5118),
-        (0x5207, 0x522F),
+        (0x50DC, 0x50E1),
+        (0x50E1, 0x5157),
+        (0x5057, 0x5073),
+        (0x5073, 0x507F),
     ):
-        spans = ((a, b),)
-        if a == 0x50E1:
-            spans += ((0x512E, 0x513A), (0x5156, 0x5157))
-        g = r.graph(f"npc_{a:x}", (a,), spans, 1)
+        name = f"npc_{a:x}"
+        g = r.graph(name, (a,), ((a, end),), 1)
         e = Emitter(g)
-        e.loads = {
-            i.pc: "w[s.hl-0xc000]" for i in g.nodes.values() if i.memory == "r:hl"
-        }
-        e.stores = {0x5135: "w[s.hl-0xc000] = $;"}
-        r.add(a, f"npc_{a:x}", e.dag(a), guard)
-    # Resume the scan at 4ca5 between collisions. Never skip the
-    # interactive branch: stop at the first pair requiring resolution.
+        e.bind_wram()
+        r.add(
+            a,
+            name,
+            e.dag(a, calls=leaves, exits=exits, on_ret="goto npc_return;"),
+            guard,
+        )
+    # A call to SetSpriteCollisionValues has no memory references
+    # except the call/return stack. Inline it, retaining the return bytes.
+    helper = r.graph("collision_values", (0x4D72,), ((0x4D72, 0x4D85),), 1)
+    h = Emitter(helper)
+    summary = f"""
+        {h.block(0x4D72, 0x4D79)}
+        if (!{h.test(0x4D77)}) {{
+            {h.block(0x4D79, 0x4D7F)}
+            if (!{h.test(0x4D7D)}) {{
+                {h.block(0x4D7F, 0x4D83)}
+            }}
+            {h.block(0x4D83, 0x4D84)}
+        }}
+        {h.block(0x4D84, 0x4D85)}
+        s.sp += 2;
+    """
+    for a, end, label, resume in (
+        (0x4C70, 0x4CA5, "collision_start", 0x4CA5),
+        (0x4CBD, 0x4D41, "active_pair", 0x4D69),
+    ):
+        g = r.graph(label, (a,), ((a, end),), 1)
+        e = Emitter(g)
+        e.bind_wram(de_reads=True)
+        # The setup advances HL by at most three bytes, then modifies
+        # L only. Link to the scan only if the high byte stayed c1.
+        valid = guard + (
+            " && (s.bcde>>24)==0xc1 && (s.hl>>8)==0xc1"
+            if a == 0x4CBD
+            else " && (io[0xda]&15)==0"
+        )
+        calls = {0x4D72: (summary, sum(i.taken for i in helper.nodes.values()))}
+        r.add(
+            a,
+            label,
+            e.dag(
+                a,
+                calls=calls,
+                exits={resume: "collision" if a == 0x4C70 else "pair_tail"},
+            ),
+            valid,
+        )
     g = r.graph(
         "collision", (0x4CA5,), ((0x4CA5, 0x4CBD), (0x4D69, 0x4D72)), 1, (0x4CA5,)
     )
@@ -262,22 +416,25 @@ def overworld(r):
         0x4CA5,
         "collision",
         f"""
-    while (left-dt>180) {{
-        {b(0x4CA5, 0x4CB0)}
-        if (!{t(0x4CAD)}) {{
-            {b(0x4CB0, 0x4CB6)}
-            if (!{t(0x4CB3)}) {{
-                {b(0x4CB6, 0x4CBD)}
-                if (!{t(0x4CBA)}) {{ s.pc=0x4cbd; goto finish; }}
-            }}
-        }}
-        {b(0x4D69, 0x4D71)}
-        if (!{t(0x4D6E)}) {{
-            {b(0x4D71, 0x4D72)}
-            s.pc=red_pop(s,w);
-            goto finish;
+    if (left-dt<=180) goto finish;
+    {b(0x4CA5, 0x4CB0)}
+    if (!{t(0x4CAD)}) {{
+        {b(0x4CB0, 0x4CB6)}
+        if (!{t(0x4CB3)}) {{
+            {b(0x4CB6, 0x4CBD)}
+            if (!{t(0x4CBA)}) {{ s.pc=0x4cbd; goto active_pair; }}
         }}
     }}
+    s.pc=0x4d69;
+pair_tail:
+    if (left-dt<=56) goto finish;
+    {b(0x4D69, 0x4D71)}
+    if ({t(0x4D6E)}) {{
+        s.pc=0x4ca5;
+        goto collision;
+    }}
+    {b(0x4D71, 0x4D72)}
+    s.pc=red_pop(s,w);
     goto finish;""",
         guard + " && (s.hl>>8)==0xc1",
     )
@@ -300,7 +457,7 @@ def overworld(r):
         0x4C49,
         "update_resume",
         f"""
-    if (left<=80 || s.sp>0xdff8 || w[s.sp-0xc000+5]!=0xc2) goto finish;
+    if (left-dt<=80 || s.sp>0xdff8 || w[s.sp-0xc000+5]!=0xc2) goto finish;
     {b(0x4C49, 0x4C4C)}
     goto update_tail;""",
         guard,
@@ -312,6 +469,7 @@ update_slot:
     if (!{t(0x4C41)}) {{
         {b(0x4C43, 0x4C49)}
         s.pc={g[0x4C46].target};
+        if (s.sp>=0xd810) goto npc_4c54;
         goto finish;
     }}
 update_tail:
@@ -326,8 +484,6 @@ update_tail:
 
 
 def input_rng(r):
-    from .emit import Emitter
-
     guard = "s.sp>=0xd810 && s.sp<=0xdffe"
     read = r.graph("read_joypad", (0x15F,), ((0x15F, 0x19A),))
     path = read.path(0x15F, 0x19A)
@@ -337,41 +493,48 @@ def input_rng(r):
         0x15F,
         "read_joypad",
         f"""
-    if (left<={cost(path)}) goto finish;
+    if (left-dt<={cost(path)}) goto finish;
     U directions = (joyp(s.action,32)^0xcf)<<4;
     U pressed = directions | (joyp(s.action,16)^0xcf);
     io[0xf8] = pressed;
     s.a = s.select = 48; io[0] = joyp(s.action,48);
     set_pair(s,0,directions<<8); s.f = zflag(pressed);
     s.pc = red_pop(s,w);
-    dt = {cost(path)}; ic = {len(path)};
+    dt += {cost(path)}; ic += {len(path)};
+    if (s.pc==0x20a2 && s.sp<=0xdff6) goto restore_irq;
     goto finish;""",
         guard,
     )
 
-    edge = r.graph("joypad", (0x19A,), ((0x19A, 0x1AE), (0x4000, 0x4027)), 3)
-    path = list(edge.nodes.values())
+    # Enter the banked routine through the real CALLs. Inlining the
+    # callee retains both return slots and handles input lock and masks.
+    button = r.graph("button", (0x3831,), ((0x3831, 0x3865),))
+    r.add(0x3831, "button", Emitter(button).dag(0x3831, exits={0x19A: "joypad"}), guard)
+    r.add(0x3834, "button_tail", Emitter(button).dag(0x3834), guard)
+    edge = r.graph("joypad", (0x19A,), ((0x19A, 0x1AE),))
     assert edge[0x19D].imm == 3 and edge[0x1A4].target == 0x4000
-    ticks = cost(path, (0x4026,))
+    r.add(0x19A, "joypad", Emitter(edge).dag(0x19A, exits={0x4000: "joy_state"}), guard)
+    body = r.graph("joy_state", (0x4000,), ((0x4000, 0x403C),), 3)
     r.add(
-        0x19A,
-        "joypad",
-        f"""
-    U joy = io[0xf8], prev = io[0xb1], mirror = io[0xb8];
-    if (left<={ticks} || joy==15 || (w[0x1730]&32) || w[0xd6b]) goto finish;
-    red_push(s,w,(mirror<<8)|s.f);
-    red_push(s,w,{edge[0x1A4].end});
-    s.sp += 4;
-    U change = joy^prev;
-    io[0xb2] = change&prev; io[0xb3] = change&joy;
-    io[0xb4] = io[0xb1] = joy;
-    s.bcde = (change<<24) | (prev<<16) | (joy<<8) | lo(s.bcde);
-    s.f &= 240; s.a = mirror;
-    red_bank(s,bus,mirror);
-    s.pc = red_pop(s,w);
-    dt = {ticks}; ic = {len(path)};
-    goto finish;""",
-        guard,
+        0x4000,
+        "joy_state",
+        Emitter(body).dag(
+            0x4000,
+            on_ret="""
+        if (s.pc==0x1a7 && s.sp<=0xdffc) goto joy_return;
+        goto finish;""",
+        ),
+        guard + " && s.rom1==3*16384",
+    )
+    r.parts.append(
+        "joy_return: {"
+        + Emitter(edge).dag(
+            0x1A7,
+            on_ret="""
+        if (s.pc==0x3834 && s.sp<=0xdffe) goto button_tail;
+        goto finish;""",
+        )
+        + "}"
     )
 
     enter = r.graph("bankswitch", (0x35D6,), ((0x35D6, 0x35E4),))
@@ -396,20 +559,21 @@ def input_rng(r):
         0x3E5C,
         "random_bytes",
         f"""
-    if (left<={cost(path)}) goto finish;
+    if (left-dt<={cost(path)}) goto finish;
     U bank = io[0xb8];
     red_push(s,w,s.hl); red_push(s,w,s.bcde>>16); red_push(s,w,word(s.bcde));
     red_push(s,w,{rng[0x3E64].end});
     red_push(s,w,(bank<<8)|s.f);
     red_push(s,w,{enter[0x35DF].imm});
     s.sp += 12;
-    s.a = io[0xd3]; alu(s,1,word(s.div+{cost(prefix)})>>8);
+    s.a = io[0xd3]; alu(s,1,word(s.div+dt+{cost(prefix)})>>8);
     io[0xd3] = s.a;
-    s.a = io[0xd4]; alu(s,3,word(s.div+{second})>>8);
+    s.a = io[0xd4]; alu(s,3,word(s.div+dt+{second})>>8);
     io[0xd4] = s.a; s.a = io[0xd3];
     red_bank(s,bus,bank);
     s.pc = red_pop(s,w);
-    dt = {cost(path)}; ic = {len(path)};
+    dt += {cost(path)}; ic += {len(path)};
+    if (s.pc==0x2061 && s.sp<=0xdff6) goto frame_counters;
     goto finish;""",
         guard,
     )

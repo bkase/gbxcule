@@ -183,6 +183,12 @@ __global__ void keys(U n, const U *planes, const B *ram, const B *actions, U *ou
     U pc = at(offsetof(GbState, pc)), sp = at(offsetof(GbState, sp));
     U work = history && at(offsetof(GbState, instr_count)) ? out[i] : 0;
     U group = work ? (work << 8) | (pc & 255) : ((sp & 255) << 13) | (pc & 8191);
+#if GBXCULE_STATIC_RECOMPILER
+    // In a compiled build the length of an accelerated loop predicts
+    // very little about dispatch cost. Keep the HALT bin, then group by
+    // guest control flow. The emulator still publishes ABI v7 history.
+    if (work) group = ((work >> 8) << 16) | ((pc & 255) << 8) | (sp & 255);
+#endif
     out[i] = (read(0xd35e) << 24) | (group << 3) | (actions[i] & 7);
 }
 

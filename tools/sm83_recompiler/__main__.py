@@ -44,6 +44,17 @@ D U red_pop(Hot &s, const B *w) {{
     s.sp += 2;
     return at[0] | (at[1]<<8);
 }}
+// A valid result is contiguous through the end of this 8 KiB window.
+// RTC register selections, disabled SRAM and echo aliases stay scalar.
+D B *red_window(const Bus<true> &bus, U addr) {{
+    if (addr-0x8000 < 8192) return bus.ram+(addr-0x8000);
+    if (addr-0xc000 < 8192) return bus.ram+WRAM+(addr-0xc000);
+    if (addr-0xa000 < 8192 && bus.cart && bus.cold.at(offsetof(State,enabled)) &&
+        bus.cold.at(offsetof(State,rtc_sel))<4 &&
+        bus.cold.at(offsetof(State,ram_off))<=24576)
+        return bus.cart+bus.cold.at(offsetof(State,ram_off))+(addr-0xa000);
+    return nullptr;
+}}
 D void red_bank(Hot &s, const Bus<true> &bus, U value) {{
     U bank = max(1u,value&127);
     bus.cold.at(offsetof(State,lo)) = bank;
@@ -59,17 +70,25 @@ __device__ const B red_bitmap[] = {{{bitmap}}};
 #else
 constexpr B red_bitmap[] = {{{bitmap}}};
 #endif
-D U red_step(Hot &s, const Bus<true> &bus) {{
+D U red_step(Hot &s, const Bus<true> &bus, bool intermediate = false) {{
     if (!(__ldg(red_bitmap+(s.pc&1023)) & (1u << ((s.pc>>10)&7)))) return 0;
     // A countdown proof may supersede an active trial. Other regions
     // must not bypass the interpreter's write log during a trial.
-    if (s.boot || (s.trial_sp && s.pc!=0x3872) || s.halted ||
+    if (s.boot || (s.trial_sp && s.pc!=0x3872 && s.pc!=0x3ad9 && s.pc!=0x4423) ||
+        s.halted ||
         s.ime_delay || s.delay || (s.tac&4) ||
-        (s.ie&s.irq&31) || !(s.lcdc&128) || s.ly>=154 || s.dot>=456 ||
-        s.next_dot!=(s.ly>=144 ? 456 : s.dot<80 ? 80 : s.dot<250 ? 250 : 456) ||
-        s.frame_cycle>=FRAME || bus.v.lines) return 0;
-    U left = min(FRAME-s.frame_cycle,
-                 (s.tac || (s.stat&120)) ? s.next_dot-s.dot : until_vblank(s));
+        (s.ie&s.irq&31) || s.frame_cycle>=FRAME || bus.v.lines) return 0;
+    U left = intermediate ? FRAME : FRAME-s.frame_cycle;
+    if (s.lcdc&128) {{
+        if (s.ly>=154 || s.dot>=456 ||
+            s.next_dot!=(s.ly>=144 ? 456 : s.dot<80 ? 80 : s.dot<250 ? 250 : 456))
+            return 0;
+        left = min(left, (s.tac || (s.stat&120)) ? s.next_dot-s.dot : until_vblank(s));
+    }} else if (s.pc!=0xb5 && s.pc!=0x36e2 && s.pc!=0xa06 && s.pc!=0x1837 &&
+               s.pc-0xcaa>0xd20-0xcaa) {{
+        // Only bounded copies, fills and map drawing run with LCD off.
+        return 0;
+    }}
     U dt = 0, ic = 0;
     B *w = bus.ram+WRAM, *io = bus.ram+IO;
     switch (s.pc) {{

@@ -1273,7 +1273,10 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
 #endif
 #if GBXCULE_STATIC_RECOMPILER && defined(GBXCULE_RL)
             if constexpr (compiled) {
-                cycles = red_step(s, bus);
+                // With no action change or host observation, a prefix may
+                // straddle one accounting boundary. Its strict LCD deadline
+                // caps it at less than FRAME. Retirement below counts the wrap.
+                cycles = red_step(s, bus, done + 1 < plan.frames && done + 1 != plan.release);
                 // The tag alone is just a filter. Preserve it across calls
                 // so a scalar wait can still start a trial on its next JR.
                 if (cycles && s.trial_sp) s.trial_sp = s.tag = 0;
@@ -1745,9 +1748,10 @@ template <bool compiled>
 static int launch_live(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
                        U frames, U release, U *history) {
     GbSchedule plan{frames, release, 0, 0, 0, 0};
-    // Small batches otherwise leave most of the GB10 idle while divergent
-    // machines wait for the slowest lane. Aim for ~1024 independent warps.
-    U lanes = std::min(32u, (m->count + 1023) / 1024);
+    // Shorter compiled traces make rare scalar-heavy lanes dominate
+    // the last warps. Split them over more independently scheduled warps.
+    constexpr U warps = compiled ? 2048 : 1024;
+    U lanes = std::min(32u, (m->count + warps - 1) / warps);
     U blocks = (m->count + 2 * lanes - 1) / (2 * lanes);
     Device v = m->view();
     v.history = history;

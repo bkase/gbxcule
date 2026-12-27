@@ -13,11 +13,7 @@ from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
 
-import bench_blood_live as bench
 import numpy as np
-import torch
-
-from gbxcule.rl import blood_cuda
 
 
 def symbols(path):
@@ -81,8 +77,15 @@ def report(samples, names):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--library", type=Path, default=blood_cuda.LIBRARY)
+    parser.add_argument("--library", type=Path)
     parser.add_argument("--symbols", type=Path, help="optional RGBDS .sym file")
+    parser.add_argument(
+        "--report",
+        type=Path,
+        nargs="+",
+        metavar="SAMPLES.npz",
+        help="rank saved samples offline, with or without symbols",
+    )
     parser.add_argument(
         "--snapshot", type=Path, default=Path("target/blood_diverged.pt")
     )
@@ -90,10 +93,23 @@ def main():
     parser.add_argument("--steps", type=int, default=16)
     parser.add_argument("--output", type=Path, default=Path("target/sm83_profile"))
     args = parser.parse_args()
+    names = symbols(args.symbols)
+    if args.report:
+        for path in args.report:
+            with np.load(path) as data:
+                print(json.dumps(dict(case=path.stem, path=str(path))))
+                report(data["samples"], names)
+        return
+
+    import bench_blood_live as bench
+    import torch
+
+    from gbxcule.rl import blood_cuda
+
     args.segment_steps = 2
     gpu = bench.SharedGPU()
-    names = symbols(args.symbols)
-    blood_cuda.LIBRARY = args.library.resolve()
+    if args.library:
+        blood_cuda.LIBRARY = args.library.resolve()
     lib = blood_cuda._lib()
     if not hasattr(lib, "rl_sm83_profile"):
         parser.error("Rebuild with -DGBXCULE_SM83_PROFILE=1")
