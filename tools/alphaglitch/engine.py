@@ -32,6 +32,15 @@ TELEMETRY = np.dtype(
     align=True,
 )
 assert TELEMETRY.itemsize == 72
+WRITE = np.dtype(
+    [
+        ("cycles", "<u8"),
+        ("frame", "<u4"),
+        ("address", "<u2"),
+        ("before", "u1"),
+        ("after", "u1"),
+    ]
+)
 
 
 def _bindings():
@@ -49,6 +58,9 @@ def _bindings():
         ("power_cycle", rc, ptr, ptr, u32),
         ("step_frames", rc, ptr, ptr, u32, u32),
         ("step_cycles", rc, ptr, ptr, u32),
+        ("play", rc, ptr, ptr, u32, ptr, u32, rc),
+        ("peek_wram", rc, ptr, ptr, u32, ptr),
+        ("journal", rc, ptr, u32, ct.c_uint8, u32, u32, ptr),
         ("snapshot_to_pool", rc, ptr, ptr, ptr, u32),
         ("restore_from_pool", rc, ptr, ptr, ptr, u32),
         ("fork", rc, ptr, ptr),
@@ -225,6 +237,63 @@ class Engine:
             raise ValueError("Expected one input row")
         n = _integer(cycles, 1, 0xFFFFFFFF)
         self._check(self._lib.gb_tas_step_cycles(self._ptr, data.ctypes.data, n))
+
+    def play(self, masks: ArrayLike, lengths: ArrayLike, *, cycles: bool = False):
+        """Play len(lengths) lanes independently. A zero length skips a lane."""
+        amounts = _array(lengths, 2**32, np.uint32)
+        n = amounts.size
+        if amounts.ndim != 1 or n > self.count:
+            raise ValueError("Expected a length per active lane")
+        x = np.asarray(masks)
+        if x.ndim == 0:
+            x = np.full(n, _integer(x.item(), 0, 255), np.uint8)
+        if x.ndim not in (1, 2) or x.shape[-1] != n:
+            raise ValueError("Expected one mask column per active lane")
+        data = _array(x, 256, np.uint8)
+        self._check(
+            self._lib.gb_tas_play(
+                self._ptr,
+                data.ctypes.data,
+                data.size // n,
+                amounts.ctypes.data,
+                n,
+                cycles,
+            )
+        )
+
+    def peek_wram(self, addresses: ArrayLike) -> np.ndarray:
+        """Gather WRAM bytes at CPU addresses for every lane."""
+        a = _array(addresses, 0xE000, np.uint32)
+        if a.ndim != 1 or a.min() < 0xC000 or a.size > 8192:
+            raise ValueError("Expected a vector of WRAM addresses")
+        data = np.empty((self.count, len(a)), np.uint8)
+        self._check(
+            self._lib.gb_tas_peek_wram(
+                self._ptr, a.ctypes.data, len(a), data.ctypes.data
+            )
+        )
+        return data
+
+    def journal(
+        self, n: int, mask: int, frames: int, capacity: int = 8192
+    ) -> list[np.ndarray]:
+        """Advance n lanes and log SRAM stores and tick ends (address 0xffff)."""
+        n = _integer(n, 1, self.count)
+        capacity = _integer(capacity, 1, 0xFFFFFFFF)
+        data = np.empty((n, capacity), WRITE)
+        self._check(
+            self._lib.gb_tas_journal(
+                self._ptr,
+                n,
+                _integer(mask, 0, 255),
+                _integer(frames, 1, 0xFFFFFFFF),
+                capacity,
+                data.ctypes.data,
+            )
+        )
+        if np.any(data[:, 0]["cycles"] >= capacity):
+            raise OverflowError("SRAM journal too small, restore and retry")
+        return [row[1 : 1 + int(row[0]["cycles"])] for row in data]
 
     def _transfer(self, fn, envs, slots, save):
         ids = self._ids(envs)

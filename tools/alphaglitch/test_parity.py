@@ -1,6 +1,7 @@
-"""Run each suite under flock /tmp/t3-gb10-gpu.lock on the shared GB10."""
+"""Capture the CPU reference outside flock, then lock each CUDA suite separately."""
 
 import argparse
+import json
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -9,11 +10,12 @@ from time import perf_counter
 
 import numpy as np
 
-if __package__ in (None, ""):
+if __package__ in (None, "", "alphaglitch"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.alphaglitch.engine import Engine
-from tools.alphaglitch.verify_pyboy import FIELDS, control_script, registers, replay
+from tools.alphaglitch.reference import capture
+from tools.alphaglitch.verify_pyboy import FIELDS, control_script
 
 CUT_HASH = "67f8bd6b57b068941b1e7e4a4bb9cd138a9a3b2c7d08969bb7123f2df4f4a8a6"
 FINAL_HASH = "6a88fb5c6ad86ce4fe083dffc6a1ddca6b50507331d5d073ec7c8460e3c48364"
@@ -34,29 +36,50 @@ def check_summary(gpu: Engine, env=0):
     return bus
 
 
+BRANCHES = [
+    [(16, 16), (0, 80)],  # walk right
+    [(15, 60), (0, 36)],  # A+B+Select+Start, software reset
+    [(8, 5), (0, 12), (128, 5), (0, 74)],  # START, Down
+]
+REFERENCE = Path("target/alphaglitch/reference/control.npz")
+
+
+def capture_control():
+    capture(REFERENCE, control_script())
+    for i, branch in enumerate(BRANCHES):
+        script = control_script()
+        script["events"].extend(branch)
+        capture(REFERENCE.with_name(f"branch-{i}.npz"), script)
+    print("PASS independent CPU control and branch replays")
+
+
 def check_parity() -> bytes:
     """Compare both boots frame by frame, including all shortened LCD ticks."""
-    batteries = []
     cut = []
-    with Engine(3, pool_size=3) as gpu:
-
-        def compare(p, boot, frame, mask, label):
+    with np.load(REFERENCE) as cpu, Engine(3, pool_size=3) as gpu:
+        batteries = cpu["carts"]
+        report = json.loads(str(cpu["report"]))
+        labels = {(r["boot"], r["frame"]): r["label"] for r in report["milestones"]}
+        for row in cpu["registers"]:
+            boot, frame, mask = (int(row[k]) for k in ("boot", "frame", "mask"))
+            label = labels.get((boot, frame))
             if frame:
                 gpu.step_frames(mask)
             elif boot:
                 gpu.power_cycle()
-                assert gpu.read_cart().tobytes() == batteries[-1]
+                assert np.array_equal(gpu.read_cart(), batteries[boot - 1])
             t = gpu.telemetry()[0]
-            assert t["trapped"] == 0 and t["frame"] == frame, (boot, frame, t)
-            for key, expected in registers(p).items():
-                assert t[key] == expected, (boot, frame, key, t[key], expected)
+            assert t["trapped"] == 0
+            for key in row.dtype.names:
+                if key not in ("boot", "mask"):
+                    assert t[key] == row[key], (boot, frame, key, t[key], row[key])
             if boot == 0 and frame in (4264, 4265):
                 gpu.snapshot_to_pool([0], [len(cut)])
                 cut.append(int(t["cycles"]))
             if label is None:
-                return
+                continue
             actual = check_summary(gpu)
-            reference = bytes(p.memory[0:65536])
+            reference = cpu[f"bus_{boot}_{frame}"].tobytes()
             if actual != reference:
                 bad = next(i for i in range(65536) if actual[i] != reference[i])
                 raise AssertionError(
@@ -81,19 +104,15 @@ def check_parity() -> bytes:
                 f"PC={t['pc']:04x} map={t['cur_map']:02x} "
                 f"({t['x']},{t['y']}) party={t['party_count']}"
             )
+            if label in ("save-interrupt", "expanded-party"):
+                data = batteries[boot].tobytes()
+                assert gpu.read_cart().tobytes() == data, f"boot {boot} SRAM mismatch"
+                assert sha256(data).hexdigest() == (CUT_HASH, FINAL_HASH)[boot]
+                assert data[0x2F2C] == 255 and data[0x3523] == (
+                    ~sum(data[0x2598:0x3523]) & 255
+                )
 
-        def battery(boot, data):
-            assert gpu.read_cart().tobytes() == data, f"boot {boot} SRAM mismatch"
-            assert sha256(data).hexdigest() == (CUT_HASH, FINAL_HASH)[boot]
-            assert data[0x2F2C] == 255 and data[0x3523] == (
-                ~sum(data[0x2598:0x3523]) & 255
-            )
-            batteries.append(data)
-
-        result = replay(control_script(), on_frame=compare, on_battery=battery)
         gpu.snapshot_to_pool([0], [2])
-        # After the uninterrupted comparison, replay just the save tick as
-        # sub-frame steps and compare the entire machine, including SRAM.
         gpu.fork([1] * gpu.count)
         expected = gpu.read_state()
         gpu.fork([0] * gpu.count)
@@ -101,44 +120,31 @@ def check_parity() -> bytes:
             gpu.step_cycles(0, duration)
         assert gpu.read_state() == expected
         check_branches(gpu)
-    assert result["frames"] == 5165 and len(batteries) == 2
+    assert report["frames"] == 5165 and len(batteries) == 2
     print(
         f"PASS PyBoy 2.6.1, 5165 frames, two frame-zero states, zero tolerance, "
-        f"{len(result['milestones'])} full bus checks and both battery images"
+        f"{len(report['milestones'])} full bus checks and both battery images"
     )
-    return batteries[0]
+    return batteries[0].tobytes()
 
 
 def check_branches(gpu: Engine):
     """Compare one divergent batch to three complete, independent replays."""
-    branches = [
-        [(16, 16), (0, 80)],  # walk right
-        [(15, 60), (0, 36)],  # A+B+Select+Start, software reset
-        [(8, 5), (0, 12), (128, 5), (0, 74)],  # START, Down
-    ]
-    masks = [[m for m, n in run for _ in range(n)] for run in branches]
-    gpu.fork([2] * len(branches))
+    masks = [[m for m, n in run for _ in range(n)] for run in BRANCHES]
+    gpu.fork([2] * len(BRANCHES))
     gpu.step_frames(np.array(masks, dtype=np.uint8).T)
     t = gpu.telemetry()
-    assert len(set(t["wram_hash"])) == len(branches)
+    assert len(set(t["wram_hash"])) == len(BRANCHES)
     assert t["x"][0] == 4 and t["cur_map"][1] == 0
-    for i, run in enumerate(branches):
-        script = control_script()
-        script["events"].extend(run)
-
-        def compare_end(p, boot, frame, mask, label, env=i):
-            if label == "final":
-                assert boot == 1 and frame == t["frame"][env] == 996
-                for key, expected in registers(p).items():
-                    assert t[key][env] == expected, (env, key, t[key][env], expected)
-                assert check_summary(gpu, env) == bytes(p.memory[0:65536])
-
-        result = replay(script, on_frame=compare_end)
-        assert result["milestones"][-1]["label"] == "final"
-        assert (
-            sha256(gpu.read_cart(i).tobytes()).hexdigest()
-            == result["final_sram_sha256"]
-        )
+    for i in range(len(BRANCHES)):
+        with np.load(REFERENCE.with_name(f"branch-{i}.npz")) as cpu:
+            row = cpu["registers"][-1]
+            assert row["boot"] == 1 and row["frame"] == t["frame"][i] == 996
+            for key in row.dtype.names:
+                if key not in ("boot", "mask"):
+                    assert t[key][i] == row[key], (i, key, t[key][i], row[key])
+            assert check_summary(gpu, i) == cpu["bus_1_996"].tobytes()
+            assert np.array_equal(gpu.read_cart(i), cpu["carts"][1])
     print("PASS 96-frame forked movement, soft reset and menu branches")
 
 
@@ -294,6 +300,22 @@ def check_interrupts():
     print("PASS sub-frame HALT wakeup and timer overflow")
 
 
+def check_journal():
+    code = store(0, 10) + store(0xA000, 90) + store(0xC123, 33) + b"\x76"
+    with Engine(5, **micro_rom(code)) as gpu:
+        (trace,) = gpu.journal(1, 0, 2)
+        assert trace[0].tolist() == (112, 0, 0, 0, 90)
+        assert trace["address"].tolist() == [0, 65535, 65535]
+        gpu.play(0, [0, 111, 112], cycles=True)
+        assert [gpu.read_cart(i)[0] for i in range(3)] == [90, 0, 90]
+        gpu.play(np.zeros((2, 5), np.uint8), [0, 2, 2, 2, 0])
+        assert all(gpu.read_state(i) == gpu.read_state() for i in (1, 2, 3))
+        assert gpu.telemetry()["frame"].tolist() == [2, 2, 2, 2, 0]
+        assert gpu.peek_wram([0xC123, 0xDFFF]).tolist() == [[33, 0]] * 4 + [[0, 0]]
+        assert trace[-1]["cycles"] == gpu.telemetry()[0]["cycles"]
+    print("PASS logged stores, per-lane cut times, tick boundaries and WRAM gather")
+
+
 def benchmark(sram: bytes):
     """Real post-continue gameplay, including host mask upload and CUDA sync."""
     assert sha256(sram).hexdigest() == CUT_HASH
@@ -347,24 +369,33 @@ def benchmark(sram: bytes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--suite", choices=("all", "parity", "unit", "benchmark"), default="all"
+        "--suite",
+        choices=("reference", "all", "parity", "unit", "benchmark"),
+        default="all",
     )
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError("Run tests with Python assertions enabled")
+    if args.suite == "reference":
+        capture_control()
+        return
+    if args.suite != "unit" and not REFERENCE.is_file():
+        parser.error(
+            "First run --suite reference with CUDA_VISIBLE_DEVICES='' outside flock"
+        )
     sram = None
     if args.suite in ("all", "unit"):
         check_matrix()
         check_regions()
         check_pool_and_cycles()
         check_interrupts()
+        check_journal()
     if args.suite in ("all", "parity"):
         sram = check_parity()
     if args.suite in ("all", "benchmark"):
         if sram is None:
-            images = []
-            replay(control_script(), on_battery=lambda _, data: images.append(data))
-            sram = images[0]
+            with np.load(REFERENCE) as cpu:
+                sram = cpu["carts"][0].tobytes()
         benchmark(sram)
 
 

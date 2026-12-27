@@ -42,6 +42,22 @@ int gb_tas_power_cycle(TasEngine *, const uint32_t *indices, uint32_t n);
 // One byte per environment: A B Select Start Right Left Up Down, least bit first.
 int gb_tas_step_frames(TasEngine *, const uint8_t *masks, uint32_t rows, uint32_t frames);
 int gb_tas_step_cycles(TasEngine *, const uint8_t *masks, uint32_t cycles);
+// Play the first n lanes with per-lane lengths (0 skips a lane). For cycles
+// rows must be 1. For frames the row stride is n.
+int gb_tas_play(TasEngine *, const uint8_t *masks, uint32_t rows, const uint32_t *lengths,
+                uint32_t n, int cycles);
+int gb_tas_peek_wram(TasEngine *, const uint32_t *addresses, uint32_t width, uint8_t *out);
+
+// One table per lane. Entry 0 holds the number of records in cycles.
+// Address 0xffff marks the end of a tick. Other addresses are SRAM offsets.
+typedef struct {
+    uint64_t cycles;
+    uint32_t frame;
+    uint16_t address;
+    uint8_t before, after;
+} TasWrite;
+int gb_tas_journal(TasEngine *, uint32_t n, uint8_t mask, uint32_t frames,
+                   uint32_t capacity, TasWrite *out);
 
 // All transfers are between different arrays. Repeated sources are allowed,
 // duplicate destinations and reads from uninitialized pool slots are rejected.

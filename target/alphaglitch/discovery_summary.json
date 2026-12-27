@@ -1,0 +1,1421 @@
+{
+  "pyboy": "2.6.1",
+  "rom_sha256": "5ca7ba01642a3b27b0cc0b5349b52792795b62d3ed977e98a09390659af96b7b",
+  "fps": 59.7275,
+  "goal": "All 15 credits entries and THE END. Stop 16 ticks after the Hall script resets for the closing save.",
+  "search": "Goal-directed menu and movement macros, MAP-Elites archive, then crossover and hold-duration mutations.",
+  "opening": {
+    "control": 5165,
+    "frames": 4125,
+    "saved": 1040,
+    "boot_frames": [
+      3297,
+      828
+    ],
+    "full_bus_checks": 4
+  },
+  "gpu_search": {
+    "trajectories": 298138,
+    "frames": 159822492,
+    "setup_frames": 4256534,
+    "setup_lanes": 1658,
+    "partial_tick_tcycles": 57355320
+  },
+  "accounting": "Completed lane ticks and branch rollouts in the recorded search. Setup replays are separate. Tests, diagnostics and verification are excluded.",
+  "gpu_all_search_ticks": 164079026,
+  "work_by_stage": {
+    "title": {
+      "trajectories": 16384,
+      "frames": 26214400,
+      "setup_frames": 0,
+      "setup_lanes": 0,
+      "partial_tick_tcycles": 0
+    },
+    "names": {
+      "trajectories": 16384,
+      "frames": 29818880,
+      "setup_frames": 13148,
+      "setup_lanes": 9,
+      "partial_tick_tcycles": 0
+    },
+    "save": {
+      "trajectories": 16384,
+      "frames": 2502030,
+      "setup_frames": 116232,
+      "setup_lanes": 36,
+      "partial_tick_tcycles": 0
+    },
+    "reboot": {
+      "trajectories": 16384,
+      "frames": 13885740,
+      "setup_frames": 124928,
+      "setup_lanes": 37,
+      "partial_tick_tcycles": 0
+    },
+    "walk": {
+      "trajectories": 65536,
+      "frames": 12934942,
+      "setup_frames": 113623,
+      "setup_lanes": 54,
+      "partial_tick_tcycles": 0
+    },
+    "party": {
+      "trajectories": 32768,
+      "frames": 10132257,
+      "setup_frames": 729272,
+      "setup_lanes": 320,
+      "partial_tick_tcycles": 0
+    },
+    "bag": {
+      "trajectories": 65536,
+      "frames": 29129536,
+      "setup_frames": 1232800,
+      "setup_lanes": 512,
+      "partial_tick_tcycles": 0
+    },
+    "door": {
+      "trajectories": 32768,
+      "frames": 3854546,
+      "setup_frames": 860566,
+      "setup_lanes": 320,
+      "partial_tick_tcycles": 0
+    },
+    "ending": {
+      "trajectories": 1152,
+      "frames": 2020480,
+      "setup_frames": 689199,
+      "setup_lanes": 256,
+      "partial_tick_tcycles": 0
+    },
+    "evolve": {
+      "trajectories": 32864,
+      "frames": 27687212,
+      "setup_frames": 13557,
+      "setup_lanes": 6,
+      "partial_tick_tcycles": 0
+    },
+    "atlas": {
+      "trajectories": 1978,
+      "frames": 1642469,
+      "setup_frames": 363209,
+      "setup_lanes": 108,
+      "partial_tick_tcycles": 57355320
+    }
+  },
+  "generations": [
+    {
+      "stage": "stairs",
+      "lanes": 32768,
+      "distinct": 9719,
+      "traps": 0,
+      "maps": {
+        "38": 16971,
+        "37": 15797
+      },
+      "survivors": 2126,
+      "archived": 4096,
+      "expanded": 96
+    },
+    {
+      "stage": "approach",
+      "lanes": 32768,
+      "distinct": 8869,
+      "traps": 0,
+      "maps": {
+        "37": 32768
+      },
+      "survivors": 3352,
+      "archived": 4096,
+      "expanded": 160
+    },
+    {
+      "stage": "switches",
+      "lanes": 32768,
+      "distinct": 31823,
+      "traps": 0,
+      "maps": {
+        "37": 29494,
+        "255": 1933,
+        "0": 1340,
+        "80": 1
+      },
+      "survivors": 1753,
+      "archived": 4096,
+      "expanded": 256
+    },
+    {
+      "stage": "inventory",
+      "lanes": 32768,
+      "distinct": 28312,
+      "traps": 0,
+      "maps": {
+        "37": 32000,
+        "0": 640,
+        "255": 128
+      },
+      "survivors": 326,
+      "archived": 4096,
+      "expanded": 192
+    },
+    {
+      "stage": "bag",
+      "lanes": 32768,
+      "distinct": 23728,
+      "traps": 313,
+      "maps": {
+        "37": 31698,
+        "1": 1036,
+        "0": 33,
+        "118": 1
+      },
+      "survivors": 434,
+      "archived": 4096,
+      "expanded": 160
+    },
+    {
+      "stage": "exit",
+      "lanes": 32768,
+      "distinct": 4389,
+      "traps": 0,
+      "maps": {
+        "118": 18407,
+        "37": 14361
+      },
+      "survivors": 1488,
+      "archived": 4096,
+      "expanded": 128
+    },
+    {
+      "stage": "oak",
+      "lanes": 1024,
+      "distinct": 234,
+      "traps": 0,
+      "maps": {
+        "118": 1024
+      },
+      "survivors": 234,
+      "archived": 234,
+      "expanded": 128
+    },
+    {
+      "stage": "credits",
+      "lanes": 128,
+      "distinct": 123,
+      "traps": 0,
+      "maps": {
+        "118": 128
+      },
+      "survivors": 123,
+      "archived": 123,
+      "expanded": 123
+    },
+    {
+      "stage": "mutate",
+      "lanes": 32768,
+      "distinct": 9856,
+      "traps": 17,
+      "maps": {
+        "0": 14739,
+        "37": 11131,
+        "118": 6500,
+        "255": 384,
+        "199": 9,
+        "1": 5
+      },
+      "survivors": 94,
+      "archived": 4096,
+      "expanded": 64
+    },
+    {
+      "stage": "mutant-oak",
+      "lanes": 64,
+      "distinct": 33,
+      "traps": 0,
+      "maps": {
+        "118": 64
+      },
+      "survivors": 33,
+      "archived": 33,
+      "expanded": 32
+    },
+    {
+      "stage": "mutant-roll",
+      "lanes": 32,
+      "distinct": 32,
+      "traps": 0,
+      "maps": {
+        "118": 32
+      },
+      "survivors": 32,
+      "archived": 32,
+      "expanded": 16
+    }
+  ],
+  "save_atlas": {
+    "sha256": "4896baa696940fe801ba8c761e9f229af6c2263895b55e4a55245d10e50bedfc",
+    "pyboy_intervals": 217,
+    "pyboy_states": 217,
+    "variants": 108,
+    "cut_times": 1289312892,
+    "stores": 555336,
+    "valid_intervals": 1870,
+    "valid_frame_intervals": 217,
+    "frame_interval_party_counts": {
+      "255": 109,
+      "0": 108
+    },
+    "subframe_only_intervals": 1653,
+    "distinct_states": 1092,
+    "distinct_batteries": 1762,
+    "subframe_only_map_ff": 3,
+    "verification": "PyBoy replay at the first frame of each tick-accessible interval. Other intervals are CUDA-only sub-frame measurements."
+  },
+  "route_units": "Cumulative frames. Swaps are [one-based source, one-based destination, frame]. Maps exclude uninitialized RAM before the bedroom.",
+  "verified": {
+    "movies": 155,
+    "archive": "route_archive.json",
+    "archive_sha256": "ed5ccc781d41319821d3acc96d82bae78991c1e8f4f9b89f95e62ea1f921e2f7",
+    "full_bus_checks": 5115,
+    "sram_images": 310,
+    "battle_free_boot1": 155,
+    "map_chains": 1,
+    "families": 6,
+    "selection": "Fastest movie per observed ordered party swaps, bag swaps and map chain."
+  },
+  "routes": [
+    {
+      "maps_by_boot": [
+        [
+          {
+            "frame": 1408,
+            "id": 38
+          }
+        ],
+        [
+          {
+            "frame": 4017,
+            "id": 38
+          },
+          {
+            "frame": 4289,
+            "id": 37
+          },
+          {
+            "frame": 5299,
+            "id": 118
+          }
+        ]
+      ],
+      "party_swaps": [
+        [
+          5,
+          10,
+          4634
+        ],
+        [
+          10,
+          11,
+          4703
+        ]
+      ],
+      "bag_swaps": [
+        [
+          30,
+          36,
+          5246
+        ]
+      ],
+      "battle_frames_boot1": 0,
+      "frames": 12766,
+      "milestones": {
+        "bedroom": 3188,
+        "party": 4568,
+        "bag": 4805,
+        "select": 5117,
+        "warp-set": 5246,
+        "hall-map": 5299,
+        "oak-walk": 5381,
+        "hall-flag": 6164,
+        "the-end": 12745,
+        "end-save": 12750
+      },
+      "credit_frames": [
+        7191,
+        7387,
+        7724,
+        7919,
+        8247,
+        8422,
+        8748,
+        9082,
+        9263,
+        9588,
+        9919,
+        10372,
+        10837,
+        12429,
+        12629
+      ],
+      "node": 29089,
+      "variant": 10,
+      "lineage": [
+        7,
+        28,
+        4130,
+        24960,
+        29056,
+        29089
+      ],
+      "boot_frames": [
+        3345,
+        9421
+      ],
+      "boot_tcycles": [
+        234441192,
+        660951596
+      ],
+      "sram_sha256": [
+        "ad43404d60ea6d6263abd881e5da8716a3a031171f78fe7d52a4b63f45a48bd0",
+        "46e0526a7aab25343b721fe01477dca7820a300435afc84fcf807f3653c88e49"
+      ],
+      "final": {
+        "cur_map": 118,
+        "x": 4,
+        "y": 2,
+        "party_count": 255,
+        "bag_count": 255,
+        "badges": 0,
+        "hof_flag": 1,
+        "text_box_id": 1,
+        "menu_cursor": 1,
+        "menu_swap": 0,
+        "save_status": 2,
+        "credits_mons": 15
+      },
+      "seconds": 213.737391,
+      "movie_sha256": "84ff90ba9a51a71a3e0604aecad440cc2bae7ba3a5ef6df23ebf3481984fc56b",
+      "full_bus_checks": 33,
+      "movie": "hof_route_best.json",
+      "family_size": 52,
+      "menu_changes": [
+        {
+          "frame": 4568,
+          "label": "party",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 0
+        },
+        {
+          "frame": 4634,
+          "label": "switch-1",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 152,
+          "bag_count": 255
+        },
+        {
+          "frame": 4703,
+          "label": "switch-2",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5117,
+          "label": "item-select",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5246,
+          "label": "warp-set",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5287,
+          "label": "door",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        }
+      ]
+    },
+    {
+      "maps_by_boot": [
+        [
+          {
+            "frame": 1408,
+            "id": 38
+          }
+        ],
+        [
+          {
+            "frame": 4017,
+            "id": 38
+          },
+          {
+            "frame": 4289,
+            "id": 37
+          },
+          {
+            "frame": 5301,
+            "id": 118
+          }
+        ]
+      ],
+      "party_swaps": [
+        [
+          9,
+          10,
+          4631
+        ],
+        [
+          10,
+          11,
+          4702
+        ]
+      ],
+      "bag_swaps": [
+        [
+          30,
+          36,
+          5246
+        ]
+      ],
+      "battle_frames_boot1": 0,
+      "frames": 12768,
+      "milestones": {
+        "bedroom": 3188,
+        "party": 4568,
+        "bag": 4802,
+        "select": 5116,
+        "warp-set": 5246,
+        "hall-map": 5301,
+        "oak-walk": 5383,
+        "hall-flag": 6166,
+        "the-end": 12747,
+        "end-save": 12752
+      },
+      "credit_frames": [
+        7193,
+        7389,
+        7726,
+        7921,
+        8249,
+        8424,
+        8750,
+        9084,
+        9265,
+        9590,
+        9921,
+        10374,
+        10839,
+        12431,
+        12631
+      ],
+      "node": 29092,
+      "variant": 10,
+      "lineage": [
+        7,
+        49,
+        4165,
+        24969,
+        29059,
+        29092
+      ],
+      "boot_frames": [
+        3345,
+        9423
+      ],
+      "boot_tcycles": [
+        234441192,
+        661092072
+      ],
+      "sram_sha256": [
+        "ad43404d60ea6d6263abd881e5da8716a3a031171f78fe7d52a4b63f45a48bd0",
+        "6e82e6eba29b5b35f19d18014022808204acfcd4fe60873e193d1ebddada923d"
+      ],
+      "final": {
+        "cur_map": 118,
+        "x": 4,
+        "y": 2,
+        "party_count": 255,
+        "bag_count": 255,
+        "badges": 0,
+        "hof_flag": 1,
+        "text_box_id": 1,
+        "menu_cursor": 1,
+        "menu_swap": 0,
+        "save_status": 2,
+        "credits_mons": 15
+      },
+      "seconds": 213.770876,
+      "movie_sha256": "bd9747fd9de1a356f702a422c18fe59281e2526178d0338eec15ddd839366af7",
+      "full_bus_checks": 33,
+      "movie": "routes/route-01.json",
+      "family_size": 42,
+      "menu_changes": [
+        {
+          "frame": 4568,
+          "label": "party",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 0
+        },
+        {
+          "frame": 4631,
+          "label": "switch-1",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 152,
+          "bag_count": 255
+        },
+        {
+          "frame": 4702,
+          "label": "switch-2",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5116,
+          "label": "item-select",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5246,
+          "label": "warp-set",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5289,
+          "label": "door",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        }
+      ]
+    },
+    {
+      "maps_by_boot": [
+        [
+          {
+            "frame": 1408,
+            "id": 38
+          }
+        ],
+        [
+          {
+            "frame": 4017,
+            "id": 38
+          },
+          {
+            "frame": 4289,
+            "id": 37
+          },
+          {
+            "frame": 5309,
+            "id": 118
+          }
+        ]
+      ],
+      "party_swaps": [
+        [
+          6,
+          10,
+          4640
+        ],
+        [
+          10,
+          11,
+          4709
+        ]
+      ],
+      "bag_swaps": [
+        [
+          30,
+          36,
+          5257
+        ]
+      ],
+      "battle_frames_boot1": 0,
+      "frames": 12776,
+      "milestones": {
+        "bedroom": 3188,
+        "party": 4570,
+        "bag": 4812,
+        "select": 5128,
+        "warp-set": 5257,
+        "hall-map": 5309,
+        "oak-walk": 5391,
+        "hall-flag": 6174,
+        "the-end": 12755,
+        "end-save": 12760
+      },
+      "credit_frames": [
+        7201,
+        7397,
+        7734,
+        7929,
+        8257,
+        8432,
+        8758,
+        9092,
+        9273,
+        9598,
+        9929,
+        10382,
+        10847,
+        12439,
+        12639
+      ],
+      "node": 29096,
+      "variant": 10,
+      "lineage": [
+        7,
+        105,
+        4235,
+        24964,
+        29063,
+        29096
+      ],
+      "boot_frames": [
+        3345,
+        9431
+      ],
+      "boot_tcycles": [
+        234441192,
+        661653876
+      ],
+      "sram_sha256": [
+        "ad43404d60ea6d6263abd881e5da8716a3a031171f78fe7d52a4b63f45a48bd0",
+        "ad99280d8f5c061962f50ee93bb8f699898cd35bc229b37202e84463c09b5f7f"
+      ],
+      "final": {
+        "cur_map": 118,
+        "x": 4,
+        "y": 2,
+        "party_count": 255,
+        "bag_count": 255,
+        "badges": 0,
+        "hof_flag": 1,
+        "text_box_id": 1,
+        "menu_cursor": 1,
+        "menu_swap": 0,
+        "save_status": 2,
+        "credits_mons": 15
+      },
+      "seconds": 213.904818,
+      "movie_sha256": "b94408c86a9b2d3705a38a330395b8fb61fb64176ca3a296417afb8d52a8e855",
+      "full_bus_checks": 33,
+      "movie": "routes/route-02.json",
+      "family_size": 16,
+      "menu_changes": [
+        {
+          "frame": 4570,
+          "label": "party",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 0
+        },
+        {
+          "frame": 4640,
+          "label": "switch-1",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 152,
+          "bag_count": 255
+        },
+        {
+          "frame": 4709,
+          "label": "switch-2",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5128,
+          "label": "item-select",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5257,
+          "label": "warp-set",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5297,
+          "label": "door",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        }
+      ]
+    },
+    {
+      "maps_by_boot": [
+        [
+          {
+            "frame": 1408,
+            "id": 38
+          }
+        ],
+        [
+          {
+            "frame": 4017,
+            "id": 38
+          },
+          {
+            "frame": 4289,
+            "id": 37
+          },
+          {
+            "frame": 5313,
+            "id": 118
+          }
+        ]
+      ],
+      "party_swaps": [
+        [
+          9,
+          10,
+          4636
+        ],
+        [
+          11,
+          10,
+          4709
+        ]
+      ],
+      "bag_swaps": [
+        [
+          30,
+          36,
+          5256
+        ]
+      ],
+      "battle_frames_boot1": 0,
+      "frames": 12779,
+      "milestones": {
+        "bedroom": 3188,
+        "party": 4570,
+        "bag": 4809,
+        "select": 5127,
+        "warp-set": 5256,
+        "hall-map": 5313,
+        "oak-walk": 5395,
+        "hall-flag": 6177,
+        "the-end": 12758,
+        "end-save": 12763
+      },
+      "credit_frames": [
+        7204,
+        7400,
+        7737,
+        7932,
+        8260,
+        8435,
+        8761,
+        9095,
+        9276,
+        9601,
+        9932,
+        10385,
+        10850,
+        12442,
+        12642
+      ],
+      "node": 29104,
+      "variant": 10,
+      "lineage": [
+        7,
+        105,
+        4235,
+        24974,
+        29071,
+        29104
+      ],
+      "boot_frames": [
+        3345,
+        9434
+      ],
+      "boot_tcycles": [
+        234441192,
+        661864620
+      ],
+      "sram_sha256": [
+        "ad43404d60ea6d6263abd881e5da8716a3a031171f78fe7d52a4b63f45a48bd0",
+        "fda85650bb14b1ab7425d8e1d5adb2c9eecea882ed9831c656c5ab1116ebb40f"
+      ],
+      "final": {
+        "cur_map": 118,
+        "x": 4,
+        "y": 2,
+        "party_count": 255,
+        "bag_count": 255,
+        "badges": 0,
+        "hof_flag": 1,
+        "text_box_id": 1,
+        "menu_cursor": 1,
+        "menu_swap": 0,
+        "save_status": 2,
+        "credits_mons": 15
+      },
+      "seconds": 213.955046,
+      "movie_sha256": "56de620bb30c135b71ffdfcf8edd29250849910278b3a8e5fc32fb7c3a774942",
+      "full_bus_checks": 33,
+      "movie": "routes/route-03.json",
+      "family_size": 22,
+      "menu_changes": [
+        {
+          "frame": 4570,
+          "label": "party",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 0
+        },
+        {
+          "frame": 4636,
+          "label": "switch-1",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 152,
+          "bag_count": 255
+        },
+        {
+          "frame": 4709,
+          "label": "switch-2",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5127,
+          "label": "item-select",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5256,
+          "label": "warp-set",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5301,
+          "label": "door",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        }
+      ]
+    },
+    {
+      "maps_by_boot": [
+        [
+          {
+            "frame": 1408,
+            "id": 38
+          }
+        ],
+        [
+          {
+            "frame": 4017,
+            "id": 38
+          },
+          {
+            "frame": 4289,
+            "id": 37
+          },
+          {
+            "frame": 5313,
+            "id": 118
+          }
+        ]
+      ],
+      "party_swaps": [
+        [
+          4,
+          10,
+          4639
+        ],
+        [
+          11,
+          10,
+          4712
+        ]
+      ],
+      "bag_swaps": [
+        [
+          30,
+          36,
+          5261
+        ]
+      ],
+      "battle_frames_boot1": 0,
+      "frames": 12779,
+      "milestones": {
+        "bedroom": 3188,
+        "party": 4569,
+        "bag": 4819,
+        "select": 5132,
+        "warp-set": 5261,
+        "hall-map": 5313,
+        "oak-walk": 5395,
+        "hall-flag": 6177,
+        "the-end": 12758,
+        "end-save": 12763
+      },
+      "credit_frames": [
+        7204,
+        7400,
+        7737,
+        7932,
+        8260,
+        8435,
+        8761,
+        9095,
+        9276,
+        9601,
+        9932,
+        10385,
+        10850,
+        12442,
+        12642
+      ],
+      "node": 29108,
+      "variant": 10,
+      "lineage": [
+        7,
+        49,
+        4165,
+        24967,
+        29075,
+        29108
+      ],
+      "boot_frames": [
+        3345,
+        9434
+      ],
+      "boot_tcycles": [
+        234441192,
+        661864456
+      ],
+      "sram_sha256": [
+        "ad43404d60ea6d6263abd881e5da8716a3a031171f78fe7d52a4b63f45a48bd0",
+        "7e85e3c1e939210e3961c659d17a164bfab6c8b532f25a1d251a2aefc95813be"
+      ],
+      "final": {
+        "cur_map": 118,
+        "x": 4,
+        "y": 2,
+        "party_count": 255,
+        "bag_count": 255,
+        "badges": 0,
+        "hof_flag": 1,
+        "text_box_id": 1,
+        "menu_cursor": 1,
+        "menu_swap": 0,
+        "save_status": 2,
+        "credits_mons": 15
+      },
+      "seconds": 213.955046,
+      "movie_sha256": "e288f5a2573ad1d051a289f6325a8ed43cb6000282f95c2bdb44e787d0d445b7",
+      "full_bus_checks": 33,
+      "movie": "routes/route-04.json",
+      "family_size": 10,
+      "menu_changes": [
+        {
+          "frame": 4569,
+          "label": "party",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 0
+        },
+        {
+          "frame": 4639,
+          "label": "switch-1",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 152,
+          "bag_count": 255
+        },
+        {
+          "frame": 4712,
+          "label": "switch-2",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5132,
+          "label": "item-select",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5261,
+          "label": "warp-set",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5301,
+          "label": "door",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        }
+      ]
+    },
+    {
+      "maps_by_boot": [
+        [
+          {
+            "frame": 1408,
+            "id": 38
+          }
+        ],
+        [
+          {
+            "frame": 4017,
+            "id": 38
+          },
+          {
+            "frame": 4289,
+            "id": 37
+          },
+          {
+            "frame": 5314,
+            "id": 118
+          }
+        ]
+      ],
+      "party_swaps": [
+        [
+          2,
+          10,
+          4636
+        ],
+        [
+          10,
+          11,
+          4707
+        ]
+      ],
+      "bag_swaps": [
+        [
+          30,
+          36,
+          5256
+        ]
+      ],
+      "battle_frames_boot1": 0,
+      "frames": 12780,
+      "milestones": {
+        "bedroom": 3188,
+        "party": 4568,
+        "bag": 4814,
+        "select": 5127,
+        "warp-set": 5256,
+        "hall-map": 5314,
+        "oak-walk": 5396,
+        "hall-flag": 6178,
+        "the-end": 12759,
+        "end-save": 12764
+      },
+      "credit_frames": [
+        7205,
+        7401,
+        7738,
+        7933,
+        8261,
+        8436,
+        8762,
+        9096,
+        9277,
+        9602,
+        9933,
+        10386,
+        10851,
+        12443,
+        12643
+      ],
+      "node": 29102,
+      "variant": 10,
+      "lineage": [
+        7,
+        49,
+        4165,
+        24965,
+        29069,
+        29102
+      ],
+      "boot_frames": [
+        3345,
+        9435
+      ],
+      "boot_tcycles": [
+        234441192,
+        661944568
+      ],
+      "sram_sha256": [
+        "ad43404d60ea6d6263abd881e5da8716a3a031171f78fe7d52a4b63f45a48bd0",
+        "74bb3dd726d3af5cece3dd62645309de3a8b02e61f623a584125b4f015bbb35c"
+      ],
+      "final": {
+        "cur_map": 118,
+        "x": 4,
+        "y": 2,
+        "party_count": 255,
+        "bag_count": 255,
+        "badges": 0,
+        "hof_flag": 1,
+        "text_box_id": 1,
+        "menu_cursor": 1,
+        "menu_swap": 0,
+        "save_status": 2,
+        "credits_mons": 15
+      },
+      "seconds": 213.971789,
+      "movie_sha256": "fcc9230f7b175b47d5a2249c7644ab7d0a74ccb1f126dad70e128a684cfe3dfa",
+      "full_bus_checks": 33,
+      "movie": "routes/route-05.json",
+      "family_size": 13,
+      "menu_changes": [
+        {
+          "frame": 4568,
+          "label": "party",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 0
+        },
+        {
+          "frame": 4636,
+          "label": "switch-1",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 152,
+          "bag_count": 255
+        },
+        {
+          "frame": 4707,
+          "label": "switch-2",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5127,
+          "label": "item-select",
+          "player_id_hex": "76db",
+          "last_map": 0,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5256,
+          "label": "warp-set",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        },
+        {
+          "frame": 5302,
+          "label": "door",
+          "player_id_hex": "00db",
+          "last_map": 118,
+          "warp_destinations": [
+            255,
+            255
+          ],
+          "owned_bits": 0,
+          "bag_count": 255
+        }
+      ]
+    }
+  ]
+}

@@ -1,29 +1,139 @@
-# AlphaGlitch Phase 1
+# AlphaGlitch
 
 The dedicated CUDA library targets DMG Pokémon Red with MBC3, 32 KiB of
 battery RAM, no RTC and sound emulation off. It runs the 256-byte DMG boot
-ROM shipped with the local PyBoy 2.6.1 package. Supply the audited file
-`red.gb` at the repository root. No save state, ROM data or battery file is
-part of this package.
+ROM shipped with the local PyBoy 2.6.1 package. Supply the audited `red.gb`
+at the repository root. The repository contains button movies, reports and
+PyBoy screenshots. All replays start at boot frame zero with empty SRAM.
 
-## Reproduce from the repository root
+## Phase 2 result
+
+The fastest verified movie lasts **12,766 ticks** (213.737391 seconds at
+59.7275 fps). The first boot runs 3,345 ticks and the second runs 9,421.
+One power cycle interrupts a save. Red then walks from the bedroom (0x26)
+to the first floor (0x25) and enters the Hall of Fame (0x76) through the
+front door. The game never loads the outdoor Pallet Town map. PyBoy observed
+zero battle frames after Continue and zero badges at the end.
+
+| Cumulative tick | Observed event |
+| ---: | --- |
+| 3,345 | Power cut after 234,441,192 T-cycles |
+| 4,289 | First floor |
+| 4,634 and 4,703 | Party switches 5 ↔ 10 and 10 ↔ 11 |
+| 5,246 | Bag switch 30 ↔ 36, copying trainer ID high byte 0x76 to wLastMap |
+| 5,299 | Hall of Fame map loads |
+| 6,164 | Oak's Hall script sets the Hall flag |
+| 7,191 | First credits entry |
+| 12,629 | Fifteenth credits entry |
+| 12,745 | THE END at full contrast |
+| 12,766 | Closing save complete after 660,951,596 T-cycles on boot 1 |
+
+Slots are one-based. The separate fastest opening reached a usable expanded
+party in 3,297 + 828 ticks, saving 1,040 ticks against the 5,165-tick
+control. The full movie uses a different opening to obtain trainer ID
+0x76DB and save at (5, 6). The first party switch expands the bag and sets
+152 Pokédex owned bits. The second clears those bits while leaving the bag
+expanded. The bag switch trades the byte at 0xD359 (trainer ID high) with
+0xD365 (last map). Both exit destinations stay 0xFF, so the house door
+looks up the new last map. The summary records these bytes before and after
+each change. These are the fastest results of this seeded,
+goal-directed search. Global optimality and historical novelty are open.
+
+### Reproduce from the repository root
+
+Replay the single winner with the independent CPU verifier. This needs the
+ROM and PyBoy 2.6.1. It works without the CUDA library or a search cache.
 
 ```sh
-blood/build_tas.sh
 CUDA_VISIBLE_DEVICES='' uv run --no-sync python tools/alphaglitch/verify_pyboy.py \
-  --write-script /tmp/alpha.json --output /tmp/alpha-report.json \
+  target/alphaglitch/hof_route_best.json --output /tmp/alpha-report.json \
   --screenshots-dir /tmp/alpha-screens
-CUDA_VISIBLE_DEVICES='' uv run --no-sync python tools/alphaglitch/verify_pyboy.py /tmp/alpha.json
-flock /tmp/t3-gb10-gpu.lock timeout 15s uv run --no-sync python tools/alphaglitch/test_parity.py --suite unit
-flock /tmp/t3-gb10-gpu.lock timeout 26s uv run --no-sync python tools/alphaglitch/test_parity.py --suite parity
-flock /tmp/t3-gb10-gpu.lock timeout 19s uv run --no-sync python tools/alphaglitch/test_parity.py --suite benchmark
+CUDA_VISIBLE_DEVICES='' uv run --no-sync python -m pytest -q tools/alphaglitch/test_search.py
 ```
 
-On the shared GB10, run the suites separately to release the lock between
-bursts. The build uses CUDA 13, C++17, `-O3 -arch=sm_121 --shared -Xcompiler -fPIC`.
-The shared object lives beside `gbxcule_tas.cu` and is ignored by Git.
+The following commands target the shared GB10. Each starts by building the
+library using CUDA 13, C++17 and `-O3 -arch=sm_121 --shared -Xcompiler -fPIC`.
+The launcher applies `flock /tmp/t3-gb10-gpu.lock timeout -k 2s 54s` to
+each build or CUDA process, releases the lock and sleeps two seconds.
+PyBoy runs separately with `CUDA_VISIBLE_DEVICES=''`.
 
-## Input and reset semantics
+```sh
+# Check all published traces and frame-accessible cuts without a new search.
+tools/alphaglitch/run_phase2.sh verify
+
+# Regenerate the Phase 1 CPU fixtures, then run unit, parity and benchmark suites.
+tools/alphaglitch/run_phase2.sh tests
+
+# Recompute the opening, SAVE atlas, archive, movies, parity and reports.
+tools/alphaglitch/run_phase2.sh search
+```
+
+All outputs live under `target/alphaglitch/`. The `search` command replaces
+the reports. Stage checkpoints live in the ignored `search/` subdirectory.
+Each GPU stage reconstructs its starting states by playing ancestor inputs.
+To resume, run the remaining stage commands in the launcher with the same
+lock, timeout and sleep. A single stage can be repeated after a timeout.
+
+* `hof_route_best.json` and `routes/route-01.json` through `route-05.json`
+  are the fastest observed representatives of six ordered swap sequences.
+* `route_archive.json` stores all 155 winning traces as parent indices and
+  shared action lists. Hold neutral after the last action through the
+  recorded endpoint. `verify_routes.py recheck` reconstructs all scripts and
+  milestone labels under `search/proof/` and checks their SHA-256 digests.
+* `hof_pyboy.json` and `hof_screens/` contain the best run's measurements
+  and screenshots. `discovery_summary.json` records branch counts, GPU work,
+  observation counts, both SRAM hashes and exact route timings.
+* `opening_best.json` is the standalone fastest opening. `save_atlas.json`
+  stores the variants, intervals and post-reboot observations.
+
+### Search and verification scope
+
+`sweep_save_atlas.py` uses 16,384 lanes (seed 2701). It searches title
+clearing, options, text, preset names, movement, SAVE and Continue timing.
+An extra START probe tests whether the overworld accepts input. The opening
+movie ends before this probe. The atlas covers 108 concrete prefixes,
+combining two player names, two rival names, three positions, three text
+speeds and three trainer ID classes (high byte 0x76, low byte 0x76 or
+control). The first 36 diverse prefixes supply the route search.
+
+Each prefix stores its raw mask bytes as zlib + base64. Hold A for the next
+170 ticks. A separate CUDA kernel records every SRAM store at retirement and
+every tick boundary. Between changed stores the entire battery is identical.
+The main save passes when the sum of bytes 0x2598 through 0x3523 inclusive is
+255 modulo 256. Each valid interval lists inclusive T-cycle bounds, any
+inclusive tick bounds, battery SHA-256 and a state index. Gaps within each
+variant's bounds fail the checksum. The sweep exhausts those bounds for the
+retained prefixes, covering 1,289,312,892 integer cut times.
+
+Each distinct interval gets a real reset followed by 850 ticks of alternating
+A and neutral. State IDs describe the recorded fields and WRAM hash. PyBoy
+checked the first tick in each of the 217 frame-accessible intervals. Of
+these, 109 yielded party count 255 and 108 yielded zero. The other 1,653
+intervals are CUDA-only sub-frame measurements. Some contain uninitialized
+0xFF flags. Those flags alone cannot establish Hall completion.
+
+`discover_hof.py` uses 32,768 lanes (seed 7302) and a 4,096-slot pool.
+It ranks trajectories by cumulative ticks, keeps the cheapest observed
+arrival per retained cell and selects diverse parents for the next beam.
+Cells include raw coordinates, menu and list state, party, bag, PC regions,
+event flags, warp data and WRAM hash. The search uses knowledge of the warp
+table, inventory layout, trainer ID and Hall script. It samples party
+switches, scrolling, SELECT swaps, tosses, waits and door approaches, then
+crosses successful prefixes and mutates button durations. This is a guided
+experiment. Every winning trajectory uses only joypad inputs and one reset.
+
+`verify_routes.py` replays every retained credits trajectory through
+`verify_pyboy.py`. The credits byte also serves as a menu and party index,
+so verification requires Oak's script, increments 1 through 15 in order and
+both rows of THE END tiles at full contrast. Playback continues 16 ticks
+after the Hall script resets to include the closing save. A separate CUDA
+replay compares registers, T-cycles and all 65,536 bus bytes at each of
+33 milestones per winner and all 32,768 SRAM bytes at each boot endpoint.
+The temporary CPU evidence files are used only for comparison.
+
+## Phase 1 engine
+
+### Input and reset semantics
 
 A script can be a JSON list such as
 `[[70,700],{"mask":0,"frames":15},{"power_cycle":true},[1,4]]`.
@@ -65,7 +175,7 @@ A fork reads one occupied slot per active environment and copies full
 machine images in a single kernel. Repeated sources are valid. Destinations
 must be unique.
 
-## Timing and telemetry
+### Timing and telemetry
 
 Frame zero starts at PC and SP zero, before the PyBoy boot ROM runs. A
 frame is one PyBoy tick. VBlank requests an interrupt at LY 144. The
@@ -88,7 +198,7 @@ D747 through D886 inclusive and computes FNV-1a-64 over CC00–CC3F followed
 by D000–D886. The WRAM hash is a search feature. Use the complete machine
 image for bit-exact comparisons.
 
-## Verification scope
+### Verification scope
 
 The control test checks PC, SP, AF, BC, DE, HL, cycles and 12 game fields
 on every one of 5,165 ticks and at both frame-zero states. It compares the

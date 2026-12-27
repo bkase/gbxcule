@@ -587,8 +587,8 @@ D U read_offset(U op, U imm) {
 
 // Only cycle stepping or a previously interrupted operation needs the
 // suspend path. Frame stepping keeps the decoder and clocks in registers.
-template <bool precise>
-D void operation(Hot &s, const Bus &bus, Pending &saved, U budget) {
+template <bool precise, typename Access>
+D void operation(Hot &s, const Access &bus, Pending &saved, U budget) {
     Store store;
     Cpu after = s;
     U tail = 0, delay = 0, instruction = 0, code = 0, head = 0;
@@ -690,9 +690,12 @@ D void buttons(Hot &s, U mask) {
 }
 
 template <bool by_cycles>
-__global__ void emulate(Machine *machines, Cartridge cart, U count, const B *masks, U stride, U amount) {
+__global__ void emulate(Machine *machines, Cartridge cart, U count, const B *masks, U stride,
+                        U amount, const U *lengths = nullptr) {
     U id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id >= count) return;
+    if (lengths) amount = lengths[id];
+    if (!amount) return;
     Machine &m = machines[id];
     Hot s = m.cpu;
     if (s.trapped) return;
@@ -721,6 +724,58 @@ __global__ void emulate(Machine *machines, Cartridge cart, U count, const B *mas
     }
     if (s.trapped) record_pc(s, s.pc, false);
     m.cpu = s;
+}
+
+// Logging is compiled out of the main emulator. The precise scheduler
+// publishes battery stores at retirement, including writes on a tick edge.
+struct JournalBus : Bus {
+    TasWrite *out;
+    U capacity;
+    mutable U used;
+
+    D void append(const Hot &s, uint16_t address, B before, B after) const {
+        if (++used < capacity) out[used] = {s.cycles, s.frame, address, before, after};
+    }
+    D void commit(Hot &s, Store st) const {
+        while (st.count--) {
+            U a = word(st.addr);
+            if (a >= 0xa000 && a < 0xc000 && s.enabled && s.ram_bank < 4) {
+                U offset = s.ram_bank * 8192 + (a & 8191);
+                append(s, offset, cart[offset], lo(st.data));
+            }
+            write(s, a, st.data);
+            st.addr += st.step;
+            st.data >>= 8;
+        }
+    }
+};
+
+__global__ void journal(Machine *machines, Cartridge game, U n, B mask, U frames,
+                        U capacity, TasWrite *records) {
+    U i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    Machine &m = machines[i];
+    Hot s = m.cpu;
+    JournalBus bus{{game, m.ram, m.cart}, records + size_t(i) * capacity, capacity, 0};
+    buttons(s, mask);
+    if (s.halted && (s.ie & s.irq & 31) && m.pending.tail && m.pending.after.halted)
+        m.pending = {};
+    U first = s.frame;
+    while (!s.trapped && s.frame - first < frames) {
+        U frame = s.frame;
+        do {
+            operation<true>(s, bus, m.pending, ~0u);
+        } while (!s.trapped && frame == s.frame);
+        if (frame != s.frame) bus.append(s, 0xffff, 0, 0);
+    }
+    bus.out[0] = {bus.used, 0, 0, 0, 0};
+    if (s.trapped) record_pc(s, s.pc, false);
+    m.cpu = s;
+}
+
+__global__ void peek_wram(const Machine *machines, const U *addresses, U width, B *out) {
+    for (U j = threadIdx.x; j < width; j += blockDim.x)
+        out[blockIdx.x * width + j] = machines[blockIdx.x].ram[WRAM + addresses[j] - 0xc000];
 }
 
 __global__ void reset(Machine *machines, const U *indices, const B *cart, U rows, bool keep) {
@@ -951,6 +1006,44 @@ extern "C" int gb_tas_step_cycles(TasEngine *h, const B *masks, U cycles) {
     emulate<true><<<(h->count + 127) / 128, 128, 0, h->stream>>>(
         h->machines, h->game, h->count, h->scratch, 0, cycles);
     return h->finish();
+}
+extern "C" int gb_tas_play(TasEngine *h, const B *masks, U rows, const U *lengths, U n, int cycles) {
+    if (!h || !n || n > h->count || !masks || !lengths || !rows || (cycles && rows != 1))
+        return cudaErrorInvalidValue;
+    if (rows != 1 && *std::max_element(lengths, lengths + n) > rows) return cudaErrorInvalidValue;
+    size_t bytes = size_t(n) * rows;
+    CHECK(h->reserve(bytes));
+    CHECK(h->upload(h->scratch, masks, bytes));
+    CHECK(h->upload(h->indices, lengths, n * sizeof(U)));
+    if (cycles)
+        emulate<true><<<(n + 127) / 128, 128, 0, h->stream>>>(
+            h->machines, h->game, n, h->scratch, 0, 0, h->indices);
+    else
+        emulate<false><<<(n + 127) / 128, 128, 0, h->stream>>>(
+            h->machines, h->game, n, h->scratch, rows == 1 ? 0 : n, 0, h->indices);
+    return h->finish();
+}
+extern "C" int gb_tas_peek_wram(TasEngine *h, const U *addresses, U width, B *out) {
+    if (!h || !addresses || !width || width > 8192 || !out) return cudaErrorInvalidValue;
+    for (U j = 0; j < width; ++j)
+        if (addresses[j] < 0xc000 || addresses[j] >= 0xe000) return cudaErrorInvalidValue;
+    size_t bytes = size_t(h->count) * width, offset = sizeof(U) * width;
+    CHECK(h->reserve(bytes + offset));
+    CHECK(h->upload(h->scratch, addresses, offset));
+    peek_wram<<<h->count, 64, 0, h->stream>>>(h->machines, reinterpret_cast<U *>(h->scratch),
+                                             width, h->scratch + offset);
+    CHECK(cudaGetLastError());
+    return h->download(out, h->scratch + offset, bytes);
+}
+extern "C" int gb_tas_journal(TasEngine *h, U n, B mask, U frames, U capacity, TasWrite *out) {
+    if (!h || !n || n > h->count || !frames || !capacity || !out) return cudaErrorInvalidValue;
+    size_t bytes = size_t(n) * capacity * sizeof(TasWrite);
+    CHECK(h->reserve(bytes));
+    CHECK(cudaMemsetAsync(h->scratch, 0, bytes, h->stream));
+    journal<<<(n + 31) / 32, 32, 0, h->stream>>>(h->machines, h->game, n, mask, frames,
+                                                  capacity, reinterpret_cast<TasWrite *>(h->scratch));
+    CHECK(cudaGetLastError());
+    return h->download(out, h->scratch, bytes);
 }
 extern "C" int gb_tas_telemetry(TasEngine *h, TasTelemetry *out) {
     if (!h || !out) return cudaErrorInvalidValue;
