@@ -12,6 +12,7 @@ from gbxcule.core.state_io import load_pyboy_state
 from gbxcule.rl.blood_cuda import (
     LIBRARY,
     fused_gae,
+    launch,
     packed2bpp_to_bf16,
     ppo_gradient,
     sample_logprob,
@@ -50,6 +51,30 @@ def buffers(n):
         torch.empty(n, device="cuda"),
         torch.empty(n, device="cuda", dtype=torch.bool),
     )
+
+
+def test_packed_against_full_scanlines():
+    # Reconstruct both from exactly the same memory. Exercise the tile
+    # wrap, every scroll phase, window splits, OAM priority ties, flips,
+    # the ten-sprite limit, and the two sprite heights.
+    env = BloodPokeredParcelEnv("red.gb", START, 1)
+    pixels, senses, *_ = buffers(1)
+    env.reset(pixels, senses)
+    ram = env.ram[0]
+    io = ram[16640:]
+    gen = torch.Generator(device="cuda").manual_seed(7159)
+    ram.random_(0, 256, generator=gen)
+    for phase in range(8):
+        for window in (0, 32):
+            io[64] = 0x83 | (phase << 2) | window
+            io[67] = 248 + phase
+            io[74] = 2
+            io[75] = 7 + phase
+            ram[16384:16544:4] = 72
+            ram[16385:16545:4] = 9 + phase
+            launch("render", env.live.handle, pixels)
+            frame = env.start_recording()
+            assert torch.equal(unpack_2bpp_u8(pixels).view(72, 80), frame[::2, ::2])
 
 
 def test_unpack_all_shades():

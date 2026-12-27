@@ -63,6 +63,18 @@ def test_lowered_diamond_and_guards():
     loop = Graph(bytes.fromhex("18 fe").ljust(16384, b"\0"), 0, (0,), ((0, 2),))
     with pytest.raises(ValueError, match="unbudgeted backedge"):
         Emitter(loop).dag(0)
+    with pytest.raises(ValueError, match="unbudgeted backedge"):
+        Emitter(loop).dag(0, exits={0: "checked"})
+    loop = Graph(bytes.fromhex("18 fe").ljust(16384, b"\0"), 0, (0,), ((0, 2),), (0,))
+    body = Emitter(loop).dag(0, exits={0: "checked"})
+    assert "left-dt <= 12" in body and "s.pc=0; goto checked;" in body
+    # CALL NZ pushes only on the taken arm. The fallthrough RET costs
+    # 12+16 ticks, longer than the taken CALL's 24 ticks.
+    call = Graph(bytes.fromhex("c4 00 10 c9").ljust(16384, b"\0"), 0, (0,), ((0, 4),))
+    body = Emitter(call).dag(0)
+    assert "left-dt <= 28" in body and "if (condition(s,0)) red_push(s,w,0x3);" in body
+    with pytest.raises(ValueError, match="conditional CALL"):
+        Emitter(call).dag(0, calls={0x1000: ("s.sp+=2;", 16)})
     reti = Graph(bytes([0xD9]).ljust(16384, b"\0"), 0, (0,), ((0, 1),))
     with pytest.raises(ValueError, match="RETI"):
         Emitter(reti).dag(0)
@@ -93,6 +105,37 @@ def test_offline_profile(tmp_path, monkeypatch, capsys):
     profile_sm83.report(samples, {})
     raw_scalar = json.loads(capsys.readouterr().out.splitlines()[0])
     assert raw_scalar["top"][0]["entry"] == "00:4000"
+
+
+def test_offline_warps(tmp_path, monkeypatch, capsys):
+    # Two SMs, including a partial trailing warp which retires last.
+    rows = np.array(
+        [
+            [
+                (100, 180, 2, 0, 2, 8, 1, 2),
+                (100, 190, 2, 0, 0, 5, 4, 2),
+                (125, 200, 1, 1, 1, 20001, 1, 3),
+            ]
+        ],
+        dtype=profile_sm83.WARP_DTYPE,
+    )
+    path = tmp_path / "sample.npz"
+    np.savez(path, warps=rows)
+    monkeypatch.setattr("sys.argv", ["profile_sm83", "--report", str(path)])
+    profile_sm83.main()
+    _, trace = map(json.loads, capsys.readouterr().out.splitlines())
+    assert trace["sms"] == trace["warps"] == 2
+    assert trace["last_warp_start_percent"] == 25
+    assert trace["mean_idle_tail_percent"] == 5
+    assert trace["above_20k"] == 1
+    assert trace["last_warp_mean_max_scalar"] == 20001
+    assert trace["longest_warp"] == dict(
+        decision=1, sm=2, warp=0, lanes=2, max_scalar=8, env=2
+    )
+    assert trace["most_scalar"] == dict(decision=1, warp=1, env=1, scalar=20001)
+    rows[0, 1]["id"] = 2
+    with pytest.raises(ValueError, match="environment order"):
+        profile_sm83.report_warps(rows)
 
 
 def test_rom_guard(tmp_path):

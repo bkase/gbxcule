@@ -2,13 +2,15 @@
 
 from .emit import Emitter
 from .extra import audio, input_rng, overworld, predef
+from .frame import connections, frame, moving_tiles, overworld_loop, scripts
 from .handler import continuation
 from .isa import Graph, cost, decode, fetch
 from .maps import maps, movement
 from .notes import notes, pitch
 from .stream import streams
+from .tail import battle, clears, divide, scale, scans, transitions
 from .unpack import unpack
-from .wait import glyph, menu, text
+from .wait import glyph, input_waits, menu, text
 
 
 class Regions:
@@ -83,10 +85,48 @@ class Regions:
     goto slot;""",
             guard,
         )
+        # Empty slots advance by 16 without touching OAM. Keep the last
+        # slot for the normal exit through the variable-length clear.
+        empty, retired = g.measure(0x4B21, 0x4B21, 0x4B2A, 0x4BB3)
+        # Prove the two layouts and the four consecutive tile IDs. The
+        # low bit is set only on the last tile, where BIT sees carry
+        # cleared by the priority OR. No intermediate store can alias.
+        for j in range(6):
+            tiles = fetch(self.rom, (0x4080 + 4 * j, 1), 4)
+            assert all(n == tiles[0] + i for i, n in enumerate(tiles))
+        for flip in (0, 1):
+            layout = fetch(self.rom, (0x4098 + 12 * flip, 1), 12)
+            for j in range(4):
+                assert tuple(layout[j * 3 : j * 3 + 3]) == (
+                    j // 2 * 8,
+                    ((j & 1) ^ flip) * 8,
+                    flip * 32 + (0, 0, 2, 3)[j],
+                )
+
+        def batch(*arms):
+            total = [
+                g.measure(
+                    0x4B6C,
+                    0x4BAD if j == 3 else 0x4B6C,
+                    *arms,
+                    *((0x4B9E,) if j < 2 else ()),
+                    *((0x4BA8,) if j < 3 else ()),
+                )
+                for j in range(4)
+            ]
+            dt, ic = map(sum, zip(*total, strict=True))
+            assert dt <= 1320
+            return f"dt+={dt}; ic+={ic};"
+
         self.add(
             0x4B21,
             "slot",
             f"""
+    #pragma unroll 1
+    while (s.a<240 && left-dt>{empty} && !w[0x100+s.a]) {{
+        io[0x8f]=s.a; set_pair(s,1,0xc100+s.a); s.a+=16; s.f=N;
+        ic+={retired}; dt+={empty};
+    }}
     if (left-dt <= 600) goto finish;
     {b(0x4B21, 0x4B2D)}
     if ({test(0x4B2A)}) goto next_slot;
@@ -111,6 +151,23 @@ class Regions:
     s.sp += 2;
     {b(0x4B67, 0x4B6C)}
     s.pc = 0x4b6c;
+    U dest=lo(s.bcde>>16);
+    if (left-dt>1320 && !(dest&3)) {{
+        U flip=s.hl==0x40a4, index=w[0x15cd]>>4, first=__ldg(bus.v.rom+word(s.bcde));
+        if (index==11) {{ {batch()} }} else {{ {batch(0x4B88)} }}
+        first+=index==11 ? 124 : 12*index;
+        #pragma unroll
+        for (U j=0;j<4;++j) {{
+            U y=lo(io[0x92]+16+(j>>1)*8), x=lo(io[0x91]+8+((j&1)^flip)*8);
+            U attr=flip*32 | (j<2 ? 0 : io[0x94]|j);
+            *reinterpret_cast<U *>(w+0x300+lo(dest+4*j))=
+                y|(x<<8)|(lo(first+j)<<16)|(attr<<24);
+        }}
+        s.hl+=12; s.a=io[0x90]=lo(dest+16); s.f=H;
+        s.bcde=((0xc300|s.a)<<16)|(word(s.bcde)+4);
+        red_push(s,w,word(s.bcde)); s.sp+=2;
+        goto next_slot;
+    }}
     goto tile;""",
             guard,
         )
@@ -222,23 +279,56 @@ class Regions:
                     "else if (s.sp<0x8000 && !(s.rom1&16383) && s.rom1<=0xfc000 "
                     f"&& (s.sp&16383)<=16384-{nbytes}) src = bus.rom(s,s.sp);"
                 )
-            restore = ""
+            saved_sp = (
+                "io[0xbf]>=0xd8 && io[0xbf]<0xe0 && (io[0xbf]!=0xdf || io[0xc0]!=255)"
+            )
             if bg:
-                restore = (
-                    "if (io[0xbf]>=0xd8 && io[0xbf]<0xe0 && "
-                    "(io[0xbf]!=0xdf || io[0xc0]!=255)) goto bg_restore;"
+                restore = f"if ({saved_sp}) goto bg_restore;"
+            else:
+                setup, stop, resume = (
+                    (0x1E06, 0x1E5E, 0x204E) if dup else (0x1E62, 0x1EBE, 0x204B)
                 )
+                begin = self.graph(f"setup_{start:x}", (setup,), ((setup, start),))
+                done = self.graph(f"restore_{start:x}", (end,), ((end, stop),))
+                self.add(
+                    setup,
+                    f"setup_{start:x}",
+                    Emitter(begin).dag(setup, exits={start: label}),
+                )
+                self.add(
+                    end,
+                    f"restore_{start:x}",
+                    Emitter(done).dag(
+                        end,
+                        on_ret=f"""
+                    if (s.pc=={resume} && s.sp>=0xd810) goto call_{resume:x};
+                    goto finish;""",
+                    ),
+                    saved_sp,
+                )
+                restore = f"if ({saved_sp}) goto restore_{start:x};"
             write = "dst[j] = value;"
             if dup:
                 write = (
                     "dst[j*2] = __byte_perm(value,0,0x1100); "
                     "dst[j*2+1] = __byte_perm(value,0,0x3322);"
                 )
+            source = "value = reinterpret_cast<const U *>(src)[j];"
+            if not bg:
+                # ROM, WRAM and SRAM windows are aligned. The final aligned
+                # word can straddle the end of the row but not its window.
+                rom_source += f"""
+        else if (s.sp-0xa000<=8192-{nbytes} && red_window(bus,s.sp))
+            src=red_window(bus,s.sp);"""
+                source = """
+            const U *words=reinterpret_cast<const U *>(src-(s.sp&3));
+            U next=(s.sp&3) ? words[j+1] : 0;
+            value=__funnelshift_rc(words[j],next,8*(s.sp&3));"""
             self.add(
                 start,
                 label,
                 f"""
-    while (left-dt > {step} && !((s.sp|s.hl)&3) &&
+    while (left-dt > {step} && !(({"s.sp|" if bg else ""}s.hl)&3) &&
            s.hl-0x8000 <= 8192-{dest} && lo(s.hl) <= 256-{dest}) {{
         const B *src;
         if (s.sp-0xc000 <= 8192-{nbytes}) src = w+(s.sp-0xc000);
@@ -248,7 +338,7 @@ class Regions:
         U value;
         #pragma unroll
         for (U j=0; j<{nbytes // 4}; ++j) {{
-            value = reinterpret_cast<const U *>(src)[j];
+            {source}
             {write}
         }}
         s.sp += {nbytes};
@@ -350,9 +440,14 @@ class Regions:
                 name,
                 f"""
     U cmp = {rhs};
-    U n = min(left-1,455-s.dot)/{step};
-    if (!n || cmp==s.ly) goto finish;
-    s.a = s.ly; alu(s,7,cmp);
+    // Each comparison observes LY at the *start* of its iteration.
+    // Stop at the first matching scanline, even across the 153 -> 0 wrap.
+    U lines = cmp>=154 ? 154 : cmp>=s.ly ? cmp-s.ly : cmp+154-s.ly;
+    if (!lines) goto finish;
+    U n = min(left-1, lines*456-s.dot+{step}-1)/{step};
+    if (!n) goto finish;
+    U ly = s.ly+(s.dot+(n-1)*{step})/456;
+    s.a = ly>=154 ? ly-154 : ly; alu(s,7,cmp);
     dt = n*{step}; ic = n*{len(body)};
     goto finish;""",
                 "s.rom1 == 0x3c000" if bank else "",
@@ -419,12 +514,16 @@ class Regions:
             test = self.graph(f"test_{target:x}", (target,), ((target, target + 4),))
             assert [i.op for i in test.nodes.values()] == [0xF0, 0xA7, 0xC8]
             active = "goto finish;"
+            if pc == 0x2048:
+                active = "goto setup_1e7d;"
+            if pc == 0x204B:
+                active = "goto setup_1e21;"
             if pc == 0x204E:
                 move = self.graph("moving_tiles", (0x1EC2,), ((0x1EC2, 0x1ECA),))
                 active = f"""
         if (left-dt<=80) goto finish;
         {Emitter(move).block(0x1EC2, 0x1ECA)}
-        if (!(s.f&C)) {{s.pc=0x1eca; goto finish;}}
+        if (!(s.f&C)) {{s.pc=0x1eca; goto animate;}}
         """
             self.add(
                 pc,
@@ -520,3 +619,15 @@ class Regions:
         maps(self)
         movement(self)
         unpack(self)
+        frame(self)
+        moving_tiles(self)
+        overworld_loop(self)
+        divide(self)
+        scans(self)
+        scripts(self)
+        input_waits(self)
+        clears(self)
+        transitions(self)
+        battle(self)
+        scale(self)
+        connections(self)

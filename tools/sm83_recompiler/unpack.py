@@ -16,7 +16,7 @@ def unpack(r):
     g = r.graph(
         "unpack",
         (0x2580, 0x25C4, 0x2670),
-        ((0x2580, 0x2595), (0x25C4, 0x25F6), (0x2649, 0x269F)),
+        ((0x2580, 0x2595), (0x25C4, 0x2630), (0x2897, 0x28A6), (0x2649, 0x269F)),
         cuts=(0x2580, 0x25C4, 0x2670),
     )
 
@@ -76,7 +76,8 @@ def unpack(r):
     #pragma unroll 1
     while (left-dt>1200) {{
         U ptr=p[13]+256*p[14], offset=p[7], next=lo(p[2]+1), height=p[4];
-        if (offset>3 || ptr-0xa000>=8192 || next==height) break;
+        if (offset>3 || ptr-0xa000>=8192 ||
+            (next==height && !offset && lo(p[1]+8)==p[3])) break;
         bool run=s.pc==0x25c4;
         U pair_bits=0;
         if (!run) {{
@@ -109,15 +110,29 @@ def unpack(r):
         ic+=offset==0 ? {writes[0][1]} : offset==1 ? {writes[1][1]} :
             offset==2 ? {writes[2][1]} : {writes[3][1]};
         s.hl=ptr; put(s,0,height);
-        p[2]=next;
-        s.a=p[13]=lo(ptr+1);
-        if (s.a) {{
-            {charge(0x25D8, 0x25EE, 0x25ED)}
+        if (next==height) {{
+            p[2]=0;
+            if (offset) {{
+                {charge(0x25D8, 0x2610, 0x25E1)}
+                p[7]=offset-1; s.f=N|zflag(offset-1);
+                s.hl=0xd0b0; p[13]=p[15]; s.a=p[14]=p[16];
+            }} else {{
+                {charge(0x25D8, 0x28A6, 0x25E1, 0x25FE)}
+                p[7]=3; p[1]+=8; put(s,0,p[1]);
+                s.a=p[3]; alu(s,7,p[1]);
+                ++s.hl; p[13]=p[15]=lo(s.hl); s.a=p[14]=p[16]=s.hl>>8;
+            }}
         }} else {{
-            {charge(0x25D8, 0x25F6)}
-            s.a=++p[14];
+            p[2]=next;
+            s.a=p[13]=lo(ptr+1);
+            if (s.a) {{
+                {charge(0x25D8, 0x25EE, 0x25ED)}
+            }} else {{
+                {charge(0x25D8, 0x25F6)}
+                s.a=++p[14];
+            }}
+            s.f=zflag(s.a)|((s.a&15) ? 0 : H)|(next<height ? C : 0);
         }}
-        s.f=zflag(s.a)|((s.a&15) ? 0 : H)|(next<height ? C : 0);
         if (run) {{
             s.bcde-=1u<<16;
             s.a=get(s,2);
@@ -134,6 +149,7 @@ def unpack(r):
     goto finish;""",
         guard,
     )
+    runs(r, bit, rom)
     differential(r, guard)
     merge(r, guard)
 
@@ -282,6 +298,64 @@ def merge(r, guard):
     ic=n*(flip ? {len(flipped)} : {len(normal)});
     dt=n*step-(s.a==pos ? 4 : 0);
     if (s.a==pos) s.pc=0x281f;
+    goto finish;""",
+        guard,
+    )
+
+
+def runs(r, bit, rom):
+    # The length prefix has a unary part followed by C+1 payload bits.
+    # Keep the two loops interruptible at every read. Refills can overwrite
+    # HL, B and the slot below each call, but not the saved table word.
+    g = r.graph("zero_length", (0x2595,), ((0x2595, 0x25C4),), cuts=(0x2597, 0x25B2))
+    charge = Emitter(g).charge
+    assert g[0x25A2].imm == 0x269F and g[0x2597].target == g[0x25B2].target == 0x2670
+    guard = "s.sp>=0xd808 && s.sp<=0xdffe"
+    r.entries[0x2597] = (guard, "zero_length")
+    r.add(
+        0x25B2,
+        "zero_length",
+        f"""
+    B *p=w+0x10a0;
+    #pragma unroll 1
+    while (left-dt>600 && !({rom})) {{
+        bool unary=s.pc==0x2597;
+        red_push(s,w,unary ? 0x259a : 0x25b5);
+        {bit}
+        s.sp+=2;
+        U c=lo(s.bcde);
+        if (unary) {{
+            if (s.a) {{
+                {charge(0x2597, 0x2597)}
+                put(s,1,lo(c+1));
+                s.f=zflag(lo(c+1))|((c&15)==15 ? H : 0);
+            }} else {{
+                {charge(0x2597, 0x25B2, 0x259B, 0x25A7)}
+                U offset=lo(2*c), addr=0x269f+offset;
+                if (offset>96) ++ic;
+                s.a=__ldg(bus.v.rom+addr);
+                red_push(s,w,s.a|(__ldg(bus.v.rom+addr+1)<<8));
+                s.hl=addr+1; set_pair(s,1,0); put(s,1,lo(c+1));
+                s.f=zflag(lo(c+1))|((c&15)==15 ? H : 0)|(offset>96 ? C : 0);
+                s.pc=0x25b2;
+            }}
+        }} else {{
+            s.a|=get(s,3); put(s,1,lo(c-1));
+            U value=(s.bcde>>16)|s.a;
+            if (c!=1) {{
+                {charge(0x25B2, 0x25B2)}
+                set_pair(s,1,value<<1);
+                s.f=zflag(get(s,2))|((value>>11)&C);
+            }} else {{
+                {charge(0x25B2, 0x25C4, 0x25B8)}
+                U base=red_pop(s,w), sum=base+value;
+                s.hl=word(sum); set_pair(s,1,s.hl);
+                s.f=Z|((sum>>12)&C)|(((base^value^sum)&4096)>>7);
+                s.pc=0x25c4;
+                break;
+            }}
+        }}
+    }}
     goto finish;""",
         guard,
     )

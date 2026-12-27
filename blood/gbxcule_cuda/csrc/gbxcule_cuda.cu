@@ -1225,11 +1225,40 @@ D void observe(const Hot &s, const B *w, float *out, GbSchedule plan) {
 __device__ unsigned long long red_samples[4][0x110000];
 #endif
 
+#if GBXCULE_SM83_WARPS
+// Diagnostic launches only. Read after each decision, with no concurrent
+// launches. Slot order is physical, id is the logical environment index.
+struct WarpSample {
+    Wide start, end;
+    U sm, warp, id, scalar, prefixes, sleeps;
+};
+__device__ WarpSample red_warps[65536];
+D Wide timestamp_ns() {
+    Wide time;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(time));
+    return time;
+}
+#endif
+
 template <bool live = false, bool compiled = false>
 __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *order, U lanes = 32) {
     U id = blockIdx.x * blockDim.x + threadIdx.x;
     if constexpr (live) {
         U lane = id & 31;
+#if GBXCULE_STATIC_RECOMPILER && defined(GBXCULE_RL)
+        if constexpr (compiled) {
+            // Sample the same 32 adjacent pairs in every full warp before
+            // masking. Stable sorting leaves long runs of nearby logical
+            // IDs when many machines share a key. Use narrower warps then
+            // to limit the cost of an occasional divergent lane. All warps
+            // read only the immutable permutation, so they agree on stride.
+            if (order && v.count >= 64) {
+                U j = lane * (v.count >> 5);
+                U nearby = __ballot_sync(0xffffffff, order[j + 1] - order[j] < (v.count >> 6));
+                if (__popc(nearby) < 16) lanes = min(16u, (v.count + 2047) / 2048);
+            }
+        }
+#endif
         if (lane >= lanes) return;
         id = (id >> 5) * lanes + lane;
     }
@@ -1242,6 +1271,10 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
         v.has_rtc = 0;
         v.cart_size = 32768;
     }
+#if GBXCULE_SM83_WARPS
+    U scalar = 0, prefixes = 0, sleeps = 0;
+    Wide start = timestamp_ns();
+#endif
     Hot s;
     Planes cold{v.planes + id, v.count};
     cold.hot<false>(s);
@@ -1277,6 +1310,7 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
                 // straddle one accounting boundary. Its strict LCD deadline
                 // caps it at less than FRAME. Retirement below counts the wrap.
                 cycles = red_step(s, bus, done + 1 < plan.frames && done + 1 != plan.release);
+                halts += !was_halted && s.halted;
                 // The tag alone is just a filter. Preserve it across calls
                 // so a scalar wait can still start a trial on its next JR.
                 if (cycles && s.trial_sp) s.trial_sp = s.tag = 0;
@@ -1284,6 +1318,13 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
 #endif
 #if GBXCULE_SM83_PROFILE
             U row = cycles ? 2 : 0;
+#endif
+#if GBXCULE_SM83_WARPS
+            if constexpr (compiled) {
+                scalar += !was_halted && !cycles;
+                prefixes += cycles != 0;
+                sleeps += was_halted;
+            }
 #endif
             if (was_halted)
                 cycles = sleep_ticks(s);
@@ -1380,6 +1421,14 @@ __global__ void emulate(Device v, const B *actions, GbSchedule plan, const U *or
     }
 #endif
     cold.hot<true>(s);
+#if GBXCULE_SM83_WARPS
+    if constexpr (compiled) {
+        U sm, warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+        asm volatile("mov.u32 %0, %%smid;" : "=r"(sm));
+        U slot = warp * lanes + (threadIdx.x & 31);
+        if (slot < 65536) red_warps[slot] = {start, timestamp_ns(), sm, warp, id, scalar, prefixes, sleeps};
+    }
+#endif
     if constexpr (!live) observe(s, bus.ram + WRAM, v.out + id * 33, plan);
 }
 
@@ -1437,31 +1486,72 @@ template <bool packed> __global__ void render(Device v) {
             sprite = (sprite & 0xff000000) | (lo(sprite >> 8) << 16) | tile_row(ram, tile, row);
         }
     }
-    U result = 0;
+    if constexpr (packed) {
+        U x = lane * 8, shade[4], best[4], bg[4];
+        // The four samples span at most two background tiles. Lane
+        // 20 supplies lane 19's neighbor across a horizontal scroll.
+        // Keep the per-pixel calculation when a window can split a tile.
+        U bits = 0;
+        bool window = (l.lcdc & 32) && y >= l.wy && l.wx <= 165;
+        if (!window && (l.lcdc & 1)) {
+            U sy = lo(y + l.scy), sx = lo(x + l.scx);
+            U map = (l.lcdc & 8 ? 0x1c00 : 0x1800) + (sy >> 3) * 32;
+            U tile = ram[map + (sx >> 3)];
+            if (!(l.lcdc & 16) && tile < 128) tile += 256;
+            bits = reinterpret_cast<const uint16_t *>(ram)[tile * 8 + (sy & 7)];
+            U next = __shfl_down_sync(mask, bits, 1);
+            U shift = l.scx & 7;
+            bits = ((bits << shift) & (0x0101u * lo(255 << shift))) |
+                   ((next >> (8 - shift)) & (0x0101u * ((1 << shift) - 1)));
+        }
 #pragma unroll
-    for (U i = 0; i < (packed ? 4 : 5); ++i) {
-        U x = packed ? lane * 8 + i * 2 : lane + i * 32;
-        U bg = background(l, ram, x, y);
-        U base = l.lcdc & 1 ? (l.bgp >> (2 * bg)) & 3 : 0;
-        U shade = base, best = 255;
+        for (U i = 0; i < 4; ++i) {
+            bg[i] = window ? background(l, ram, x + 2 * i, y) : color(bits, 7 - 2 * i);
+            shade[i] = l.lcdc & 1 ? (l.bgp >> (2 * bg[i])) & 3 : 0;
+            best[i] = 255;
+        }
+        // Broadcast each sprite once. A nontransparent pixel wins
+        // priority even if its behind-BG flag then hides its color.
         for (U j = 0; j < count; ++j) {
             U obj = __shfl_sync(mask, sprite, j);
-            U sx = lo(obj >> 16), attr = obj >> 24, px = x + 8 - sx;
-            if (px < 8 && sx < best) {
-                U c = color(obj, attr & 32 ? px : 7 - px);
-                if (c) {
-                    best = sx;
-                    U palette = attr & 16 ? l.obp1 : l.obp0;
-                    shade = (attr & 128) && bg ? base : (palette >> (2 * c)) & 3;
+            U sx = lo(obj >> 16), attr = obj >> 24;
+            if (sx - x - 1 >= 14) continue; // sx is the right edge, exclusive
+            U palette = attr & 16 ? l.obp1 : l.obp0;
+#pragma unroll
+            for (U i = 0; i < 4; ++i) {
+                U px = x + 2 * i + 8 - sx;
+                U c = color(obj, (px & 7) ^ (attr & 32 ? 0 : 7));
+                if (px < 8 && sx < best[i] && c) {
+                    best[i] = sx;
+                    U base = (l.bgp >> (2 * bg[i])) & 3;
+                    shade[i] = (attr & 128) && bg[i] ? base : (palette >> (2 * c)) & 3;
                 }
             }
         }
-        if constexpr (packed)
-            result |= shade << (2 * i);
-        else
+        if (lane < 20)
+            v.packed[line * 20 + lane] = shade[0] | (shade[1] << 2) | (shade[2] << 4) | (shade[3] << 6);
+    } else {
+#pragma unroll
+        for (U i = 0; i < 5; ++i) {
+            U x = lane + i * 32;
+            U bg = background(l, ram, x, y);
+            U base = l.lcdc & 1 ? (l.bgp >> (2 * bg)) & 3 : 0;
+            U shade = base, best = 255;
+            for (U j = 0; j < count; ++j) {
+                U obj = __shfl_sync(mask, sprite, j);
+                U sx = lo(obj >> 16), attr = obj >> 24, px = x + 8 - sx;
+                if (px < 8 && sx < best) {
+                    U c = color(obj, attr & 32 ? px : 7 - px);
+                    if (c) {
+                        best = sx;
+                        U palette = attr & 16 ? l.obp1 : l.obp0;
+                        shade = (attr & 128) && bg ? base : (palette >> (2 * c)) & 3;
+                    }
+                }
+            }
             v.frame[y * 160 + x] = shade;
+        }
     }
-    if (packed && lane < 20) v.packed[line * 20 + lane] = result;
 }
 
 D void copy128(B *dst, const B *src, U bytes) {
@@ -1748,10 +1838,10 @@ template <bool compiled>
 static int launch_live(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,
                        U frames, U release, U *history) {
     GbSchedule plan{frames, release, 0, 0, 0, 0};
-    // Shorter compiled traces make rare scalar-heavy lanes dominate
-    // the last warps. Split them over more independently scheduled warps.
-    constexpr U warps = compiled ? 2048 : 1024;
-    U lanes = std::min(32u, (m->count + warps - 1) / warps);
+    // Size the grid for the narrower stride. When compiled warps
+    // widen on device, surplus warps return before reading the order.
+    U lanes = compiled ? std::min(8u, (m->count + 2047) / 2048)
+                       : std::min(32u, (m->count + 1023) / 1024);
     U blocks = (m->count + 2 * lanes - 1) / (2 * lanes);
     Device v = m->view();
     v.history = history;
@@ -1770,6 +1860,12 @@ extern "C" const char *rl_red_sha256() { return RED_SHA256; }
 extern "C" int rl_sm83_profile(void *out, size_t bytes) {
     if (bytes != sizeof(red_samples)) return cudaErrorInvalidValue;
     return cudaMemcpyFromSymbol(out, red_samples, bytes);
+}
+#endif
+#if GBXCULE_SM83_WARPS
+extern "C" int rl_sm83_warps(void *out, size_t bytes) {
+    if (bytes > sizeof(red_warps)) return cudaErrorInvalidValue;
+    return cudaMemcpyFromSymbol(out, red_warps, bytes);
 }
 #endif
 extern "C" int rl_emulate_red(cudaStream_t stream, const RlMachine *m, const B *actions, const U *order,

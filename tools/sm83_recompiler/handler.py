@@ -112,6 +112,7 @@ time_pop:
     {b(0x20A2, 0x20AF)}
     s.pc=red_pop(s,w);
     s.ime=1;
+    if (s.pc==0x20b4 && s.sp<=0xdffe) goto wake;
     goto finish;""",
         guard,
     )

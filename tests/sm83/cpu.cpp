@@ -16,6 +16,7 @@ using std::min;
 #define __popc __builtin_popcount
 #define __clz __builtin_clz
 #define __syncwarp(x)
+#define __ballot_sync(mask, pred) unsigned(pred)
 #define atomicAdd(p, v) (*(p) += (v))
 struct {
     unsigned x = 0;
@@ -77,6 +78,7 @@ U check(Hot s, const Image &input, bool intermediate = false, Hot *exit = nullpt
     Image actual = input, expected = input;
     auto bus = actual.bus(), ref = expected.bus();
     Hot t = s;
+    U entry = t.pc;
     U dt = red_step(s, bus, intermediate);
     if (exit)
         *exit = s;
@@ -110,7 +112,7 @@ U check(Hot s, const Image &input, bool intermediate = false, Hot *exit = nullpt
         for (size_t k = 0; k < sizeof actual; ++k) {
             auto a = reinterpret_cast<B *>(&actual)[k], b = reinterpret_cast<B *>(&expected)[k];
             if (a != b) {
-                fprintf(stderr, "case %u dt=%u retired=%u exit %04x/%04x byte %zu: %02x != %02x\n", tests,
+                fprintf(stderr, "case %u entry %04x dt=%u retired=%u exit %04x/%04x byte %zu: %02x != %02x\n", tests, entry,
                         dt, n, s.pc, t.pc, k, a, b);
                 abort();
             }
@@ -330,7 +332,9 @@ void menu_tests(Image &image) {
         for (U rep : {0, 1}) {
             w[0xc34] = j;
             io[0xb7] = rep;
-            assert(bool(check(initial(0x3ad9), image)) == (j != 1));
+            Hot next;
+            assert(check(initial(0x3ad9), image, false, &next));
+            assert((next.pc == 0x3ad9) == (j != 1));
             io[0xb8] = 16;
             Hot t = initial(0x4423);
             t.rom1 = 16 << 14;
@@ -594,6 +598,170 @@ void retirement_tests(Image &image) {
     }
 }
 
+void frame_tests() {
+    Image image;
+    B *w = image.ram + WRAM, *io = image.ram + IO;
+    memcpy(io + 128, rom + 0x4bfb, 10);
+    w[0xfcb] = 1;
+    w[0xef] = 31;
+    io[0xb8] = 1;
+    // RET from DelayFrame into a WRAM self-loop. With IME clear the
+    // interrupted HALT can skip one byte, so only run to that boundary.
+    w[0] = 0xc3;
+    w[2] = 0xc0;
+    w[0x1fff] = 0xc0;
+    Hot s = initial(0x20af), result;
+    s.sp = 0xdffe;
+    s.ie = s.ime = 1;
+    U dt = check(s, image, false, &result);
+    assert(dt == 24 && result.pc == 0x20b4 && result.halted);
+    for (U room : {dt - 1, dt, dt + 1}) {
+        Hot t = s;
+        t.frame_cycle = FRAME - room;
+        assert(check(t, image) == (room > dt ? dt : 0));
+        t.ly = 143;
+        t.dot = 456 - room;
+        status(t, 0);
+        for (U mode = 0; mode < 4; ++mode) {
+            t.ime = mode == 0;
+            t.irq = mode == 1;
+            t.ime_delay = mode == 2;
+            compare_schedule(image, t, {1, 1});
+        }
+        t.ime = 1;
+        for (U release : {0, 1, 2})
+            compare_schedule(image, t, {2, release});
+    }
+    for (U sp : {0xd810, 0xdff4, 0xdff6}) {
+        Hot t = initial(0x20a2);
+        t.sp = sp;
+        w[sp - 0xc000 + 8] = 0xb4;
+        w[sp - 0xc000 + 9] = 0x20;
+        check(t, image);
+    }
+    // Dynamic returns into both callers, including SP at E000.
+    w[0x1fff] = 4;
+    for (U pc : {2, 5}) {
+        w[0x1ffe] = pc;
+        for (U signal : {0, 1, 255}) {
+            io[0xd6] = signal;
+            s.pc = 0x20b4;
+            assert(check(s, image));
+        }
+    }
+    for (U j = 0; j < 256; ++j) {
+        Hot t = initial(0x1eca);
+        io[0xd7] = j;
+        w[0x1085] = j >> 1;
+        for (U k = 0; k < 16; ++k)
+            image.ram[0x1140 + k] = lo(j + k);
+        for (U phase : {20, 21}) {
+            t.a = phase;
+            assert(check(t, image));
+        }
+        t = initial(0x101b);
+        t.sp = 0xe000;
+        w[0x135e] = j;
+        w[0x136e] = 0x0e;
+        w[0x136f] = 0x4b;
+        assert(check(t, image));
+        w[0x1728] = 1;
+        assert(!check(t, image));
+        w[0x1728] = 0;
+        t.pc = 0x38f6;
+        io[0xd5] = 7;
+        io[0xf8] = io[0xb1] = j;
+        assert(bool(check(t, image)) == !(j & 3));
+        t.pc = 0x4b21;
+        t.sp = 0xdffe;
+        t.a = 0;
+        w[0x100] = 1;
+        w[0x102] = j;
+        w[0x207] = j;
+        io[0x90] = j & 252;
+        assert(check(t, image));
+    }
+}
+
+void tail_tests() {
+    Image image;
+    B *w = image.ram + WRAM, *io = image.ram + IO;
+    image.bus().cold.at(offsetof(State, enabled)) = 1;
+    for (U i = 0; i < 8192; ++i)
+        image.cart[i] = w[i] = lo(rng());
+    for (U i = 0; i < 256; ++i) {
+        for (U j = 0x95; j <= 0x9e; ++j)
+            io[j] = lo(rng());
+        if (i % 5 == 0)
+            io[0x99] = io[0x9a] = 0;
+        Hot t = initial(0x7db3);
+        t.rom1 = 13 << 14;
+        put(t, 0, i % 6);
+        put(t, 3, i % 10);
+        t.frame_cycle = FRAME - 641 - rng() % 12000;
+        assert(check(t, image));
+        t.pc = 0x6661;
+        t.rom1 = 3 << 14;
+        put(t, 1, i);
+        w[0x111e] = i;
+        io[0x98] = i % 17;
+        assert(bool(check(t, image)) == (i != 1));
+        t.pc = 0x7e59;
+        t.rom1 = 11 << 14;
+        t.hl = 0xa100 + i;
+        t.bcde = ((t.hl - i % 3) << 16) | 0x031c;
+        assert(check(t, image));
+        t.rom1 = 5 << 14;
+        t.hl = 0xc21d + (i & 0xe0);
+        t.bcde = 0xc21d0000;
+        for (U pc : {0x7890, 0x78aa}) {
+            t.pc = pc;
+            assert(check(t, image));
+        }
+        t.hl = 0xc3a0;
+        t.bcde = 0x98001200;
+        t.rom1 = 15 << 14;
+        t.frame_cycle = FRAME - 1024 - rng() % 20000;
+        if (i & 1)
+            t.lcdc = 0;
+        for (U pc : {0x127f, 0x407f}) {
+            t.pc = pc;
+            assert(check(t, image));
+        }
+        t.pc = 0x406f;
+        t.hl = 0x9800 + i;
+        assert(check(t, image));
+        for (U pc : {0x1166, 0xa32}) {
+            t.pc = pc;
+            t.hl = 0xc100;
+            t.bcde = (pc == 0x1166 ? 0xc1000000u : 0x7f000000u) | (i << 16) | (i << 8) | i;
+            assert(check(t, image));
+        }
+        for (U pc : {0x1d17, 0x1d44, 0xef7}) {
+            t.pc = pc;
+            t.lcdc = 0x91;
+            t.hl = 0xc300 + i;
+            t.bcde = (pc == 0xef7 ? 0xc3000012u : 0x98000012u) | (i << 16);
+            assert(check(t, image));
+        }
+        t.pc = 0x4110;
+        t.dot = 451;
+        t.ly = 153;
+        t.hl = i;
+        t.frame_cycle = 0;
+        check(t, image);
+        for (U pc : {0x1e21, 0x1e7d}) {
+            t.pc = pc;
+            t.hl = 0x9800;
+            put(t, 0, 1);
+            for (U src : {0x4011, 0x7ff1, 0xa001, 0xbff0, 0xbff9, 0xc001, 0xdfef}) {
+                t.sp = src;
+                check(t, image);
+            }
+        }
+    }
+}
+
 void random_tests(Image &image) {
     B *w = image.ram + WRAM, *io = image.ram + IO;
     for (U j = 0; j < 2048; ++j) {
@@ -685,6 +853,8 @@ void random_tests(Image &image) {
             }
             if (pc == 0x4bd1)
                 put(s, 2, 0xc1);
+            if (pc == 0x7db3)
+                s.rom1 = 13 << 14;
             if (pc == 0x4110)
                 s.rom1 = 15 << 14;
             if (pc == 0x1d9e || pc == 0x1e21 || pc == 0x1e7d) {
@@ -737,5 +907,7 @@ int main() {
     edge_tests(image);
     retirement_tests(image);
     random_tests(image);
+    frame_tests();
+    tail_tests();
     printf("512 opcodes x 16 flags, %u prefix/guard checks, %u committed\n", tests, hits);
 }

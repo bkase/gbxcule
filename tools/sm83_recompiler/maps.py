@@ -72,7 +72,7 @@ def maps(r):
         "visible_rows",
         f"""
     while (left-dt>{ticks} && s.hl-0xc500<=0x1000-20 &&
-           (s.bcde>>16)-0xc300<=0x200-20) {{
+           (s.bcde>>16)-0xc300<=0x208-20 && (s.bcde>>16)+20<=s.hl) {{
         B *dst=w+((s.bcde>>16)-0xc000);
         const B *src=w+(s.hl-0xc000);
         #pragma unroll

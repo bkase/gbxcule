@@ -74,8 +74,9 @@ D U red_step(Hot &s, const Bus<true> &bus, bool intermediate = false) {{
     if (!(__ldg(red_bitmap+(s.pc&1023)) & (1u << ((s.pc>>10)&7)))) return 0;
     // A countdown proof may supersede an active trial. Other regions
     // must not bypass the interpreter's write log during a trial.
-    if (s.boot || (s.trial_sp && s.pc!=0x3872 && s.pc!=0x3ad9 && s.pc!=0x4423) ||
-        s.halted ||
+    if (s.boot || s.halted ||
+        (s.trial_sp && s.pc!=0x3872 && s.pc!=0x3ad9 &&
+         s.pc!=0x4423 && s.pc!=0x38f6) ||
         s.ime_delay || s.delay || (s.tac&4) ||
         (s.ie&s.irq&31) || s.frame_cycle>=FRAME || bus.v.lines) return 0;
     U left = intermediate ? FRAME : FRAME-s.frame_cycle;
@@ -84,9 +85,13 @@ D U red_step(Hot &s, const Bus<true> &bus, bool intermediate = false) {{
             s.next_dot!=(s.ly>=144 ? 456 : s.dot<80 ? 80 : s.dot<250 ? 250 : 456))
             return 0;
         left = min(left, (s.tac || (s.stat&120)) ? s.next_dot-s.dot : until_vblank(s));
-    }} else if (s.pc!=0xb5 && s.pc!=0x36e2 && s.pc!=0xa06 && s.pc!=0x1837 &&
-               s.pc-0xcaa>0xd20-0xcaa) {{
-        // Only bounded copies, fills and map drawing run with LCD off.
+    }} else if (s.pc!=0x7890 && s.pc!=0x78aa && s.pc!=0x4b0f && s.pc!=0x4b21 &&
+               s.pc!=0x4b6c && s.pc!=0x4bad && s.pc!=0x7db3 && s.pc!=0x6661 &&
+               s.pc!=0x88 && s.pc!=0x1918 && s.pc!=0x18cb && s.pc!=0x1950 &&
+               s.pc!=0x127f && s.pc!=0x407f && s.pc!=0x406f && s.pc!=0x1166 &&
+               s.pc!=0xa32 && s.pc!=0xb5 && s.pc!=0x36e2 && s.pc!=0xa06 &&
+               s.pc!=0x1837 && s.pc-0xcaa>0xd20-0xcaa) {{
+        // No LCD-off prefix may depend on LY or change the LCD mode.
         return 0;
     }}
     U dt = 0, ic = 0;

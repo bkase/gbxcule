@@ -279,11 +279,14 @@ def menu(r):
     U joy=io[0xf8], bank=io[0xb8], tile=w[0x48e], limit=w[0xc34];
     if (s.sp<0xd808 || s.sp>0xe000 || w[0x109b] || joy==15 || io[0xb1]!=joy ||
         (w[0x1730]&32) || w[0xd6b] || !io[0xd5] || tile==0xee || io[0x8b] || limit==1)
-        return 0;
+        {{
+            if (s.sp>=0xd814 && s.sp<=0xe000 && !s.trial_sp) goto menu_enter;
+            return 0;
+        }}
     U repeat = io[0xb7]!=0;
     U ticks = {ticks}+{g[0x383B].cycles + g[0x3839].cycles - g[0x3839].taken}*repeat;
     U n = (left-1)/ticks;
-    if (!n) return 0;
+    if (!n) {{ if (s.sp>=0xd814 && !s.trial_sp) goto menu_enter; return 0; }}
     red_push(s,w,s.hl); red_push(s,w,0x3af8);
     red_push(s,w,(bank<<8)|Z|H); red_push(s,w,0x1a7);
     s.sp += 8;
@@ -347,4 +350,72 @@ def glyph(r):
     s.pc=0x38d3; ic={len(path)}; dt={step};
     goto finish;""",
         "s.sp>=0xd808 && s.sp<=0xdffe",
+    )
+
+
+def input_waits(r):
+    """Held-button letter delay, menu exits and the arrow timer."""
+    from .emit import Emitter
+
+    g = r.graph("print_wait", (0x38F6,), ((0x38F6, 0x390F),), cuts=(0x38F6,))
+    arms = (0x38FD, 0x3903, 0x390D, 0x4026)
+    loop = (
+        g.path(0x38F6, 0x38F6, arms)
+        + list(r.graphs["joypad"].nodes.values())
+        + r.graphs["joy_state"].path(0x4000, 0x4027, arms)
+    )
+    ticks = cost(loop, arms)
+    # The first Joypad call saves the original flags in its bank slot.
+    # On later iterations this byte is the result of AND delay, always H.
+    r.add(
+        0x38F6,
+        "print_wait",
+        f"""
+    U n=(left-1)/{ticks}, joy=io[0xf8], bank=io[0xb8];
+    if (!n || (joy&3) || io[0xb1]!=joy || (w[0x1730]&32) || w[0xd6b] || !io[0xd5])
+        goto finish;
+    red_push(s,w,0x38f9); red_push(s,w,(bank<<8)|(n==1 ? s.f : H)); red_push(s,w,0x1a7);
+    s.sp+=6;
+    red_bank(s,bus,bank);
+    io[0xb2]=io[0xb3]=0; io[0xb4]=joy;
+    s.bcde=(joy<<16)|(joy<<8)|lo(s.bcde);
+    s.a=io[0xd5]; s.f=H;
+    ic=n*{len(loop)}; dt=n*{ticks};
+    goto finish;""",
+        "s.sp>=0xd806 && s.sp<=0xe000",
+    )
+    g = r.graph("menu_enter", (0x3AD9,), ((0x3AD9, 0x3AEC),))
+    e = Emitter(g)
+    r.parts.append(
+        "menu_enter: {"
+        + e.dag(0x3AD9, exits={0x3831: "button", 0x35D6: "bankswitch"})
+        + "}"
+    )
+    r.add(
+        0x3AE8,
+        "menu_read",
+        e.dag(0x3AE8, exits={0x3831: "button"}),
+        "s.sp>=0xd812 && s.sp<=0xdffe",
+    )
+    g = r.graph("menu_after", (0x3AEC,), ((0x3AEC, 0x3B01),))
+    r.add(
+        0x3AEC,
+        "menu_after",
+        Emitter(g).dag(0x3AEC, exits={0x3C04: "blink"}),
+        "s.sp>=0xd814 && s.sp<=0xe000",
+    )
+    r.add(0x3AF8, "menu_resume", Emitter(g).dag(0x3AF8), "s.sp>=0xd812 && s.sp<=0xdffe")
+    g = r.graph("blink", (0x3C04,), ((0x3C04, 0x3C3C),))
+    e = Emitter(g)
+    e.bind_wram()
+    r.add(
+        0x3C04,
+        "blink",
+        e.dag(
+            0x3C04,
+            on_ret="""
+        if (s.pc==0x3af8 && s.sp<=0xdffe) goto menu_resume;
+        goto finish;""",
+        ),
+        "s.sp>=0xd810 && s.sp<=0xdffe && s.hl-0xc000<8192",
     )

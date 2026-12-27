@@ -12,7 +12,14 @@ from .isa import ALL, Graph, H, Insn, N, Z, fetch
 def ram(addr: int) -> str:
     if 0xC000 <= addr < 0xE000:
         return f"w[0x{addr - 0xC000:x}]"
-    if 0xFF80 <= addr < 0xFFFF or addr in (0xFF24, 0xFF42, 0xFF43):
+    if 0xFF80 <= addr < 0xFFFF or addr in (
+        0xFF24,
+        0xFF42,
+        0xFF43,
+        0xFF47,
+        0xFF48,
+        0xFF49,
+    ):
         return f"io[0x{addr & 255:x}]"
     raise ValueError(f"unsafe constant alias {addr:x}")
 
@@ -36,7 +43,7 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
         return f"misc(s,{y});"
     if i.flow == "call":
         if i.conditional:
-            raise ValueError("conditional CALL requires a guarded stack write")
+            return f"if (condition(s,{y & 3})) red_push(s,w,0x{i.end:x});"
         return f"red_push(s,w,0x{i.end:x});"
     if i.flow in ("ret", "jp", "jr", "jp_hl"):
         return ""  # control, including conditional pops, owned by builder
@@ -60,8 +67,8 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
         if need:
             flags = "s.f = (s.f&Z) | (sum>65535 ? C:0) | (((s.hl^b^sum)&4096)>>7);"
         return f"{{ U b=pair(s,{p}), sum=s.hl+b; {flags} s.hl=word(sum); }}"
-    if op & 0xCF == 3:
-        return f"set_pair(s,{p},pair(s,{p})+1);"
+    if op & 0xC7 == 3:
+        return f"set_pair(s,{p},pair(s,{p}){'-' if op & 8 else '+'}1);"
     if op in (0x0A, 0x1A):
         return f"s.a = {loads[pc]};"
     if op in (0x2A, 0x3A):
@@ -102,6 +109,11 @@ def op_code(i: Insn, need: int, loads: dict[int, str], stores: dict[int, str]) -
                 return ""
             return (
                 f"s.f = (s.f&C) | {need & H} | (zflag({reg(r)} & {1 << b}) & {need});"
+            )
+        if v >= 128:
+            mask = 1 << b
+            return put(
+                r, f"({reg(r)} | {mask})" if v >= 192 else f"({reg(r)} & {255 - mask})"
             )
         if v < 64:
             if not need and b in (4, 6):
@@ -209,7 +221,15 @@ class Emitter:
         s.hl = {hl} + {stride}*((0x{alt:x}u >> idx)&1);
         """
 
-    def dag(self, entry: int, *, calls=None, exits=None, on_ret="goto finish;"):
+    def dag(
+        self,
+        entry: int,
+        *,
+        calls=None,
+        exits=None,
+        on_ret="goto finish;",
+        on_jump="goto finish;",
+    ):
         """Link straight-line blocks of an acyclic region. Every unknown
         edge exits to the interpreter. Compute the entry bound on all arms.
 
@@ -235,6 +255,9 @@ class Emitter:
             if pc in times:
                 return f"goto {label(pc)};", times[pc]
             if pc in blocks:
+                if pc == entry and g.key(pc) in g.cuts and pc in exits:
+                    # Re-enter through the caller's address and cycle guards.
+                    return f"s.pc={pc}; goto {exits[pc]};", 0
                 raise ValueError(f"unbudgeted backedge {pc:x}")
             blocks[pc] = ""
             i = g[pc]
@@ -249,11 +272,13 @@ class Emitter:
                 take = (
                     "s.pc=red_pop(s,w); " + on_ret
                     if i.flow == "ret"
-                    else "s.pc=s.hl; goto finish;"
+                    else "s.pc=s.hl; " + on_jump
                 )
                 t = 0
             elif i.flow == "call":
                 if i.target in calls:
+                    if i.conditional:
+                        raise ValueError("conditional CALL cannot inline a leaf")
                     summary, bound = calls[i.target]
                     take, t = link(i.end)
                     block += summary

@@ -447,7 +447,7 @@ pair_tail:
         0x4C34,
         "update",
         f"""
-    if (left<=20) goto finish;
+    if (left-dt<=20) goto finish;
     {b(0x4C34, 0x4C39)}
     s.pc=0x4c39;
     goto update_slot;""",
@@ -480,6 +480,7 @@ update_tail:
     }}
     {b(0x4C53, 0x4C54)}
     s.pc=red_pop(s,w);
+    if (s.pc==0x243b && s.sp>=0xd812 && s.sp<=0xdffc) goto update_done;
     goto finish;""")
 
 
@@ -510,7 +511,15 @@ def input_rng(r):
     # callee retains both return slots and handles input lock and masks.
     button = r.graph("button", (0x3831,), ((0x3831, 0x3865),))
     r.add(0x3831, "button", Emitter(button).dag(0x3831, exits={0x19A: "joypad"}), guard)
-    r.add(0x3834, "button_tail", Emitter(button).dag(0x3834), guard)
+    r.add(
+        0x3834,
+        "button_tail",
+        Emitter(button).dag(
+            0x3834,
+            on_ret="if (s.pc==0x3aec && s.sp>=0xd814) goto menu_after; goto finish;",
+        ),
+        guard,
+    )
     edge = r.graph("joypad", (0x19A,), ((0x19A, 0x1AE),))
     assert edge[0x19D].imm == 3 and edge[0x1A4].target == 0x4000
     r.add(0x19A, "joypad", Emitter(edge).dag(0x19A, exits={0x4000: "joy_state"}), guard)
@@ -531,6 +540,7 @@ def input_rng(r):
         + Emitter(edge).dag(
             0x1A7,
             on_ret="""
+        if (s.pc==0xf5a && s.sp>=0xd816 && s.sp<=0xdffe) goto input_done;
         if (s.pc==0x3834 && s.sp<=0xdffe) goto button_tail;
         goto finish;""",
         )
@@ -539,8 +549,25 @@ def input_rng(r):
 
     enter = r.graph("bankswitch", (0x35D6,), ((0x35D6, 0x35E4),))
     leave = r.graph("bank_return", (0x35E4,), ((0x35E4, 0x35EC),))
-    r.add(0x35D6, "bankswitch", Emitter(enter).dag(0x35D6), guard)
-    r.add(0x35E4, "bank_return", Emitter(leave).dag(0x35E4), guard + " && s.sp<=0xdffc")
+    r.add(
+        0x35D6,
+        "bankswitch",
+        Emitter(enter).dag(
+            0x35D6,
+            on_jump="if (s.pc==0x6988 && s.rom1==7*16384) goto safari; goto finish;",
+        ),
+        guard,
+    )
+    r.add(
+        0x35E4,
+        "bank_return",
+        Emitter(leave).dag(
+            0x35E4,
+            on_ret="if (s.pc==0x422 && s.sp>=0xd818 && s.sp<=0xe000)"
+            " goto check_buttons; goto finish;",
+        ),
+        guard + " && s.sp<=0xdffc",
+    )
     rng = r.graph("random", (0x3E5C,), ((0x3E5C, 0x3E6D),))
     bank = rng[0x3E5F].imm
     target = rng[0x3E61].imm

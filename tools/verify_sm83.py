@@ -180,8 +180,10 @@ def main():
         parser.error("expected positive sizes, steps and repeats")
     gpu = bench.SharedGPU()
     lib = reference(args.reference)
-    if args.mode == "bench" and hasattr(_lib(), "rl_sm83_profile"):
-        parser.error("Rebuild without GBXCULE_SM83_PROFILE for paired timing")
+    if args.mode == "bench" and any(
+        hasattr(_lib(), name) for name in ("rl_sm83_profile", "rl_sm83_warps")
+    ):
+        parser.error("Rebuild without SM83 profiling or warp tracing for paired timing")
     parcel = bench.START
     for n in args.sizes:
         for case in args.cases:
