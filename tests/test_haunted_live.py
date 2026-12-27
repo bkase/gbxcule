@@ -6,7 +6,9 @@ import io
 import shutil
 import sys
 import types
+from binascii import crc_hqx
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +19,7 @@ from gbxcule.rl.haunted_spec import extract_obs
 from tools.haunted_live import harness as h
 from tools.haunted_live import model
 from tools.haunted_live import sm83 as hw
+from tools.haunted_live import tas_load as tas
 
 
 @pytest.fixture(scope="module")
@@ -427,3 +430,232 @@ def test_verifier_rejects_corruption(net, image, saved):
         corrupt[addr] ^= 1
         with pytest.raises(ValueError, match="checksum|SRAM change"):
             h.check_integrity(h.battery(state), corrupt)
+
+
+def test_8f_preparation_is_only_party_and_bag(mart, saved, image):
+    before = hashlib.sha256(h.retail()).hexdigest()
+    assert tas.prepare(mart, save=h.battery(saved)) == tas.prepare(saved)
+    for source in (mart, saved):
+        state = tas.prepare(source)
+        assert len(state) == len(source)
+        w = state[h.WRAM : h.WRAM + 8192]
+        assert w[0x1163:0x116E] == bytes.fromhex("05 24 2e 22 18 02 ff 00 24 00 e9")
+        for j, (move, pp) in enumerate(
+            ((16, 35), (10, 35), (33, 35), (51, 30), (4, 15))
+        ):
+            mon = w[0x116B + 44 * j : 0x116B + 44 * (j + 1)]
+            assert mon[0] == w[0x1164 + j]
+            assert (mon[8], mon[29], mon[33]) == (move, pp, 100)
+            assert mon[1:3] == mon[34:36] != b"\0\0"
+        assert w[0x131D:0x1322] == bytes.fromhex("14 5d 01 46 01")
+        assert w[0x1322:0x1346] == tas.BOOT and w[0x1346] == 255
+        assert not {0, 0x46, 255}.intersection(tas.BOOT[::2])
+        # Account for *every* edited byte, including CPU, mapper and VRAM.
+        original = bytearray(state)
+        for lo, hi in ((0x1163, 0x12F7), (0x131D, 0x1347)):
+            region = slice(h.WRAM + lo, h.WRAM + hi)
+            original[region] = source[region]
+        assert original == source
+        assert w[0x1EE2:0x1F00] == bytes(30)
+        assert state[h.HRAM : h.HRAM + 10] == bytes.fromhex(
+            "3E C3 E0 46 3E 28 3D 20 FD C9"
+        )
+        ram = h.battery(state)
+        assert ram == h.battery(source)
+        assert not any(ram[0x2000:0x2598]) and not any(ram[0x3524:0x4000])
+        for seg in image.sram:
+            assert not any(ram[seg.offset : seg.offset + len(seg.data)])
+    assert hashlib.sha256(h.retail()).hexdigest() == before
+    with pytest.raises(ValueError, match="checksum"):
+        tas.prepare(mart, save=bytes(32768))
+    stale = bytearray(h.battery(saved))
+    stale[0x2000] = 1
+    with pytest.raises(ValueError, match="empty upload"):
+        tas.prepare(mart, save=bytes(stale))
+
+
+@pytest.fixture
+def controller_only(play, monkeypatch):
+    def replay(state, tape):
+        def forbidden(*args, **kwargs):
+            pytest.fail("state installation or host inference during TAS replay")
+
+        with monkeypatch.context() as m:
+            m.setattr(h, "install", forbidden)
+            for fn in ("decode", "forward", "step", "train"):
+                m.setattr(model, fn, forbidden)
+            trace = play(state, tape)
+        assert bytes(f.mask for f in trace.frames) == tape[: len(trace.frames)]
+        return trace
+
+    return replay
+
+
+def assert_occupied(state, trace, *, sprites=True):
+    before = h.battery(state)
+    for bank, spans in enumerate(hw.OCCUPIED):
+        for lo, hi in spans:
+            if not sprites and bank == 0 and lo == 0xA000:
+                continue
+            base = bank * 8192 - 0xA000
+            assert before[base + lo : base + hi] == trace.sram[base + lo : base + hi]
+    if h.valid_save(before):
+        assert h.valid_save(trace.sram)
+
+
+def test_8f_exact_image_at_activation(controller_only, saved, image):
+    state = tas.prepare(saved)
+    stream = tas.stream(image)
+    tape = tas.build_tas_tape(image)
+    assert len(stream) == 3173 and len(tape) == 3331
+    assert stream[-2:] == b"\x93\xa6"
+    # Stop on the neutral commit frame. No callback has modified state yet.
+    stop = len(tas.MENU) + len(stream) + 1
+    trace = controller_only(state, tape[:stop])
+    assert bytes(f.joy for f in trace.frames) == tape[:stop]
+    assert all(f.dma == hw.STOCK_DMA and f.gate == 0 for f in trace.frames[:-1])
+    assert trace.frames[-1].dma == image.dma
+    assert trace.wram[0x1EE2:0x1F00] == image.relay + b"\0"
+    assert trace.mapper == b"\0\x01"
+    print("8F activation", stop, trace.elapsed_m, trace.timing)
+    if trace.timing:
+        assert trace.timing.callbacks == 0
+        assert (trace.timing.uploads, trace.timing.copied) == (1, 39)
+        assert 0 < trace.timing.max_receiver_m < 17556 - trace.timing.max_irq_m
+    assert (
+        sum(len(seg.data) for seg in image.sram) + len(image.relay) + len(image.dma)
+        == 2912
+    )
+    for seg in image.sram:
+        assert trace.sram[seg.offset : seg.offset + len(seg.data)] == seg.data
+    assert trace.sram[0x3D80:0x3E45] == tas.LOADER[2:]
+    assert trace.sram[0x3E80:0x3EA7] == image.relay + image.dma
+    assert_occupied(state, trace)
+
+
+@pytest.mark.parametrize(
+    "field", ["bank", "address", "length", "weight", "dma", "crc", "recomputed"]
+)
+def test_8f_rejects_corruption_in_bag(controller_only, saved, image, field):
+    state = tas.prepare(saved)
+    wire = bytearray(tas.stream(image))
+    first = len(tas.LOADER)
+    # If trusted, these header flips would hit the sprite or main save
+    # areas, or consume an extra frame and desynchronize all later records.
+    index, bit = {
+        "bank": (first, 1),
+        "address": (first + 2, 8),
+        "length": (first + 3, 1),
+        "weight": (first + 5 + 613, 4),
+        "dma": (-3, 128),
+        "crc": (-1, 1),
+        "recomputed": (first + 2, 8),
+    }[field]
+    wire[index] ^= bit
+    if field == "recomputed":
+        # A valid CRC never grants permission to write an unexpected address.
+        wire[-2:] = crc_hqx(wire[first:-2], 0xFFFF).to_bytes(2, "big")
+    tape = tas.MENU + wire + bytes(30)
+    trace = controller_only(state, tape)
+    assert bytes(f.joy for f in trace.frames) == tape
+    assert all(f.dma == hw.STOCK_DMA and not f.gate for f in trace.frames)
+    assert trace.wram[0x1EE2:0x1F00] == bytes(30)
+    assert trace.mapper == b"\0\x01"
+    if trace.timing:
+        print("8F rejection", field, trace.timing)
+        assert trace.timing.callbacks == 0
+        assert (trace.timing.uploads, trace.timing.copied) == (1, 0)
+    # Red has redrawn the Bag cursor, 8 and F in wTileMap (row 4, col 5).
+    assert trace.wram[0x3F5:0x3F8] == bytes.fromhex("ed fe 85")
+    assert trace.wram[0x131D:0x1347] == state[h.WRAM + 0x131D : h.WRAM + 0x1347]
+    assert_occupied(state, trace)
+
+
+@pytest.mark.parametrize("case", ["save", "wild", "override"])
+def test_8f_live_delivery(controller_only, play, net, image, mart, saved, case):
+    # One extra frame before Start gives wild battles in both emulators.
+    state = tas.prepare(mart if case == "wild" else saved)
+    upload = bytes(case != "save") + tas.build_tas_tape(image)
+    tape = bytearray(upload + bytes(15000))
+    start = len(upload) + 1333
+    diversion = bytes([16]) * 10 + bytes([20]) * 10 + bytes([4]) * 24
+    if case == "override":
+        tape[start : start + len(diversion)] = diversion
+    trace = controller_only(state, bytes(tape))
+    (report,) = tas.verify(state, trace, net)
+    frames = trace.frames
+    print("8F", case, play.__name__, len(frames), trace.elapsed_m, report, trace.timing)
+    assert report.delivered and report.maps == (42, 1, 12, 0, 40)
+    assert frames[0].parcel and not frames[-1].parcel
+    assert report.commits == frames[-1].commits > 200
+    assert report.overrides == 6 + (len(diversion) if case == "override" else 0)
+    assert all(f.battle != 255 for f in frames)
+    assert bool(report.encounters) == (case != "save")
+    assert_occupied(state, trace, sprites=not report.encounters)
+    if trace.timing:
+        assert 0 < trace.timing.max_callback_m < trace.timing.max_irq_m < 17556
+    if case == "override":
+        before = frames[start - 1]
+        release = start + len(diversion)
+        assert before.read(hw.PHASE) == hw.COMMIT
+        assert all(
+            f.area == 12 and f.commits == before.commits for f in frames[start:release]
+        )
+        assert [f.joy for f in frames[start:release]] == [16] * 20 + [0] * 24
+        fresh = frames[release]
+        assert fresh.x == before.x + 2 and fresh.read(hw.PHASE) == 1
+        assert fresh.private[:16] != before.private[:16]
+        assert frames[release + hw.COMMIT].commits == before.commits + 1
+        assert not any(tape[release:])
+    else:
+        assert not any(tape[len(upload) :])
+
+
+def test_8f_disarm_live_update_and_delivery(controller_only, play, net, image, saved):
+    state = tas.prepare(saved)
+    # Every readout byte changes. Break row 6's Up/Down tie in favor of Down.
+    scores = net.scores + np.uint8(1)
+    scores[6, 5] = 75
+    other = model.Model(net.keys, scores)
+    first = tas.build_tas_tape(image) + bytes(40)
+    disarm = bytes([hw.DISARM]) * hw.DISARM_POLLS
+    repeat = tas.build_tas_tape(hw.build(other), repeat=True)
+    tape = first + disarm + bytes(25) + repeat + bytes(15000)
+    trace = controller_only(state, tape)
+    a, b = tas.verify(state, trace, net, other)
+    print(
+        "8F update",
+        play.__name__,
+        len(trace.frames),
+        trace.elapsed_m,
+        a,
+        b,
+        trace.timing,
+    )
+    assert a.commits == 2 and a.overrides == 6 + hw.DISARM_POLLS
+    assert b.delivered and b.commits == trace.frames[-1].commits > 200
+    stop = len(first) + len(disarm)
+    reload_at = stop + 25 + len(repeat) - len(tas.CLOSE)
+    assert all(
+        f.joy == 2 and f.dma == image.dma for f in trace.frames[len(first) : stop]
+    )
+    assert all(
+        f.dma == hw.STOCK_DMA and f.gate == 0 for f in trace.frames[stop:reload_at]
+    )
+    assert (
+        trace.frames[reload_at].dma == image.dma
+        and trace.frames[reload_at].commits == 0
+    )
+    # A phase can span several emulator ticks while Red suspends polling.
+    decisions = [
+        f.decision()
+        for prev, f in pairwise(trace.frames[reload_at:])
+        if f.commits != prev.commits
+    ]
+    assert len(decisions) == b.commits
+    assert all(d.scores != model.forward(net, d.query).scores for d in decisions)
+    assert any(
+        d.action == 5 and model.forward(net, d.query).action == 4 for d in decisions
+    )
+    assert trace.sram[0x3524:0x37A4] == scores.tobytes()
+    assert_occupied(state, trace, sprites=not b.encounters)

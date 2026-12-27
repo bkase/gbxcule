@@ -1,72 +1,83 @@
 # Retail Red parcel runtime
 
-Phase 2A installs a sparse memory image into a **copy** of the v15 post-Mart
-emulator state. The ROM stays read-only. No battery file is written. The
-controller transfer is a separate phase.
+Phase 2B starts in Viridian Mart with a prepared party and Bag. From the
+first tick, a prerecorded **one-byte-per-frame controller tape** opens ITEM,
+uses `8F`, sends the loader and 2,912-byte policy image, and closes both
+menus. Release all buttons to let the Game Boy deliver Oak's Parcel.
+The ROM stays read-only. The runners never write a battery file.
 
-Run from the repository root with the local US Red cartridge, PyBoy and Blood
-0.0.21 available.
+See [the memory map, wire format and measurements](../../blood/HAUNTED_LIVE.md)
+and [the tests](../../tests/test_haunted_live.py). Run from the repository
+root with a local US Red cartridge, PyBoy and Blood 0.0.21 available.
 
 ```sh
+sha256sum red.gb
 GBXCULE_SKIP_WARP_WARMUP=1 uv run --frozen pytest -q tests/test_haunted_live.py
-GBXCULE_SKIP_WARP_WARMUP=1 uv run --frozen pytest -q -s tests/test_haunted_live.py -k live_delivery
+GBXCULE_SKIP_WARP_WARMUP=1 uv run --frozen pytest -q -s tests/test_haunted_live.py -k 8f
 ```
 
-## Image and control
+## Replay the same tape on both CPUs
 
-`sm83.build(model.train())` returns an image. Each entry in `image.sram` has
-a bank number, a CPU address and data. Write only those segments, then the
-29-byte `image.relay` at `$DEE2`, then the 10-byte `image.dma` at `$FF80`.
-The fixture editor is isolated in `harness.install`. The 2,873 initialized
-SRAM bytes include 1,936 weights, 277 kernel bytes, 367 scheduler and
-capture bytes, 37 initial state bytes and four 64-byte switchers. The
-private stack grows down from `$BFC0` in bank 1.
-
-Red's VBlank handler calls `$FF80` with interrupts already masked. The relay
-calls back into HRAM to start OAM DMA, waits 243 machine cycles there and
-uses STAT for bus timing. Reading the last byte of the active bank before
-and after enabling SRAM distinguishes a closed gate from bank IDs 0–3.
-The switcher restores the bank before the relay restores the gate.
-
-The callback calls Red's own ReadJoypad once per eligible VBlank and marks
-the poll complete via `hDisableJoypadPolling` (`$80`). It leaves the game's
-SGB polling lock alone. Every physical mask cancels the held action and any
-incomplete inference. SELECT is removed from the forwarded mask. Releasing
-all buttons starts a fresh capture. **To disarm, hold SELECT+B for 16 polls
-and release both together.** The callback restores the stock ten bytes and
-clears the polling gate. The inactive SRAM and WRAM bytes remain in place.
-
-After 30 initial polls the schedule repeats every 28 polls. Phase 0 records
-16 tiles, phases 1–8 each compare ten prototypes, phase 9 computes the eight
-scores, phases 10–17 press the selected button, and the rest are neutral.
-The model sees only the two PPU tile maps and LCDC, SCX, SCY, WX and WY.
-
-## Replaying a physical input tape
-
-Both runners accept one active-high byte per frame in A, B, SELECT, START,
-Right, Left, Up, Down bit order. A zero tape is autonomous. Verification
-runs after emulation using independently recorded display snapshots,
-telemetry and the game's actual joypad byte. Game position, battle flags,
-inventory and story state are used only for scoring and stopping.
-
-```python
+```sh
+uv run --frozen python - <<'PY'
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from tools.haunted_live import harness, model, sm83
+from tools.haunted_live import harness, model, sm83, tas_load
 
 net = model.train()
-state = harness.install(harness.MART.read_bytes(), sm83.build(net))
-tape = bytes(14500)
-print(harness.verify(net, state, harness.pyboy(state, tape)))
+image = sm83.build(net)
+state = tas_load.prepare(harness.MART.read_bytes())
+upload = tas_load.build_tas_tape(image)
+tape = upload + bytes(15000)
+print(len(upload), "frames through menu exit")
 with TemporaryDirectory() as tmp:
     runner = harness.build_blood(Path(tmp))
-    trace = harness.blood(state, tape, runner)
-    print(harness.verify(net, state, trace), trace.timing)
+    for run in (harness.pyboy, lambda s, t: harness.blood(s, t, runner)):
+        trace = run(state, tape)
+        report, = tas_load.verify(state, trace, net)
+        print(len(trace.frames), trace.elapsed_m, report, trace.timing)
+        assert report.delivered
+PY
 ```
 
-The tracked Mart fixture has no battery save. The tests also replay both tapes
-with a checksummed save produced by Red's Save menu in a separate session.
-The Blood build adapts its input codec for raw masks and observes CPU state in
-a temporary copy of the core. Callback timing includes DMA and waits. IRQ
-timing runs from the VBlank vector through RETI. These are deterministic
-emulator trials, with no claim of success for arbitrary battle RNG or detours.
+The first 3,331 masks include a neutral release. Keep supplying zeros
+afterward. Bits 0 through 7 mean A, B, SELECT, START, Right, Left, Up, Down.
+All eight bits must survive the input path, including opposite directions.
+To export the masks, write `Path("target/parcel.pad").write_bytes(tape)`.
+The tape assumes the exact prepared state and menu cursor.
+
+`prepare(mart)` changes only the party and Bag in a copy of the v15
+snapshot. Use `prepare(harness.with_retail_save(mart))` for a checksummed
+save made by Red in a separate session, or `prepare(mart, save=raw_sav)`
+for an intact 32 KiB battery with empty upload regions. The live game
+still resumes at the Mart. The trained network, receiver, WRAM relay and
+HRAM patch are absent at frame zero. The setup assumes access to `8F`
+and the required party. It does not obtain them through normal play.
+
+## Control and verification
+
+Any physical input cancels a pending decision and any held output. SELECT
+is stripped when forwarding buttons to Red. Release all buttons to capture
+again. **Hold SELECT+B for 16 polls, then release both together to disarm.**
+This restores the stock DMA code and clears the polling gate. The inactive
+SRAM and relay bytes remain. For a second transfer while still in the Mart,
+use `build_tas_tape(second_image, repeat=True)` after disarming. Start now
+remembers ITEM. The update test gives the exact timing and verifies both
+models in one uninterrupted run.
+
+`tas_load.verify(state, trace, net, *updates)` runs **after** emulation and
+returns one report per activation. Each report starts with the VBlank after
+activation, so the two three-frame B presses count as six overrides. Use
+`len(trace.frames)` for the complete run including all uploads. The verifier
+checks the raw stream, memory, captured PPU tiles, every NumPy decision and
+each published joypad value. The Blood runner builds an isolated copy of
+the CPU with read-only timing probes and raw controller support. Inventory,
+map position and event flags serve only for observation and stopping.
+
+## Phase 2A baseline
+
+For the older direct-image experiment use
+`state = harness.install(harness.MART.read_bytes(), image)` followed by
+`harness.verify(net, state, harness.pyboy(state, bytes(14500)))`.
+That fixture editor writes the sparse image into a copy of the snapshot.
+Phase 2B uses the same `sm83.build` output through the controller.

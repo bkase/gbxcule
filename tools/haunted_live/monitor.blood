@@ -6,6 +6,8 @@ pub struct Monitor {
     start: u64 = 0, entry: u64 = 0, calls: u64 = 0, peak: u64 = 0,
     irq_peak: u64 = 0, states: u64 = 0,
     regs: u64 = 0, sp: u64 = 0, rom: u64 = 0, ram: u64 = 0, ie: u64 = 0,
+    stage: u64 = 0, item_sp: u64 = 0, resume: u64 = 0,
+    uploads: u64 = 0, copied: u64 = 0, receiver_peak: u64 = 0,
 }
 
 fn signature(m: Machine) -> u64 {
@@ -17,7 +19,43 @@ fn signature(m: Machine) -> u64 {
 fn Monitor.observe(mut probe: Monitor, m: Machine, mem: Memory) -> bool {
     let pc = m.cpu.pc
     let now = m.cpu.cycle_count
-    if pc == 0x40 {
+    // Follow actual execution from the party through item 3 into bank 1.
+    // The bank writer shares the final RET but has a deeper stack.
+    if pc == 0xd163 {
+        probe.item_sp = m.cpu.sp
+        probe.stage = 1
+        return m.banks.ram == 0 && m.banks.enabled
+    } else if pc == 0xd322 {
+        if probe.stage != 1 { return false }
+        probe.stage = 2
+    } else if pc == 0xbd80 {
+        if probe.stage != 2 { return false }
+        probe.stage = 3
+        return m.banks.ram == 1 && m.banks.enabled
+    } else if pc == 0xb5 && probe.stage == 3 {
+        // CopyData loops back to $00b5 once per byte. Only count transfers
+        // from the staging buffer to the two activation destinations.
+        let src = (m.cpu.h << 8) | m.cpu.l
+        if src >= 0xbe80 && src < 0xbea7 {
+            let dst = (m.cpu.d << 8) | m.cpu.e
+            let want = if src < 0xbe9d { 0xdee2 + src - 0xbe80 } else { 0xff80 + src - 0xbe9d }
+            probe.copied += 1
+            return dst == want && !m.cpu.ime && !m.cpu.ime_delay
+        }
+    } else if pc == 0x20b9 && probe.stage >= 2 {
+        probe.resume = now
+    } else if probe.resume != 0 && (pc == 0x20af || (pc == 0xd345 && m.cpu.sp == probe.item_sp)) {
+        // DelayFrame RET through the next CALL, or through the item RET.
+        let cost = (now - probe.resume)/4 + (if pc == 0xd345 { 4u64 } else { 0u64 })
+        probe.receiver_peak = std.num.max(probe.receiver_peak, cost)
+        probe.resume = 0
+        if pc == 0xd345 {
+            if probe.stage != 3 { return false }
+            probe.uploads += 1
+            probe.stage = 0
+            return m.banks.ram == 0 && m.banks.enabled
+        }
+    } else if pc == 0x40 {
         probe.start = now
     } else if pc == 0x20ae && probe.start != 0 {
         probe.irq_peak = std.num.max(probe.irq_peak, (now - probe.start)/4 + 4)

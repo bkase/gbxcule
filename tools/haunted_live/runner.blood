@@ -16,6 +16,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
     let state = std.sys.Fs.read(args[1])?
     let masks = std.sys.Fs.read(args[2])?
     let e = gbxcule_core.load_state(state, cart, .Sm83)?
+    let initial = e.state.cpu.cycle_count
     let io = gbxcule_core.IO
     let start: u64 = 8192 + 0x510
     for i in 0..masks.len() {
@@ -23,7 +24,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
         let candidate = armed && e.memory.cart_ram[start+29] == 0 &&
             e.memory.cart_ram[start+30] == 0 && masks[i] == 0
         let display = if candidate { screen(e) } else { "" }
-        gbxcule_core.emulate(mut e, cart, masks[i].to_u64(), 1, 1, .Sm83)
+        gbxcule_core.emulate(mut e, cart, 256 | masks[i].to_u64(), 1, 1, .Sm83)
         if e.state.cpu.trap { fail std.Malformed { at: e.state.cpu.pc } }
         let w: [u8] = e.memory.ram[8192..16384]
         let parcel = false
@@ -39,8 +40,13 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio }
             break
         }
     }
-    std.sys.Stdio.write_out("! ${e.monitor.calls} ${e.monitor.states} ${e.monitor.peak} ${e.monitor.irq_peak}\n")?
+    let bank = e.state.banks.ram
+    let enabled: u8 = if e.state.banks.enabled { 1 } else { 0 }
+    let m: view gbxcule_core.Monitor = e.monitor
+    let elapsed = (e.state.cpu.cycle_count - initial)/4
+    std.sys.Stdio.write_out("! ${m.calls} ${m.states} ${m.peak} ${m.irq_peak} ${m.uploads} ${m.copied} ${m.receiver_peak} $bank $enabled $elapsed\n")?
     std.sys.Fs.write(args[3], e.memory.cart_ram)?
+    std.sys.Fs.write(args[4], e.memory.ram.slice(8192,16384))?
 }
 
 pub fn main() -> u8 {

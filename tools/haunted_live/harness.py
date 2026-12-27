@@ -1,4 +1,4 @@
-"""Retail-ROM Phase 2A fixture, neutral-input runners and offline verification."""
+"""Retail-ROM fixtures, physical input runners and offline verification."""
 
 import hashlib
 import io
@@ -46,7 +46,7 @@ def valid_save(sram: bytes) -> bool:
 
 
 def install(state: bytes, image: hw.Image) -> bytes:
-    """Only Phase 2A needs a state editor. Never write a ROM or an on-disk save."""
+    """Phase 2A only. Never write a ROM or an on-disk save."""
     battery(state)
     if state[HRAM : HRAM + 10] != hw.STOCK_DMA:
         raise ValueError("expected stock DMA")
@@ -105,12 +105,17 @@ def build_blood(directory: Path) -> Path:
         'deps: [Dep { name: "gbxcule_core" }] }\n'
     )
     shutil.copy(Path(__file__).with_name("runner.blood"), live / "src")
+    # The runner tags raw masks with bit 8. Keep the ordinary eight-action
+    # codec available for the core's own callers and hardware tests.
     _edit(
         core / "src/core.blood",
-        """16 => match action { 1 => 1, 2 => 2, 3 => 8, _ => 0 },
-        32 => match action { 4 => 4, 5 => 8, 6 => 2, 7 => 1, _ => 0 },""",
-        """16 => action & 15,
-        32 => action >> 4,""",
+        "let mask: u64 = match select & 48 {",
+        """if action & 256 != 0 {
+        return 0xcf ^ match select & 48 {
+            16 => action & 15, 32 => (action >> 4) & 15, _ => 0,
+        }
+    }
+    let mask: u64 = match select & 48 {""",
     )
     shutil.copy(Path(__file__).with_name("monitor.blood"), core / "src")
     # The ROM instruction batcher can absorb CALL $ff80 and the first
@@ -128,7 +133,8 @@ def build_blood(directory: Path) -> Path:
     _edit(
         core / "src/cpu.blood",
         "let was_on = m.ppu.lcdc & 128",
-        """if m.cpu.pc is 0x40 | 0xff80 | 0x2054 | 0x20ae {
+        """if m.cpu.pc is 0x40 | 0xff80 | 0x2054 | 0x20ae |
+            0xd163 | 0xd322 | 0xbd80 | 0x20af | 0x20b9 | 0xb5 | 0xd345 {
             if !env.monitor.observe(m, env.memory) {
                 m.cpu.trap = true
                 break
@@ -194,12 +200,18 @@ class Timing:
     mapper_states: int
     max_callback_m: int
     max_irq_m: int
+    uploads: int
+    copied: int
+    max_receiver_m: int
 
 
 @dataclass(frozen=True)
 class Trace:
     frames: list[Frame]
     sram: bytes
+    wram: bytes
+    mapper: bytes  # final SRAM bank and enable bit
+    elapsed_m: int  # whole replay, including the game's own instructions and waits
     timing: Timing | None = None
 
 
@@ -207,6 +219,7 @@ def pyboy(state: bytes, masks: bytes) -> Trace:
     """Replay an immutable physical tape. No host inference or CPU hooks."""
     frames = []
     with emulator(state) as p:
+        start = p._cycles()
         m = p.memory
         previous = 0
         for mask in masks:
@@ -239,9 +252,13 @@ def pyboy(state: bytes, masks: bytes) -> Trace:
             frames.append(frame)
             if frame.delivered:
                 break
+        elapsed = (p._cycles() - start) // 4
         snapshot = io.BytesIO()
         p.save_state(snapshot)
-    return Trace(frames, battery(snapshot.getvalue()))
+    end = snapshot.getvalue()
+    return Trace(
+        frames, battery(end), end[WRAM : WRAM + 8192], end[SRAM - 3 : SRAM - 1], elapsed
+    )
 
 
 def blood(state: bytes, masks: bytes, runner: Path) -> Trace:
@@ -252,16 +269,25 @@ def blood(state: bytes, masks: bytes, runner: Path) -> Trace:
             (root / "state").write_bytes(state)
             (root / "masks").write_bytes(masks)
             result = subprocess.run(
-                [runner, ROM, root / "state", root / "masks", root / "sram"],
+                [
+                    runner,
+                    ROM,
+                    root / "state",
+                    root / "masks",
+                    root / "sram",
+                    root / "wram",
+                ],
                 stdout=subprocess.PIPE,
                 check=True,
             )
             sram = (root / "sram").read_bytes()
+            wram = (root / "wram").read_bytes()
     finally:
         retail()
     frames = []
     lines = result.stdout.decode("ascii").splitlines()
-    timing = Timing(*map(int, lines.pop().removeprefix("! ").split()))
+    *timings, bank, enabled, elapsed = map(int, lines.pop().removeprefix("! ").split())
+    timing = Timing(*timings)
     for i, line in enumerate(lines):
         row, display = line.split(" ")
         data = bytes.fromhex(row)
@@ -278,7 +304,7 @@ def blood(state: bytes, masks: bytes, runner: Path) -> Trace:
         )
     if not frames or (len(frames) != len(masks) and not frames[-1].delivered):
         raise ValueError("truncated Blood run")
-    return Trace(frames, sram, timing)
+    return Trace(frames, sram, wram, bytes((bank, enabled)), elapsed, timing)
 
 
 def check_integrity(before: bytes, after: bytes) -> None:
@@ -319,7 +345,15 @@ class Report:
 def verify(net: model.Model, state: bytes, trace: Trace) -> Report:
     """Replay observations *after* emulation. Check every poll and commitment."""
     check_integrity(battery(state), trace.sram)
-    if not trace.frames:
+    report = verify_frames(net, trace.frames, state[HRAM : HRAM + 10])
+    if trace.timing is not None and trace.timing.callbacks != report.polls:
+        raise AssertionError("Blood callback count differs from observed polls")
+    return report
+
+
+def verify_frames(net: model.Model, frames: list[Frame], dma: bytes) -> Report:
+    """Verify one policy's lifetime starting at its first eligible VBlank."""
+    if not frames:
         raise ValueError("empty trace")
     polls = captures = commits = overrides = encounters = phase = 0
     wait = hw.WARMUP
@@ -327,8 +361,7 @@ def verify(net: model.Model, state: bytes, trace: Trace) -> Report:
     pending = None
     wild = False
     chord = 0
-    dma = state[HRAM : HRAM + 10]
-    for i, frame in enumerate(trace.frames, 1):
+    for i, frame in enumerate(frames, 1):
         if not maps or maps[-1] != frame.area:
             maps.append(frame.area)
         if frame.battle == 1 and not wild:
@@ -383,15 +416,13 @@ def verify(net: model.Model, state: bytes, trace: Trace) -> Report:
             raise AssertionError(f"unexpected scheduler transition at frame {i}")
         if frame.joy != output or frame.read(hw.OUTPUT) != output:
             raise AssertionError(f"hJoyInput mismatch at frame {i}")
-    if trace.timing is not None and trace.timing.callbacks != polls:
-        raise AssertionError("Blood callback count differs from observed polls")
     return Report(
-        len(trace.frames),
+        len(frames),
         polls,
         captures,
         commits,
         overrides,
         encounters,
         tuple(maps),
-        trace.frames[-1].delivered,
+        frames[-1].delivered,
     )
