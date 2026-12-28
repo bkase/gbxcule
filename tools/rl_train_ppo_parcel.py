@@ -21,6 +21,7 @@ import platform
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -139,6 +140,9 @@ class PPOParcelConfig:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--profile", action="store_true", help="Report milliseconds by stage"
+    )
     parser.add_argument("--rom", required=True, help="Path to Pokemon Red ROM")
     parser.add_argument("--state", required=True, help="Path to starting state file")
     parser.add_argument(
@@ -309,7 +313,7 @@ def main() -> int:
 
     # TODO: bfloat16 autocast disabled pending performance investigation
     # amp_ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
-    amp_ctx = torch.inference_mode(mode=False)  # No-op context for now
+    amp_ctx = nullcontext()  # Preserve no_grad during rollout.
     print("AMP disabled (float32)")
 
     sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
@@ -323,6 +327,9 @@ def main() -> int:
         PokeredPackedParcelEnv,
     )
     from gbxcule.rl.ppo import compute_gae, logprob_from_logits, ppo_losses
+    from gbxcule.rl.ppo_timing import Timings
+
+    timer = Timings() if args.profile else None
 
     print(f"Creating environment with {cfg.num_envs} parallel envs...")
     env = PokeredPackedParcelEnv(
@@ -340,6 +347,7 @@ def main() -> int:
         item_pickup_bonus=cfg.item_pickup_bonus,
         curiosity_reset_on_parcel=cfg.curiosity_reset_on_parcel,
         info_mode="stats",
+        mark=timer,
     )
     print(f"Environment created: {env.num_envs} envs, {env.num_actions} actions")
 
@@ -489,6 +497,9 @@ def main() -> int:
     try:
         for iter_idx in range(iterations):
             iter_start = time.time()
+            if timer:
+                timer.events.clear()
+                timer.start.record()
 
             # === PHASE 1: COLLECT ROLLOUT ===
             model.eval()
@@ -510,6 +521,9 @@ def main() -> int:
                     rollout_actions[t].copy_(actions)
                     rollout_values[t].copy_(values)
                     rollout_logprobs[t].copy_(logprobs)
+
+                    if timer:
+                        timer("policy")
 
                     # Step environment
                     next_obs, reward, terminated, truncated, info = env.step_torch(
@@ -534,10 +548,14 @@ def main() -> int:
                     pixels = next_obs["pixels"]
                     senses = next_obs["senses"]
                     events = next_obs["events"]
+                    if timer:
+                        timer("post")
 
                 # Get bootstrap value
                 _, last_value = model(pixels, senses, events)
                 last_value = last_value.float()
+                if timer:
+                    timer("policy")
 
             env_steps += cfg.num_envs * cfg.steps_per_rollout
 
@@ -568,6 +586,9 @@ def main() -> int:
             adv_mean = flat_advantages.mean()
             adv_std = flat_advantages.std(unbiased=False)
             flat_advantages_norm = (flat_advantages - adv_mean) / (adv_std + 1e-8)
+
+            if timer:
+                timer("gae")
 
             # PPO epochs
             total_policy_loss = 0.0
@@ -638,6 +659,9 @@ def main() -> int:
             avg_entropy = total_entropy / num_updates if num_updates > 0 else 0.0
             avg_clipfrac = total_clipfrac / num_updates if num_updates > 0 else 0.0
 
+            if timer:
+                timer.end.record()
+
             # === LOGGING ===
             iter_time = time.time() - iter_start
             wall_time = time.time() - start
@@ -660,6 +684,21 @@ def main() -> int:
                 "parcels_picked": parcels_picked,
                 "parcels_delivered": parcels_delivered,
             }
+            if timer:
+                stages = timer.result()
+                metrics["ms_by_stage"] = stages
+                print(
+                    json.dumps(
+                        {
+                            "iteration": iter_idx + 1,
+                            "ms": round(iter_time * 1e3, 3),
+                            "sps": round(sps),
+                            "fps": round(sps * cfg.frames_per_step),
+                            "ms_by_stage": stages,
+                        }
+                    ),
+                    flush=True,
+                )
             experiment.log_metrics(metrics)
 
             # Print progress

@@ -260,8 +260,9 @@ def main() -> int:
     pixels = obs["pixels"]
 
     iterations = max(
-        1, (cfg.total_env_steps + cfg.num_envs * cfg.steps_per_rollout - 1)
-        // (cfg.num_envs * cfg.steps_per_rollout)
+        1,
+        (cfg.total_env_steps + cfg.num_envs * cfg.steps_per_rollout - 1)
+        // (cfg.num_envs * cfg.steps_per_rollout),
     )
     env_steps = resume_env_steps
     train_steps = 0
@@ -453,10 +454,8 @@ def main() -> int:
                 ckpt_path.parent.mkdir(parents=True, exist_ok=True)
 
                 # Get state dict (handle compiled model)
-                if hasattr(model, "_orig_mod"):
-                    model_state = model._orig_mod.state_dict()
-                else:
-                    model_state = model.state_dict()
+                original = getattr(model, "_orig_mod", model)
+                model_state = original.state_dict()
 
                 torch.save(
                     {

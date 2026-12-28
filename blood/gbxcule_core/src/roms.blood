@@ -1,0 +1,204 @@
+namespace gbxcule_core
+
+// Assembled SM83 programs, interrupt handlers and bank payloads from
+// bench/roms/build_micro_rom.py. Build headers and checksums here so no
+// host tool or fixture is required to generate ROMs.
+pub const MICRO_COUNT: u64 = 23
+
+fn patch(mut rom: Vec<u8>, addr: u64, hex: str) fails { std.Malformed } {
+    let payload = std.enc.hex_decode_vec(hex)?
+    rom.copy_from_slice(addr, payload, 0, payload.len())
+}
+
+fn header(title: str, code: u8, size: u8, ram: u8) -> Vec<u8> fails { std.Malformed } {
+    let rom = Vec.filled(32768u64 << size.to_u64(), 0u8)
+    patch(mut rom, 0x100, "00c35001")?
+    patch(mut rom, 0x104, "ceed6666cc0d000b03730083000c000d0008111f8889000edccc6ee6ddddd999bbbb67636e0eecccdddc999fbbb9333e")?
+    rom.copy_from_str(0x134, title, 0, std.num.min(title.len(), 11))
+    rom[0x147] = code
+    rom[0x148] = size
+    rom[0x149] = ram
+    rom[0x14a] = 1
+    rom
+}
+
+@overflow(wrap)
+pub fn micro_rom(index: u64) -> (str, Vec<u8>) fails { std.Malformed } {
+    let name = ""
+    let rom = Vec.new<u8>()
+    match index {
+        // Build ALU16_SP.gb - 16-bit ALU + SP instruction coverage loop.
+        0 => {
+            name = "ALU16_SP"
+            rom = header("ALU16_SP", 0, 0, 0)?
+            patch(mut rom, 0x0150, "21001001341211785631f0ff09192939030b131b232b333be8fef805c35001")?
+        },
+        // Build ALU_FLAGS.gb - ALU/flags coverage loop.
+        1 => {
+            name = "ALU_FLAGS"
+            rom = header("ALU_FLAGS", 0, 0, 0)?
+            patch(mut rom, 0x0150, "2100c03e0f773e0106108088868ec60137ce0190379896379ed60137de01a0a6e60fb0b6f60fa8ae")?
+            patch(mut rom, 0x0178, "ee0fb8befe0e3c3d34353e09c601272f373fc35001")?
+        },
+        // Build ALU_LOOP.gb - a tight ALU-heavy loop.
+        2 => {
+            name = "ALU_LOOP"
+            rom = header("ALU_LOOP", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3e0006003c800418fb")?
+        },
+        // Build BG_SCROLL_ANIM.gb - animated SCX scroll (unsigned tiles).
+        3 => {
+            name = "BG_SCROLL_ANIM"
+            rom = header("BG_SCROLL_ANIM", 0, 0, 0)?
+            patch(mut rom, 0x0150, "afe0403ee4e047afe042e0432100800610af220520fc06103eff220520fc2100980620af0e2022ee")?
+            patch(mut rom, 0x0178, "010d20fa0520f53e91e040f0433ce04318f9")?
+        },
+        // Build BG_SCROLL_SIGNED.gb - scrolled background with signed tiles.
+        4 => {
+            name = "BG_SCROLL_SIGNED"
+            rom = header("BG_SCROLL", 0, 0, 0)?
+            patch(mut rom, 0x0150, "afe0403ee4e0473e08e0423e04e04321008806083eaa223ecc220520f72100983e8006200e20220d")?
+            patch(mut rom, 0x0178, "20fc0520f73e81e04018fe")?
+        },
+        // Build BG_STATIC.gb - static background with unsigned tiles.
+        5 => {
+            name = "BG_STATIC"
+            rom = header("BG_STATIC", 0, 0, 0)?
+            patch(mut rom, 0x0150, "afe0403ee4e047afe042e0432100800610af220520fb06083eff22af220520f82100980620af0e20")?
+            patch(mut rom, 0x0178, "22ee010d20fa0520f43e91e04018fe")?
+        },
+        // Build CB_BITOPS.gb - rotates/shifts + CB bit operations coverage loop.
+        6 => {
+            name = "CB_BITOPS"
+            rom = header("CB_BITOPS", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3e8106010e80163c1ef026c02e00365507170f1fcb00cb09cb12cb1bcb20cb29cb37cb3acb06cb0e")?
+            patch(mut rom, 0x0178, "cb16cb1ecb26cb2ecb36cb3ecb40cb49cb7ecb82cb8bcbbecbc0cbc9cbfe18fe")?
+        },
+        // Build DMA_OAM_COPY.gb - OAM DMA copy correctness ROM.
+        7 => {
+            name = "DMA_OAM_COPY"
+            rom = header("DMA_OAM_COPY", 0, 0, 0)?
+            patch(mut rom, 0x0150, "2100c03e0006a0773c230520fa3ec0ea46ff18fe")?
+        },
+        // Build EI_DELAY.gb - EI delay returns correct PC on IRQ.
+        8 => {
+            name = "EI_DELAY"
+            rom = header("EI_DELAY", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3100c13e01eaffffea0ffffb003e42ea00c018fe")?
+            patch(mut rom, 0x0040, "fafec0ea10c0faffc0ea11c0d9")?
+        },
+        // Build FLOW_STACK.gb - control flow + stack opcode coverage loop.
+        9 => {
+            name = "FLOW_STACK"
+            rom = header("FLOW_STACK", 0, 0, 0)?
+            patch(mut rom, 0x0150, "31f0ff218401013412c5d1afc47a01cc7c0120022801003e01b73003380400c47e0137d48001dc82")?
+            patch(mut rom, 0x0178, "01e9c0c9c8c9c0c9d0c9d8c9afc29801ca8e0100000037d29801da9b01000000c35001c35001")?
+        },
+        // Build JOY_DIVERGE_PERSIST.gb - JOYP-driven divergence benchmark.
+        10 => {
+            name = "JOY_DIVERGE_PERSIST"
+            rom = header("JOY_PERSIST", 0, 0, 0)?
+            patch(mut rom, 0x0150, "2100ff3e20777ee60f2100c14680e603774605280b05280b05280b1800c37901c38301c39101c3a3")?
+            patch(mut rom, 0x0178, "0106103c800520fbc3b1012100c00610773c230520fac3b1012100c00610773c23232323230520f6")?
+            patch(mut rom, 0x01a0, "c3b10106103ce60128013c0520f7c3b1012100c00610773c230520fac35001")?
+        },
+        // Build LOADS_BASIC.gb - load/store instruction coverage loop.
+        11 => {
+            name = "LOADS_BASIC"
+            rom = header("LOADS_BASIC", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3e124748515a636c7d2100c00110c01120c031f0c077223e3477327e020a121a0e80e2f2e081f081")?
+            patch(mut rom, 0x0178, "ea30c0fa30c00840c02140c02a7ec35001")?
+        },
+        // Build MBC1_RAM.gb - RAM enable + RAM bank switching test.
+        12 => {
+            name = "MBC1_RAM"
+            rom = header("MBC1_RAM", 2, 0, 3)?
+            patch(mut rom, 0x0150, "3e0aea00003e01ea00603e01ea00403e55ea00a03e00ea00403eaaea00a03e01ea0040fa00a0fe55")?
+            patch(mut rom, 0x0178, "20133e00ea0040fa00a0feaa20073eb1ea00c018fe3eeeea00c018f9")?
+        },
+        // Build MBC1_SWITCH.gb - ROM bank switching sanity test.
+        13 => {
+            name = "MBC1_SWITCH"
+            rom = header("MBC1_SW", 1, 1, 0)?
+            patch(mut rom, 0x0150, "2100c03e00772100403e01ea00207efe4220113e02ea00207efe9920073ea1ea00c018fe3eeeea00")?
+            patch(mut rom, 0x0178, "c018f9")?
+            patch(mut rom, 0x4000, "42")?
+            patch(mut rom, 0x8000, "99")?
+        },
+        // Build MBC3_RAM.gb - RAM enable + RAM bank switching test.
+        14 => {
+            name = "MBC3_RAM"
+            rom = header("MBC3_RAM", 18, 0, 3)?
+            patch(mut rom, 0x0150, "3e0aea00003e01ea00403e55ea00a03e00ea00403eaaea00a03e01ea0040fa00a0fe5520133e00ea")?
+            patch(mut rom, 0x0178, "0040fa00a0feaa20073eb3ea00c018fe3eeeea00c018f9")?
+        },
+        // Build MBC3_SWITCH.gb - ROM bank switching sanity test.
+        15 => {
+            name = "MBC3_SWITCH"
+            rom = header("MBC3_SW", 17, 1, 0)?
+            patch(mut rom, 0x0150, "2100c03e00772100403e01ea00207efe4220113e02ea00207efe9920073ea3ea00c018fe3eeeea00")?
+            patch(mut rom, 0x0178, "c018f9")?
+            patch(mut rom, 0x4000, "42")?
+            patch(mut rom, 0x8000, "99")?
+        },
+        // Build MEM_RWB.gb - WRAM read/write benchmark.
+        16 => {
+            name = "MEM_RWB"
+            rom = header("MEM_RWB", 0, 0, 0)?
+            patch(mut rom, 0x0150, "2100c03e00773c462318fa")?
+        },
+        // Build PPU_SPRITES.gb - sprite rendering coverage ROM.
+        17 => {
+            name = "PPU_SPRITES"
+            rom = header("PPU_SPRITES", 0, 0, 0)?
+            patch(mut rom, 0x0150, "afe0403ee4e0473ee4e0483e1be049afe042e0432100800610af220520fc06083eff22af220520f8")?
+            patch(mut rom, 0x0178, "0608af223eff220520f806103eff220520fa2100980620af0e2022ee010d20fa0520f52100c03e38")?
+            patch(mut rom, 0x01a0, "223e30223e02223e00223e38223e30223e03223e00223e38223e48223e02223e80223e38223e6022")?
+            patch(mut rom, 0x01c8, "3e02223e20223e38223e78223e02223e40223e38223e90223e02223e10223ec0ea46ff3e97e04018")?
+            patch(mut rom, 0x01f0, "fe")?
+        },
+        // Build PPU_STAT_IRQ.gb - STAT interrupt counter ROM.
+        18 => {
+            name = "PPU_STAT_IRQ"
+            rom = header("PPU_STAT", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3100c1afea00c0ea01c03e02ea45ff3e58ea41ff3e02eaffffafea0fff3e91ea40fffb7618fe")?
+            patch(mut rom, 0x0048, "2100c07e3c772004237e3c77d9")?
+        },
+        // Build PPU_WINDOW.gb - window overlay over BG (scanline-latch safe).
+        19 => {
+            name = "PPU_WINDOW"
+            rom = header("PPU_WINDOW", 0, 0, 0)?
+            patch(mut rom, 0x0150, "afe0403ee4e047afe042e0433e20e04b3e08e04a2100800610af220520fc3eff223e00223e00223e")?
+            patch(mut rom, 0x0178, "ff223eff223eff223e00223e00223eff223e00223e00223eff223eff223eff223e00223e00222100")?
+            patch(mut rom, 0x01a0, "980620af0e20220d20fc0520f721009c06203e010e20220d20fc0520f73ef1e04018fe")?
+        },
+        // Build SERIAL_HELLO.gb - serial output smoke test.
+        20 => {
+            name = "SERIAL_HELLO"
+            rom = header("SERIAL_HELLO", 0, 0, 0)?
+            patch(mut rom, 0x0150, "2101ff3e4f77233e81772101ff3e4b77233e817718fe")?
+        },
+        // Build TIMER_DIV_BASIC.gb - DIV/TIMA sampling + DIV reset glitch.
+        21 => {
+            name = "TIMER_DIV_BASIC"
+            rom = header("TIMER_DIV", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3e00ea06ffea05ffea04ff3e04ea07fffa04ffea00c0fa05ffea01c018f2")?
+        },
+        // Build TIMER_IRQ_HALT.gb - timer interrupt + HALT wake check.
+        22 => {
+            name = "TIMER_IRQ_HALT"
+            rom = header("TIMER_IRQ", 0, 0, 0)?
+            patch(mut rom, 0x0150, "3100c13e00ea0fff3e04eaffff3eabea06ff3efeea05ff3e05ea07fffb7618fe")?
+            patch(mut rom, 0x0050, "3e42ea10c0fa11c03cea11c0d9")?
+        },
+        _ => fail std.Malformed { at: index },
+    }
+    let check: u8 = 0
+    for i in 0x134..0x14d { check = check - rom[i] - 1 }
+    rom[0x14d] = check
+    let sum: u64 = 0
+    for byte in rom { sum += byte.to_u64() }
+    rom[0x14e] = (sum >> 8).to_u8()
+    rom[0x14f] = sum.to_u8()
+    (name, move rom)
+}

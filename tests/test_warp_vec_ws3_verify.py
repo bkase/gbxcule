@@ -127,3 +127,25 @@ def test_verify_flow_stack() -> None:
 def test_verify_cb_bitops() -> None:
     require_rom(ROM_DIR / "CB_BITOPS.gb")
     _verify_no_mismatch(ROM_DIR / "CB_BITOPS.gb", steps=96)
+
+
+def test_verify_mbc5(tmp_path: Path) -> None:
+    """MBC5 bank 0 is valid, bit 8 selects a second 4 MiB and RAM has 4 bits."""
+    rom = bytearray(8 << 20)
+    rom[0x100:0x104] = bytes.fromhex("00 c3 50 01")
+    rom[0x147:0x14A] = bytes([0x1B, 8, 5])
+    rom[0x14D] = (-sum(rom[0x134:0x14D]) - 25) & 255
+    rom[0x200] = 0x12
+    rom[-0x4000] = 0x34
+    program = bytes.fromhex(
+        "f3 21 00 c0 "
+        "af ea 00 20 fa 00 42 22 "
+        "3e ff ea 00 20 3e 01 ea 00 30 fa 00 40 22 "
+        "3e 0a ea 00 00 3e 07 ea 00 40 3e 56 ea 00 a0 "
+        "3e 03 ea 00 40 af ea 00 a0 3e 07 ea 00 40 fa 00 a0 22 "
+        "18 fe"
+    )
+    rom[0x150 : 0x150 + len(program)] = program
+    path = tmp_path / "mbc5.gb"
+    path.write_bytes(rom)
+    _verify_no_mismatch(path, steps=4, mem_region=(0xC000, 0xC003))

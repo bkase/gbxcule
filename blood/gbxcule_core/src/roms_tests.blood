@@ -1,0 +1,33 @@
+namespace gbxcule_core
+
+test "all micro-ROM SHA256 digests match the Python builder" {
+    let expected: [str; 23] = [
+        "2668b4b12e51366116495ca927fb7cb18fec829480ec196787ea98db00ef2d70", // ALU16_SP
+        "8b50ed5142b273b1ca7ed331ab7b4a528dc2b35fe321e0134bd0fc9ea0d8df9a", // ALU_FLAGS
+        "add7445a377adcda5bd4ab39804aa7ac689d997724bc8c062e897140529f4dc2", // ALU_LOOP
+        "7857edf37e6eb66fbb88dc69b8ba978aaa2b21322a5beb301a55d17565bd8c39", // BG_SCROLL_ANIM
+        "8440d5969724dec8707b817549e45977e6ced2867aeca5d460ab82bc9fc5ed85", // BG_SCROLL_SIGNED
+        "c5ad7fd78fa6f9e1f59eacfe36975cba50a82a5d6fb59e2447c0c0b8e8ef38c0", // BG_STATIC
+        "594a264d38f31d6ba11c05bd418008e2bdba2b1beed34319a52dd0414df1da5d", // CB_BITOPS
+        "f598601dc77f3c0718c9da8d912ff116b71610906d3d54d9f15d861f2b5624a3", // DMA_OAM_COPY
+        "522c6a7f94fc2590dac8075063fc45e875cc005026fbc0234d987815b273de19", // EI_DELAY
+        "46c3255a97730ec16132927b7d3ba65c84959411183fd250108415c8769fd583", // FLOW_STACK
+        "f13f73abd1cea80a2bd4f7e2205f7ed2d8a1f461f589eb4b156d8de10132b534", // JOY_DIVERGE_PERSIST
+        "9fe7183e10f4c60c4e59d516724f249ca7c433cefcca6e6bb2daf26277751e32", // LOADS_BASIC
+        "f82d5cacc62f9a762db3a8f5afea381e45bbd5d7a333e686cee834c5bab0784d", // MBC1_RAM
+        "ea9a7fccfbb8683237b2f2c5e860d9abb4764f79006528d7731b4e1dcb27e90c", // MBC1_SWITCH
+        "6922a1dca416f74e1c793a0f473128f34386e638fa4aef75c281410afd96423f", // MBC3_RAM
+        "b060370f9cc3f1cdc76549f84073a1389d953bd94dcf172572f63ee97ade6aa3", // MBC3_SWITCH
+        "7a62fbf13ae52efdf7dc0c8803c845d5cb4ccd917c5ea34e9d4045cf37a0cf73", // MEM_RWB
+        "f38364ad00ec0f5c51e3f8dcebf2f2e72b075956859acab363cde87bc61f38f1", // PPU_SPRITES
+        "0fea67da425a6f199731f432d955b1c961966fc48d857245dbcb8a4058d57b36", // PPU_STAT_IRQ
+        "504910bee2488179d5fc93820320bf483ab4f3225f3483dec32489fd1f905a4b", // PPU_WINDOW
+        "79ecf9dab53a6c4c4842eb8ac0b9eb591342a238a1e6fae5fce47ccfb8d6e78e", // SERIAL_HELLO
+        "6f8ab8704a9b2648431697c08ab0f1625feed8223d0952d511b697f5f9e844ce", // TIMER_DIV_BASIC
+        "a5223fa5240665ebe321d65525ddc1a805df06fd42d38447c8ab06660ef4680f", // TIMER_IRQ_HALT
+    ]
+    for i in 0..MICRO_COUNT {
+        let (_, rom) = micro_rom(i)?
+        assert std.enc.hex_32(std.crypto.sha256(rom)) == expected[i]
+    }
+}

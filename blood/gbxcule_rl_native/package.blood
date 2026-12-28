@@ -1,0 +1,11 @@
+Package {
+    name: "gbxcule_rl_native", entry: "gbxcule_rl_native.main",
+    deps: [Dep { name: "gbxcule_core" }, Dep { name: "gbxcule_cuda", allow_ffi: true }],
+    ffi: Ffi {
+        symbols: ["gb_ppo_*"],
+        linux: Link {
+            libs: ["gbxcule_ppo_native", "cublasLt", "cublas", "cudart", "stdc++", "m"],
+            lib_dirs: ["csrc"],
+        },
+    },
+}

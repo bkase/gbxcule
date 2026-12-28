@@ -9,6 +9,7 @@ Observations are dicts:
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -81,6 +82,7 @@ class PokeredPackedParcelEnv:
         # Interaction rewards
         dialogue_bonus: float = 0.01,
         item_pickup_bonus: float = 0.05,
+        mark: Callable[[str], None] | None = None,
     ) -> None:
         if num_envs < 1:
             raise ValueError(f"num_envs must be >= 1, got {num_envs}")
@@ -109,6 +111,7 @@ class PokeredPackedParcelEnv:
         )
 
         self._torch = torch
+        self._mark = mark
         self.num_envs = int(num_envs)
         self.num_actions = int(self.backend.num_actions)
         self.max_steps = int(max_steps)
@@ -381,7 +384,11 @@ class PokeredPackedParcelEnv:
 
         # Step the backend
         self.backend.step_torch(actions)
+        if self._mark:
+            self._mark("emulate")
         self.backend.render_pixels_snapshot_packed_to_torch(self._pixels, 0)
+        if self._mark:
+            self._mark("render")
 
         # Read memory for detectors and location
         mem = self.backend.memory_torch()
@@ -514,7 +521,9 @@ class PokeredPackedParcelEnv:
         self._prev_in_dialogue = torch.where(
             reset_mask, curr_in_dialogue, self._prev_in_dialogue
         )
-        self._prev_item_count = torch.where(reset_mask, curr_item_count, self._prev_item_count)
+        self._prev_item_count = torch.where(
+            reset_mask, curr_item_count, self._prev_item_count
+        )
 
         # Epoch trick: increment episode_id for masked envs (no full clear)
         assert self._episode_id is not None

@@ -1,0 +1,119 @@
+namespace gbxcule_core
+
+@inline(always)
+@overflow(wrap)
+fn color(lo: u64, hi: u64, bit: u64) -> u64 {
+    ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)
+}
+
+// A span ends at a window boundary or at the right edge. Read each tile row
+// once, even with fine scrolling and WX < 7. The snapshot samples even dots.
+@overflow(wrap)
+fn span(ram: [u8], line: Line, window: bool, y: u64, begin: u64, end: u64,
+        stride: u64, mut bg: [u8], mut out: [u8]) {
+    let lcd = line.lcdc.to_u64()
+    let map_bit: u64 = if window { 64 } else { 8 }
+    let map = if (lcd & map_bit) != 0 { 0x1c00u64 } else { 0x1800u64 }
+    let sy = if window { line.window_line.to_u64() } else { (y + line.scy.to_u64()) & 255 }
+    let row = map + ((sy >> 3) << 5)
+    let offset = if window { 7 - line.wx.to_u64() } else { line.scx.to_u64() }
+    let x = begin
+    while x < end {
+        let sx = (x + offset) & 255
+        let tile = ram[row + (sx >> 3)].to_u64()
+        let id = if (lcd & 16) == 0 && tile < 128 { tile + 256 } else { tile }
+        let data = id * 16 + (sy & 7) * 2
+        let lo = ram[data].to_u64()
+        let hi = ram[data+1].to_u64()
+        let stop = std.num.min(x + 8 - (sx & 7), end)
+        while x < stop {
+            let c = color(lo, hi, 7 - ((x + offset) & 7))
+            bg[x] = c.to_u8()
+            out[x / stride] = ((line.bgp.to_u64() >> (c * 2)) & 3).to_u8()
+            x += stride
+        }
+    }
+}
+
+@overflow(wrap)
+fn sprites(ram: [u8], line: Line, y: u64, stride: u64, bg: [u8], mut out: [u8]) {
+    let height: u64 = if (line.lcdc & 4) != 0 { 16 } else { 8 }
+    let seen: u64 = 0
+    let winner = [255u8; 160]
+    for i in 0..40 {
+        let at = OAM + i * 4
+        let sy = ram[at].to_u64()
+        let sx = ram[at+1].to_u64()
+        let row = y + 16 - sy
+        if row >= height || sx == 0 || sx >= 168 || sy == 0 || sy >= 160 { continue }
+        let attr = ram[at+3]
+        if (attr & 64) != 0 { row = height - 1 - row }
+        let tile = ram[at+2].to_u64()
+        if height == 16 { tile &= 254 }
+        let data = tile * 16 + row * 2
+        let lo = ram[data].to_u64()
+        let hi = ram[data+1].to_u64()
+        let palette = if (attr & 16) == 0 { line.obp0 } else { line.obp1 }
+        for px in 0..8 {
+            let x = sx + px - 8
+            if x >= 160 || (x & (stride-1)) != 0 || sx >= winner[x].to_u64() { continue }
+            let c = color(lo, hi, if (attr & 32) != 0 { px } else { 7 - px })
+            if c == 0 { continue }
+            winner[x] = sx.to_u8()
+            // A winning OBJ behind opaque background still hides lower-ranked OBJs.
+            if (attr & 128) != 0 && bg[x] != 0 {
+                out[x / stride] = (line.bgp >> (bg[x] * 2)) & 3
+            } else { out[x / stride] = (palette.to_u64() >> (c * 2)).to_u8() & 3 }
+        }
+        seen += 1
+        if seen == 10 { break }
+    }
+}
+
+@overflow(wrap)
+fn draw(ram: [u8], line: Line, y: u64, stride: u64, mut out: [u8]) {
+    let bg = [0u8; 160]
+    if (line.lcdc & 1) != 0 {
+        let start: u64 = 160
+        if (line.lcdc & 32) != 0 && y >= line.wy.to_u64() {
+            start = std.num.clamp(line.wx.to_u64(), 7, 167) - 7
+            if stride == 2 { start += start & 1 }
+        }
+        span(ram, line, false, y, 0, start, stride, mut bg, mut out)
+        if start < 160 { span(ram, line, true, y, start, 160, stride, mut bg, mut out) }
+    } else {
+        for x in mut out { x = 0 }
+    }
+    if (line.lcdc & 2) != 0 { sprites(ram, line, y, stride, bg, mut out) }
+}
+
+pub fn Env.render_bg(mut e: Env) {
+    if e.state.py.blank {
+        for x in mut e.frame { x = 0 }
+        return
+    }
+    for y in 0..e.memory.lines.len() {
+        draw(e.memory.ram, e.memory.lines[y], y, 1, mut e.frame[y*160..y*160+160])
+    }
+    if e.state.py.active {
+        // bench.harness ranks only the colors present in the RGBA frame.
+        let seen = [false; 4]
+        for shade in e.frame { seen[shade.to_u64()] = true }
+        let rank = [0u8; 4]
+        for j in 1..4 { rank[j] = rank[j-1] + yes(seen[j-1]) }
+        for x in mut e.frame { x = rank[x.to_u64()] }
+    }
+}
+
+@overflow(wrap)
+pub fn Env.render_snapshot(mut e: Env) {
+    let line = e.state.ppu.line(e.memory)
+    for y in 0..DOWNSAMPLE_H {
+        line.window_line = (y * 2 - line.wy.to_u64()).to_u8()
+        draw(e.memory.ram, line, y * 2, 2, mut e.pix[y*80..y*80+80])
+    }
+    for i in 0..PACKED_FRAME_BYTES {
+        let j = 4 * i
+        e.pix_packed[i] = e.pix[j] | (e.pix[j+1] << 2) | (e.pix[j+2] << 4) | (e.pix[j+3] << 6)
+    }
+}

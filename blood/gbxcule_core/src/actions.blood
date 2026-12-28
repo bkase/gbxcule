@@ -1,0 +1,81 @@
+namespace gbxcule_core
+
+@derive(Copy, Eq)
+pub enum Generator { Noop, Striped, SeededRandom }
+
+// SeedSequence and PCG64 match bench.harness.generate_actions for int32
+// draws in [0, 8). Use two 64-bit limbs for the 128-bit LCG.
+@overflow(wrap)
+fn mix_seed(x: u32, mut k: u32) -> u32 {
+    let v = x ^ k
+    k *= 0x931e8875
+    v *= k
+    v ^ (v >> 16)
+}
+
+@overflow(wrap)
+fn expand(seed: u64) -> [u64; 4] {
+    let pool = [seed.to_u32(), (seed >> 32).to_u32(), 0u32, 0u32]
+    let k: u32 = 0x43b0d7e5
+    for i in 0..4 { pool[i] = mix_seed(pool[i], mut k) }
+    for i in 0..4 {
+        for j in 0..4 {
+            if i != j {
+                let v = 0xca01f9ddu32 * pool[j] - 0x4973f715u32 * mix_seed(pool[i], mut k)
+                pool[j] = v ^ (v >> 16)
+            }
+        }
+    }
+    k = 0x8b51f9dd
+    let result = [0u64; 4]
+    for i in 0..8 {
+        let x = pool[i & 3] ^ k
+        k *= 0x58f38ded
+        x *= k
+        result[i >> 1] |= (x ^ (x >> 16)).to_u64() << (32 * (i & 1))
+    }
+    result
+}
+
+@derive(Copy)
+struct Pcg { hi: u64, lo: u64, inc_hi: u64, inc_lo: u64 }
+
+@overflow(wrap)
+fn Pcg.next(mut g: Pcg) -> u64 {
+    let mul: u64 = 0x4385df649fccf645
+    let low = g.lo * mul + g.inc_lo
+    let carry: u64 = if low < g.inc_lo { 1 } else { 0 }
+    g.hi = g.hi * mul + g.lo * 0x2360ed051fc65da4 + g.lo.mul_hi(mul) + g.inc_hi + carry
+    g.lo = low
+    (g.hi ^ low).rotate_right(g.hi >> 58)
+}
+
+@overflow(wrap)
+pub fn generate(mut actions: [u8], gen: Generator, seed: u64, step: u64) {
+    if gen == .SeededRandom {
+        let s = expand(seed + step)
+        let ih = (s[2] << 1) | (s[3] >> 63)
+        let il = (s[3] << 1) | 1
+        let lo = il + s[1]
+        let hi = ih + s[0] + (if lo < il { 1u64 } else { 0u64 })
+        let g = Pcg { hi, lo, inc_hi: ih, inc_lo: il }
+        let _ = g.next()
+        let x: u64 = 0
+        for i in 0..actions.len() {
+            if (i & 1) == 0 { x = g.next() } else { x >>= 32 }
+            actions[i] = ((x >> 29) & 7).to_u8()
+        }
+    } else {
+        for i in 0..actions.len() {
+            actions[i] = if gen == .Noop { 0 } else { (4 + (i & 3)).to_u8() }
+        }
+    }
+}
+
+test "numpy PCG64 action sequence" {
+    let actions = [0u8; 12]
+    generate(mut actions, .SeededRandom, 1234, 0)
+    assert actions == [7u8, 7, 7, 3, 1, 7, 0, 2, 1, 2, 4, 0]
+    generate(mut actions, .SeededRandom, 1234, 1)
+    assert actions == [3u8, 1, 1, 1, 3, 3, 4, 6, 4, 6, 1, 2]
+}

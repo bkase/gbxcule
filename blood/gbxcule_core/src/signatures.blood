@@ -1,0 +1,66 @@
+namespace gbxcule_core
+
+pub fn Cpu.canonical(r: Cpu, counters: bool) -> str {
+    let c = (r.f >> 4) & 1
+    let h = (r.f >> 5) & 1
+    let n = (r.f >> 6) & 1
+    let z = (r.f >> 7) & 1
+    let s = "{\"a\":${r.a},\"b\":${r.b},\"c\":${r.c}"
+    if counters { s.push(",\"cycle_count\":${r.cycle_count}") }
+    s.push(",\"d\":${r.d},\"e\":${r.e},\"f\":${r.f}")
+    s.push(",\"flags\":{\"c\":$c,\"h\":$h,\"n\":$n,\"z\":$z},\"h\":${r.h}")
+    if counters { s.push(",\"instr_count\":${r.instr_count}") }
+    s.push(",\"l\":${r.l},\"pc\":${r.pc},\"sp\":${r.sp}}")
+    s
+}
+
+pub fn hash_cpu(r: Cpu, counters: bool) -> str {
+    let s = r.canonical(counters)
+    let d = std.crypto.blake2b(s, 32) ?? Vec.new<u8>()
+    std.enc.hex_str(d)
+}
+
+pub fn hash_memory(data: [u8]) -> str {
+    let d = std.crypto.blake2b(data, 16) ?? Vec.new<u8>()
+    std.enc.hex_str(d)
+}
+
+pub fn hash64(seed: i64, env: u32, rom_sha: str) -> u64 {
+    let data = Vec.new<u8>()
+    data.push_u64_le(seed.to_u64())
+    data.push_u32_le(env)
+    data.push_str(rom_sha)
+    let d = std.crypto.blake2b(data, 8) ?? Vec.new<u8>()
+    std.bytes.load_u64_le(d, 0)
+}
+
+pub fn first_diff(a: [u8], b: [u8]) -> Option<u64> {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return .Some(i) } }
+    if a.len() == b.len() { .None } else { .Some(n) }
+}
+
+pub fn Env.memory_hash(e: Env, cart: Cartridge, lo: u64, hi: u64) -> str {
+    if hi < lo || hi > MEM_SIZE { return "" }
+    if lo >= 0xc000 && hi <= 0xe000 {
+        return hash_memory(e.memory.ram[WRAM+(lo-0xc000)..WRAM+(hi-0xc000)])
+    }
+    if lo >= 0xfe00 {
+        return hash_memory(e.memory.ram[OAM+(lo-0xfe00)..OAM+(hi-0xfe00)])
+    }
+    let m = e.state.clone()
+    let data = Vec.with_capacity<u8>(hi-lo)
+    for i in lo..hi { data.push(read8(mut m, e.memory, cart, i).to_u8()) }
+    hash_memory(data)
+}
+
+/// Register names in the same order as the ABI observation prefix.
+pub fn cpu_diff(a: Cpu, b: Cpu, counters: bool) -> Vec<str> {
+    let left = [a.pc,a.sp,a.a,a.f,a.b,a.c,a.d,a.e,a.h,a.l,a.instr_count,a.cycle_count]
+    let right = [b.pc,b.sp,b.a,b.f,b.b,b.c,b.d,b.e,b.h,b.l,b.instr_count,b.cycle_count]
+    let fields = ["pc","sp","a","f","b","c","d","e","h","l","instr_count","cycle_count"]
+    let diff = Vec.new<str>()
+    let n: u64 = if counters { 12 } else { 10 }
+    for i in 0..n { if left[i] != right[i] { diff.push(fields[i].clone()) } }
+    diff
+}

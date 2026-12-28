@@ -1,0 +1,4 @@
+Package {
+    name: "cut", entry: "cut.main",
+    deps: [Dep { name: "motion" }],
+}

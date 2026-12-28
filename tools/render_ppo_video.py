@@ -22,7 +22,9 @@ def main() -> int:
     parser.add_argument("--steps", type=int, default=2048, help="Number of steps")
     parser.add_argument("--output", default="ppo_rollout.mp4", help="Output video path")
     parser.add_argument("--fps", type=int, default=30, help="Video FPS")
-    parser.add_argument("--deterministic", action="store_true", help="Use argmax actions")
+    parser.add_argument(
+        "--deterministic", action="store_true", help="Use argmax actions"
+    )
     args = parser.parse_args()
 
     import torch
@@ -32,8 +34,8 @@ def main() -> int:
     from gbxcule.rl.dual_lobe_model import DualLobeActorCritic
     from gbxcule.rl.pokered_packed_parcel_env import (
         EVENTS_LENGTH,
-        PokeredPackedParcelEnv,
         SENSES_DIM,
+        PokeredPackedParcelEnv,
     )
 
     print(f"Loading checkpoint: {args.checkpoint}")
@@ -80,7 +82,9 @@ def main() -> int:
                 actions = logits.argmax(dim=-1).to(torch.int32)
             else:
                 probs = torch.softmax(logits, dim=-1)
-                actions = torch.multinomial(probs, num_samples=1).squeeze(1).to(torch.int32)
+                actions = (
+                    torch.multinomial(probs, num_samples=1).squeeze(1).to(torch.int32)
+                )
 
         # Unpack pixels for frame
         unpacked = lut[pixels.to(torch.int64)].reshape(1, 1, 72, 80)
@@ -128,7 +132,9 @@ def main() -> int:
         scale = 4
         h, w = frames[0].shape
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        out = cv2.VideoWriter(args.output, fourcc, args.fps, (w * scale, h * scale), False)
+        out = cv2.VideoWriter(
+            args.output, fourcc, args.fps, (w * scale, h * scale), False
+        )
 
         for frame in frames:
             upscaled = cv2.resize(

@@ -942,10 +942,9 @@ def main() -> int:
                 num_updates = max(1, int(train_ratio * collect_steps))
 
                 # Wait for enough samples in replay
+                wm_losses: dict[str, float] = {}
+                beh_losses: dict[str, float] = {}
                 if replay.size >= cfg.min_ready_steps:
-                    wm_losses: dict[str, float] = {}
-                    beh_losses: dict[str, float] = {}
-
                     for _ in range(num_updates):
                         sample = replay.sample_sequences(
                             batch=cfg.batch_size,

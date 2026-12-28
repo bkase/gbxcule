@@ -1,0 +1,250 @@
+{
+  "original": {
+    "pyboy": {
+      "backend": "pyboy",
+      "profile": "hold22",
+      "frames": 1750000,
+      "commits": 63224,
+      "marks": {
+        "brock": 133804,
+        "misty": 962405,
+        "cut": 1492850,
+        "surge": 1592708,
+        "route9": 1607742,
+        "route10": 1648172,
+        "rock_tunnel": 1696488
+      },
+      "select": 19185,
+      "chord": 19191,
+      "active": {
+        "min": 45154,
+        "mean": 68709.81246045805,
+        "max": 91516,
+        "total": 4344109183
+      },
+      "full": {
+        "min": 47489,
+        "mean": 80866.96056877135,
+        "max": 107661,
+        "total": 5112732715
+      },
+      "banks": 351,
+      "digest": "5ddf022ceb8b8813ecc328d7594d3e79283f4def65b2381081a7fe990d9d8ef9",
+      "rom": "b2e0c286f2ff2733f34992aa95b39a7bf9a3fa0e573dd62e7875b0858227ceb6"
+    },
+    "blood": {
+      "backend": "blood",
+      "profile": "hold18",
+      "frames": 1830000,
+      "commits": 65928,
+      "marks": {
+        "brock": 142280,
+        "misty": 974153,
+        "cut": 1392955,
+        "surge": 1623441,
+        "route9": 1651964
+      },
+      "select": 20028,
+      "chord": 20037,
+      "active": {
+        "min": 45132,
+        "mean": 68370.6710957408,
+        "max": 99023,
+        "total": 4507541604
+      },
+      "full": {
+        "min": 47476,
+        "mean": 80395.09328358209,
+        "max": 113550,
+        "total": 5300287710
+      },
+      "banks": 351,
+      "digest": "47ca0d12d01df61088ad279565ee36a48c37401581f44c77f9b28c6d1cbe4683",
+      "rom": "b2e0c286f2ff2733f34992aa95b39a7bf9a3fa0e573dd62e7875b0858227ceb6"
+    }
+  },
+  "compact": {
+    "pyboy": {
+      "backend": "pyboy",
+      "profile": "hold22",
+      "frames": 1750000,
+      "commits": 63224,
+      "marks": {
+        "brock": 133804,
+        "misty": 962405,
+        "cut": 1492850,
+        "surge": 1592708,
+        "route9": 1607742,
+        "route10": 1648172,
+        "rock_tunnel": 1696488
+      },
+      "select": 19185,
+      "chord": 19191,
+      "active": {
+        "min": 45154,
+        "mean": 68709.81246045805,
+        "max": 91516,
+        "total": 4344109183
+      },
+      "full": {
+        "min": 47489,
+        "mean": 80866.96056877135,
+        "max": 107661,
+        "total": 5112732715
+      },
+      "banks": 111,
+      "digest": "5ddf022ceb8b8813ecc328d7594d3e79283f4def65b2381081a7fe990d9d8ef9",
+      "rom": "3d8e63d53cedcfd20891e2f47272295229f5565625b1c6bc067eff18e7d04a5f"
+    },
+    "blood": {
+      "backend": "blood",
+      "profile": "hold18",
+      "frames": 1830000,
+      "commits": 65928,
+      "marks": {
+        "brock": 142280,
+        "misty": 974153,
+        "cut": 1392955,
+        "surge": 1623441,
+        "route9": 1651964
+      },
+      "select": 20028,
+      "chord": 20037,
+      "active": {
+        "min": 45132,
+        "mean": 68370.6710957408,
+        "max": 99023,
+        "total": 4507541604
+      },
+      "full": {
+        "min": 47476,
+        "mean": 80395.09328358209,
+        "max": 113550,
+        "total": 5300287710
+      },
+      "banks": 111,
+      "digest": "47ca0d12d01df61088ad279565ee36a48c37401581f44c77f9b28c6d1cbe4683",
+      "rom": "3d8e63d53cedcfd20891e2f47272295229f5565625b1c6bc067eff18e7d04a5f"
+    }
+  },
+  "extended": {
+    "pyboy": {
+      "backend": "pyboy",
+      "profile": "hold22",
+      "frames": 1750000,
+      "commits": 63224,
+      "marks": {
+        "brock": 133804,
+        "misty": 962405,
+        "cut": 1492850,
+        "surge": 1592708,
+        "route9": 1607742,
+        "route10": 1648172,
+        "rock_tunnel": 1696488
+      },
+      "select": 19185,
+      "chord": 19191,
+      "active": {
+        "min": 45154,
+        "mean": 68709.81246045805,
+        "max": 91516,
+        "total": 4344109183
+      },
+      "full": {
+        "min": 47489,
+        "mean": 80866.96056877135,
+        "max": 107661,
+        "total": 5112732715
+      },
+      "banks": 154,
+      "digest": "5ddf022ceb8b8813ecc328d7594d3e79283f4def65b2381081a7fe990d9d8ef9",
+      "rom": "2f85543bd5d4cbee15b3458ee1fdd871292090223fb810bfeb7cbc74142143c7"
+    },
+    "blood": {
+      "backend": "blood",
+      "profile": "hold18",
+      "frames": 1830000,
+      "commits": 65928,
+      "marks": {
+        "brock": 142280,
+        "misty": 974153,
+        "cut": 1392955,
+        "surge": 1623441,
+        "route9": 1651964
+      },
+      "select": 20028,
+      "chord": 20037,
+      "active": {
+        "min": 45132,
+        "mean": 68370.6710957408,
+        "max": 99023,
+        "total": 4507541604
+      },
+      "full": {
+        "min": 47476,
+        "mean": 80395.09328358209,
+        "max": 113550,
+        "total": 5300287710
+      },
+      "banks": 154,
+      "digest": "47ca0d12d01df61088ad279565ee36a48c37401581f44c77f9b28c6d1cbe4683",
+      "rom": "2f85543bd5d4cbee15b3458ee1fdd871292090223fb810bfeb7cbc74142143c7"
+    }
+  },
+  "scale": {
+    "pyboy": {
+      "backend": "pyboy",
+      "frames": 4800,
+      "banks": 44,
+      "experts": 512,
+      "commits": 171,
+      "select": 402,
+      "chord": 112,
+      "releases": 32,
+      "routes": 134,
+      "writes": 83,
+      "wraps": 2,
+      "active": {
+        "min": 32177,
+        "mean": 38693.95321637427,
+        "max": 47839,
+        "total": 6616666
+      },
+      "full": {
+        "min": 34287,
+        "mean": 46802.801169590646,
+        "max": 61260,
+        "total": 8003279
+      },
+      "digest": "9a325bbe061d49960aca4d49c182adac3bb75f8c3a5edec3524a80f1fd2631bb",
+      "rom": "d66a3b7b76ab64ba870acfa923df17ed75ef5bf3751ad4940163d64dc5ae5130"
+    },
+    "blood": {
+      "backend": "blood",
+      "frames": 4800,
+      "banks": 44,
+      "experts": 512,
+      "commits": 172,
+      "select": 424,
+      "chord": 112,
+      "releases": 32,
+      "routes": 98,
+      "writes": 105,
+      "wraps": 3,
+      "active": {
+        "min": 32422,
+        "mean": 38004.93023255814,
+        "max": 42458,
+        "total": 6536848
+      },
+      "full": {
+        "min": 34742,
+        "mean": 46344.482558139534,
+        "max": 52856,
+        "total": 7971251
+      },
+      "digest": "2aa9b612aad7b37cb3d54d625b865e45003f81c76d08a9e6f02739a63370e7d2",
+      "rom": "d66a3b7b76ab64ba870acfa923df17ed75ef5bf3751ad4940163d64dc5ae5130"
+    }
+  }
+}

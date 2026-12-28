@@ -38,6 +38,12 @@ Thumbs.db
 # bv (beads viewer) local config and caches
 .bv/
 
+# Blood compiler store and build artifacts
+.blood/
+target/
+*.o
+*.a
+
 states/*
 !states/rl_oak_parcel/
 !states/rl_oak_parcel/*.state

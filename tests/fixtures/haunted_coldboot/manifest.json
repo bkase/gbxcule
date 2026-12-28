@@ -1,0 +1,133 @@
+{
+  "config": {
+    "compact": true,
+    "d_ff": 160,
+    "d_model": 120,
+    "n_blocks": 1,
+    "n_experts": 3
+  },
+  "format": "haunted_ckpt.v1",
+  "tensors": {
+    "down": {
+      "dtype": "int8",
+      "file": "down.bin",
+      "sha256": "19ba83204da245a50832630ff115fa0168a535996df903475e199c25d1e08b72",
+      "shape": [
+        1,
+        3,
+        120,
+        160
+      ]
+    },
+    "down_scale": {
+      "dtype": "uint16",
+      "file": "down_scale.bin",
+      "sha256": "d96dddc4261d2d98dd3e2f360a12e760f36a885d407a5c31192171938e194a3f",
+      "shape": [
+        1,
+        3,
+        120
+      ]
+    },
+    "embed": {
+      "dtype": "int8",
+      "file": "embed.bin",
+      "sha256": "4dbbf7c630069e00199e119184dc997602f61f144a34bf18fb9a1145bb57a0c1",
+      "shape": [
+        8,
+        256
+      ]
+    },
+    "enc": {
+      "dtype": "int8",
+      "file": "enc.bin",
+      "sha256": "731264e8db1103504a23e117ec60df94885670f7cac6082ea11dab7f3d2ed95b",
+      "shape": [
+        120,
+        138
+      ]
+    },
+    "enc_scale": {
+      "dtype": "uint16",
+      "file": "enc_scale.bin",
+      "sha256": "325dc5b7150affafce10c4d0bbe51c3239b5c0cae1e2e857ac34e5694611d1b7",
+      "shape": [
+        120
+      ]
+    },
+    "head": {
+      "dtype": "int8",
+      "file": "head.bin",
+      "sha256": "0d69f74a87d018693c38be969089014ed0a35907b0ccab04b8187b3a61589929",
+      "shape": [
+        8,
+        120
+      ]
+    },
+    "router": {
+      "dtype": "int8",
+      "file": "router.bin",
+      "sha256": "6eaf60ffc33c10b17b2049b912bc7a9ceb351f6c1125363f17a89cb1fbdecda6",
+      "shape": [
+        1,
+        3,
+        120
+      ]
+    },
+    "state_in": {
+      "dtype": "int8",
+      "file": "state_in.bin",
+      "sha256": "ea794cc591a45c15832c92a0809a95fbbeadea498c938351e5d880bf3cf1e4ef",
+      "shape": [
+        120,
+        120
+      ]
+    },
+    "state_in_scale": {
+      "dtype": "uint16",
+      "file": "state_in_scale.bin",
+      "sha256": "fcc310cc6c89bb865a11f02ca53a33f2843f9f04a5a6171212a9c4ee87074ffb",
+      "shape": [
+        120
+      ]
+    },
+    "state_out": {
+      "dtype": "int8",
+      "file": "state_out.bin",
+      "sha256": "f01dbb7199417789d57250c9665e9cf1afee75254f7a448a95ed3afed4f63e2d",
+      "shape": [
+        120,
+        120
+      ]
+    },
+    "state_out_scale": {
+      "dtype": "uint16",
+      "file": "state_out_scale.bin",
+      "sha256": "a38644f6cefb1b03c12be7d5e8713cdaad9913ee24a4aca5f688abfff577097b",
+      "shape": [
+        120
+      ]
+    },
+    "up": {
+      "dtype": "int8",
+      "file": "up.bin",
+      "sha256": "f845313292e2c56a9d065781da479cdeb112875270caa1d5980f2b788472321b",
+      "shape": [
+        1,
+        3,
+        160,
+        120
+      ]
+    },
+    "up_scale": {
+      "dtype": "uint16",
+      "file": "up_scale.bin",
+      "sha256": "4dbc775077cf20e2d7706c61d882a770a18a1060f4bbe5a5dafb73b17e3e0cae",
+      "shape": [
+        1,
+        3,
+        160
+      ]
+    }
+  }
+}
