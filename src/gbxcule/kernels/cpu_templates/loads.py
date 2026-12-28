@@ -862,6 +862,7 @@ def template_ld_a16_sp(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None: 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     write8(
         i,

@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from bench.harness import diff_states, normalize_cpu_state
 from gbxcule.backends.pyboy_single import PyBoySingleBackend
 from gbxcule.backends.warp_vec import WarpVecCpuBackend
+from gbxcule.kernels.cpu_step import CYCLES_PER_FRAME
 
 from .conftest import require_rom
 
@@ -19,7 +21,7 @@ def _verify_no_mismatch(
     rom_path: Path,
     *,
     steps: int = 8,
-    mem_region: tuple[int, int] | None = None,
+    mem_regions: tuple[tuple[int, int], ...] = (),
     check_cpu: bool = True,
 ) -> None:
     ref = PyBoySingleBackend(
@@ -46,8 +48,7 @@ def _verify_no_mismatch(
                 dut_state = normalize_cpu_state(dut.get_cpu_state(0))
                 diff = diff_states(ref_state, dut_state)
                 assert diff is None, f"Mismatch at step {step_idx}: {diff}"
-            if mem_region is not None:
-                lo, hi = mem_region
+            for lo, hi in mem_regions:
                 ref_bytes = ref.read_memory(0, lo, hi)
                 dut_bytes = dut.read_memory(0, lo, hi)
                 assert ref_bytes == dut_bytes, (
@@ -95,13 +96,65 @@ def test_verify_timer_div_basic() -> None:
         dut.close()
 
 
+@pytest.mark.parametrize(
+    ("code", "sp", "irq", "write_at"),
+    [
+        pytest.param(b"\xe0\x07", 0xFFFE, False, 8, id="ldh"),
+        pytest.param(b"\x08\x07\xff", 0x0505, False, 12, id="ld-sp-first"),
+        pytest.param(b"\x08\x06\xff", 0x0505, False, 16, id="ld-sp-second"),
+        pytest.param(b"\xc5", 0xFF08, False, 8, id="push-first"),
+        pytest.param(b"\xc5", 0xFF09, False, 12, id="push-second"),
+        pytest.param(b"\xcd\x00\xc0", 0xFF08, False, 16, id="call"),
+        pytest.param(b"\xc7", 0xFF08, False, 8, id="rst"),
+        # A NOP precedes normal entry. HALT's wake tick counts as its first wait.
+        pytest.param(b"\x00", 0xFF08, True, 12, id="irq-first"),
+        pytest.param(b"\x00", 0xFF09, True, 16, id="irq-second"),
+        pytest.param(b"", 0xFF08, True, 8, id="halt-irq-first"),
+        pytest.param(b"", 0xFF09, True, 12, id="halt-irq-second"),
+    ],
+)
+def test_tac_write_cycle(code: bytes, sp: int, irq: bool, write_at: int) -> None:
+    rom = ROM_DIR / "ALU_LOOP.gb"
+    require_rom(rom)
+    dut = WarpVecCpuBackend(str(rom), num_envs=2, frames_per_step=1, obs_dim=32)
+    try:
+        dut.reset()
+        assert dut._pc is not None and dut._sp is not None
+        assert dut._a is not None and dut._b is not None and dut._c is not None
+        assert dut._ime is not None and dut._halted is not None
+        assert dut._cycle_in_frame is not None and dut._div_counter is not None
+        # Both bytes of the return address select TAC=5 (DIV bit 3).
+        pc = 0xC505 - len(code)
+        dut._pc.numpy()[:] = pc
+        dut._sp.numpy()[:] = sp
+        dut._a.numpy()[:] = dut._b.numpy()[:] = dut._c.numpy()[:] = 5
+        dut._ime.numpy()[:] = int(irq)
+        dut._halted.numpy()[:] = int(not code)
+        # Stop after this instruction, including any interrupt entry.
+        dut._cycle_in_frame.numpy()[:] = CYCLES_PER_FRAME - 1
+        for env in range(2):
+            dut.write_memory(env, pc, code)
+            dut.write_memory(env, 0xFF05, b"\x00\x00\x00")
+            dut.write_memory(env, 0xFF0F, bytes([irq]))
+            dut.write_memory(env, 0xFFFF, bytes([irq]))
+            # An edge at the write boundary still sees the disabled timer;
+            # one machine cycle later it must increment TIMA.
+            dut._div_counter.numpy()[env] = (-write_at - 4 * env) % 16
+
+        dut.step(np.zeros(2, dtype=np.int32))
+        for env in range(2):
+            assert dut.read_memory(env, 0xFF07, 0xFF08) == b"\x05"
+            assert dut.read_memory(env, 0xFF05, 0xFF06) == bytes([env])
+    finally:
+        dut.close()
+
+
 def test_verify_timer_irq_halt() -> None:
     require_rom(ROM_DIR / "TIMER_IRQ_HALT.gb")
     _verify_no_mismatch(
         ROM_DIR / "TIMER_IRQ_HALT.gb",
         steps=8,
-        mem_region=(0xC000, 0xC020),
-        check_cpu=False,
+        mem_regions=((0xC000, 0xC020), (0xFF04, 0xFF10)),
     )
 
 
@@ -110,5 +163,5 @@ def test_verify_ei_delay() -> None:
     _verify_no_mismatch(
         ROM_DIR / "EI_DELAY.gb",
         steps=8,
-        mem_region=(0xC000, 0xC020),
+        mem_regions=((0xC000, 0xC020),),
     )

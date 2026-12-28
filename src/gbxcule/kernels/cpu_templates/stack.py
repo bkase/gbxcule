@@ -36,6 +36,7 @@ def template_push_r16(
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -146,6 +147,7 @@ def template_push_af(
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -291,6 +293,7 @@ def template_call_a16(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -393,6 +396,7 @@ def template_call_nz_a16(
             frames_done,
             release_after_frames,
             action_codec_id,
+            8,
         )
         sp_i = (sp_i - 1) & 0xFFFF
         write8(
@@ -498,6 +502,7 @@ def template_call_z_a16(
             frames_done,
             release_after_frames,
             action_codec_id,
+            8,
         )
         sp_i = (sp_i - 1) & 0xFFFF
         write8(
@@ -603,6 +608,7 @@ def template_call_nc_a16(
             frames_done,
             release_after_frames,
             action_codec_id,
+            8,
         )
         sp_i = (sp_i - 1) & 0xFFFF
         write8(
@@ -708,6 +714,7 @@ def template_call_c_a16(
             frames_done,
             release_after_frames,
             action_codec_id,
+            8,
         )
         sp_i = (sp_i - 1) & 0xFFFF
         write8(
@@ -1062,6 +1069,7 @@ def template_rst(pc_i: int, sp_i: int, base: int, mem: wp.array, vector: int) ->
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1123,6 +1131,7 @@ def template_rst_00(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1184,6 +1193,7 @@ def template_rst_08(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1245,6 +1255,7 @@ def template_rst_10(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1306,6 +1317,7 @@ def template_rst_18(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1367,6 +1379,7 @@ def template_rst_20(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1428,6 +1441,7 @@ def template_rst_28(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1489,6 +1503,7 @@ def template_rst_30(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
@@ -1550,6 +1565,7 @@ def template_rst_38(pc_i: int, sp_i: int, base: int, mem: wp.array) -> None:  # 
         frames_done,
         release_after_frames,
         action_codec_id,
+        8,
     )
     sp_i = (sp_i - 1) & 0xFFFF
     write8(
